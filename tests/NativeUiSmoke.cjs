@@ -540,6 +540,22 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    let stopped=false;
    for(let n=0;n<160;++n){stage=await droneStage();if(stage==='stopped'){stopped=true;break;}await delay(50);}
    assert(stopped,'drone header stops the native bank');
+   // The visible Noise/LFO controls must reach the shared native settings, not
+   // only repaint their own labels.
+   const droneParams=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].params;
+   const setDroneSlider=async(key,value)=>{
+    await evaluate(`(()=>{const el=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-param="${key}"]');el.value='${value}';el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    let params;
+    for(let n=0;n<60;++n){params=await droneParams();if(Math.abs(Number(params[key])-value)<1e-6)break;await delay(50);}
+    assert(Math.abs(Number(params[key])-value)<1e-6,'Visible drone '+key+' control reaches shared native settings: '+JSON.stringify(params?.[key]));
+   };
+   await setDroneSlider('noiseMix',0.8);
+   await setDroneSlider('lfoRate',7);
+   await setDroneSlider('lfoDepth',400);
+   await evaluate(`(()=>{const el=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-select="noiseType"]');el.selectedIndex=2;el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   let noiseParams;
+   for(let n=0;n<60;++n){noiseParams=await droneParams();if(Number(noiseParams.noiseType)===2)break;await delay(50);}
+   assert(Number(noiseParams.noiseType)===2,'Visible drone noise type control reaches shared native settings');
   }
  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click();document.querySelectorAll('.manual-tab-btn')[2].click()`);
  assert(await evaluate(`document.getElementById('manual-pt').classList.contains('active')`));

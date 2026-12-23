@@ -321,7 +321,65 @@ static void droneTests() {
         check(bank.stage(0)==0,"Second synchronized stop finishes stopped");
         check(bank.activeVoices(0)==0,"Second stop releases the post-re-arm voice at its own boundary");
     }
-    std::cout<<"PASS: drone tuning, audible stereo synthesis, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
+    // Noise and LFO must be audible controls, not metadata: each setting changes
+    // the rendered PCM, the three noise colours stay distinct and the LFO sweeps
+    // the filter at the requested rate while zero depth stays exactly inactive.
+    {
+        constexpr double rate=48000.0;
+        auto renderSettings=[&](const aion::DroneRenderSettings& source,int samples){
+            auto bank=std::make_unique<aion::DroneBank>();
+            bank->prepare(rate);
+            bank->setClock(120.0,0.0,false);
+            auto settings=std::make_unique<aion::DroneBank::Settings>();
+            auto& drone=(*settings)[0];
+            drone=source;
+            drone.playing=true;drone.volume=1.0f;drone.stepsCount=1;drone.rate=0.25f;
+            drone.attack=0.001f;drone.decay=0.05f;drone.sustain=1.0f;drone.release=1.0f;
+            drone.gates[0]=1;drone.vels[0]=1;drone.steps[0]=0.5f;
+            bank->publish(*settings);bank->beginBlock();
+            std::vector<float> out(static_cast<std::size_t>(samples));
+            for(int i=0;i<samples;++i)out[static_cast<std::size_t>(i)]=bank->render(static_cast<std::uint64_t>(i)).left;
+            return out;
+        };
+        auto meanDifference=[](const std::vector<float>& a,const std::vector<float>& b){
+            double d=0;for(std::size_t i=0;i<a.size()&&i<b.size();++i)d+=std::abs(double(a[i])-b[i]);return d/a.size();
+        };
+        auto zeroCrossingRate=[](const std::vector<float>& a){
+            long z=0;for(std::size_t i=1;i<a.size();++i)if((a[i-1]<0)!=(a[i]<0))++z;return double(z)/a.size();
+        };
+        auto windowVariation=[](const std::vector<float>& a){
+            constexpr int window=512;double sum=0,sumSq=0;unsigned count=0;
+            for(std::size_t start=4000;start+window<=a.size();start+=window){
+                double e=0;for(int i=0;i<window;++i)e+=double(a[start+i])*a[start+i];
+                const double rms=std::sqrt(e/window);sum+=rms;sumSq+=rms*rms;++count;
+            }
+            const double mean=sum/count;return std::sqrt(std::max(0.0,sumSq/count-mean*mean));
+        };
+        aion::DroneRenderSettings base;
+        base.osc1Type=0;base.osc2Type=0;base.subMix=0;base.unison=0;
+        base.cutoff=6000;base.envMod=0;base.noiseMix=0;base.lfoDepth=0;
+        constexpr int samples=12000;
+        const auto dry=renderSettings(base,samples);
+        auto noisy=base;noisy.noiseMix=1.0f;
+        noisy.noiseType=0;const auto white=renderSettings(noisy,samples);
+        noisy.noiseType=1;const auto pink=renderSettings(noisy,samples);
+        noisy.noiseType=2;const auto brown=renderSettings(noisy,samples);
+        check(meanDifference(dry,white)>1e-3,"Noise mix adds audible white noise");
+        check(meanDifference(white,pink)>1e-3&&meanDifference(pink,brown)>1e-3&&meanDifference(white,brown)>1e-3,"White, pink and brown noise render distinctly");
+        check(zeroCrossingRate(white)>zeroCrossingRate(pink)&&zeroCrossingRate(pink)>zeroCrossingRate(brown),"Noise colours keep their spectral ordering");
+        auto lfoBase=base;lfoBase.cutoff=120;lfoBase.osc1Type=2;lfoBase.osc2Type=2;
+        const auto lfoOff=renderSettings(lfoBase,samples);
+        auto lfoSlow=lfoBase;lfoSlow.lfoDepth=100;lfoSlow.lfoRate=3;
+        const auto lfoSlowRun=renderSettings(lfoSlow,samples);
+        auto lfoFast=lfoSlow;lfoFast.lfoRate=9;
+        const auto lfoFastRun=renderSettings(lfoFast,samples);
+        check(windowVariation(lfoSlowRun)>windowVariation(lfoOff)*1.5,"LFO depth audibly sweeps the filter");
+        check(meanDifference(lfoSlowRun,lfoFastRun)>1e-3,"LFO rate changes the modulation");
+        check(meanDifference(lfoOff,renderSettings(lfoBase,samples))==0,"Zero LFO depth is exactly inactive");
+        bool finite=true;for(float x:lfoSlowRun)finite=finite&&std::isfinite(x)&&std::abs(x)<8.0f;
+        check(finite,"LFO output stays finite and bounded");
+    }
+    std::cout<<"PASS: drone tuning, audible stereo synthesis, noise/LFO controls, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}

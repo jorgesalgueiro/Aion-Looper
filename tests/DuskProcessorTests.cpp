@@ -526,6 +526,8 @@ static int droneProcessorTests(int block) {
     auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
     pump();
     auto s=snap();
+    // A fresh session must be audible without any test first forcing gain.
+    check(std::abs(double(s["masterGain"])-0.5)<1e-9,"Fresh session starts with MASTER 0.5");
     auto req=[&](juce::var r){
         r.getDynamicObject()->setProperty("generation",s["generation"]);
         r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
@@ -544,6 +546,19 @@ static int droneProcessorTests(int block) {
     check(static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"cutoff"))-1234.0)<1e-9,"Drone parameter edit");
     reply=command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":1e9})");
     check(!static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"cutoff"))-1234.0)<1e-9,"Out-of-range parameter rejected without mutation");
+    // Noise and LFO use the same shared native settings path as every other knob.
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"noiseMix","value":0.8})");
+    check(static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"noiseMix"))-0.8)<1e-6,"Noise mix reaches shared native settings");
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"noiseType","value":2})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<int>(declared(0,"noiseType"))==2,"Noise type reaches shared native settings");
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"lfoRate","value":7})");
+    check(static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"lfoRate"))-7.0)<1e-6,"LFO rate reaches shared native settings");
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"lfoDepth","value":400})");
+    check(static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"lfoDepth"))-400.0)<1e-6,"LFO depth reaches shared native settings");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"noiseMix","value":0})");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"noiseType","value":1})");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"lfoRate","value":2})");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"lfoDepth","value":0})");
     reply=command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"pitch","value":0.8})");
     check(static_cast<bool>(reply["ok"])&&std::abs(double(droneState(0)["steps"][3])-0.8)<1e-6,"Drone step edit");
     reply=command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":64})");
@@ -648,7 +663,8 @@ static int droneProcessorTests(int block) {
     // Audible native playback through the production Engine. The reference
     // transport arms a dynamically synced drone until the next master-grid
     // boundary, so prove armed silence first and audible playing after it.
-    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    // No forced gain here: audible drone playback must hold at the fresh default.
+    check(std::abs(double(snap()["masterGain"])-0.5)<1e-9,"Audible drone check still runs at the fresh MASTER default");
     command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":11})");
     reply=command(R"({"operation":"drone","action":"play","id":0})");
     check(static_cast<bool>(reply["ok"]),"Drone play accepted");
@@ -811,6 +827,23 @@ static int droneProcessorTests(int block) {
     droneFxBusTests(block);
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
+    // Explicit saved master values survive a reload; only the fresh default moved.
+    {
+        auto setMaster=[&](double value){
+            auto r=juce::JSON::parse(juce::String(R"({"operation":"setParameter","id":"masterGain","value":)")+juce::String(value)+"}");
+            return p->request({r});
+        };
+        check(static_cast<bool>(setMaster(0.0)["ok"]),"Muted MASTER accepted");
+        juce::MemoryBlock zeroState;p->getStateInformation(zeroState);
+        check(static_cast<bool>(setMaster(0.37)["ok"]),"Temporary MASTER edit accepted");
+        p->setStateInformation(zeroState.getData(),static_cast<int>(zeroState.getSize()));pump();
+        check(std::abs(double(snap()["masterGain"]))<1e-9,"Saved muted zero restores unchanged");
+        check(static_cast<bool>(setMaster(0.37)["ok"]),"Non-default MASTER accepted");
+        juce::MemoryBlock customState;p->getStateInformation(customState);
+        check(static_cast<bool>(setMaster(0.5)["ok"]),"MASTER reset accepted");
+        p->setStateInformation(customState.getData(),static_cast<int>(customState.getSize()));pump();
+        check(std::abs(double(snap()["masterGain"])-0.37)<1e-6,"Saved non-default MASTER restores unchanged");
+    }
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
 }

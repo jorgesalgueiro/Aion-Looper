@@ -36,9 +36,10 @@ def state(expected):
 listed = cli('instances', instance=None)
 assert {item['instance'] for item in listed} == {first, second}
 assert not cli('status', instance=None, code=2)['ok']
-assert cli('parameter', 'masterGain', '0.5')['ok']
 assert cli('status')['masterGain'] == .5
-assert cli('status', instance=second)['masterGain'] == 0
+assert cli('status', instance=second)['masterGain'] == .5
+assert cli('parameter', 'masterGain', '0.75')['ok']
+assert cli('status')['masterGain'] == .75
 assert not cli('parameter', 'masterGain', '3', code=1)['ok']
 assert cli('parameter', 'syncMode', '0')['ok']
 assert cli('parameter', 'autoPlayAfterRecord', '0')['ok']
@@ -177,7 +178,7 @@ for malformed in (' ' * (api.MAX_REQUEST + 1), '[' * 40 + '0' + ']' * 40, b'\xff
                 time.sleep(.01)
         else:
             raise AssertionError('Malformed envelope not answered')
-assert cli('status')['masterGain'] == .5
+assert cli('status')['masterGain'] == .75
 assert cli('status')['metronomeEnabled'] == result['enabled']
 assert cli('status')['tracks'][0]['name'] == 'CLI Ω loop'
 assert cli('status', instance=second)['tracks'][0]['state'] == 'empty'

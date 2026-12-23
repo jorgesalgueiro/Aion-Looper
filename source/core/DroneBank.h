@@ -1189,8 +1189,14 @@ private:
         // Filter envelope and LFO modulation of cutoff.
         v.filterEnvelope *= v.filterEnvelopeCoefficient;
         v.lfoPhase += static_cast<double>(s.lfoRate) / sr;
-        if (v.lfoPhase >= 1) v.lfoPhase -= 1;
-        const double lfo = s.lfoDepth > 0 ? std::sin(v.lfoPhase * 2.0 * dronePi) * static_cast<double>(s.lfoDepth) : 0.0;
+        v.lfoPhase -= std::floor(v.lfoPhase);
+        // Reference safeFilterLfoDepth: clamp the sweep against the base cutoff so
+        // the instantaneous cutoff never collapses to ~0 Hz (a degenerate filter
+        // clicks and drops out on every LFO cycle). Depth stays in Hz.
+        const double lfoCutoff = std::max(30.0, static_cast<double>(s.cutoff));
+        const double maxLfoDepth = std::max(0.0, lfoCutoff - 30.0);
+        const double lfoDepth = std::clamp(static_cast<double>(s.lfoDepth), -maxLfoDepth, maxLfoDepth);
+        const double lfo = lfoDepth != 0.0 ? std::sin(v.lfoPhase * 2.0 * dronePi) * lfoDepth : 0.0;
         const double cutoff = static_cast<double>(s.cutoff) + static_cast<double>(s.envMod) * v.filterEnvelope + lfo;
         const double q = 0.6 + static_cast<double>(s.resonance) * 0.12;
         double filtered = v.filter.process(mix, cutoff, q, s.filterType, sr);

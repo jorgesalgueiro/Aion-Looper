@@ -100,8 +100,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
-            <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
-            <output id="native-master-value">MUTED</output>`;
+            <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0.5" aria-label="Master output volume">
+            <output id="native-master-value">0.50</output>`;
         document.querySelector('#mod-master .module-content').append(output);
         // Explicit performed-master recording reuses the original project/menu
         // button and elapsed-time display. The native processor owns the

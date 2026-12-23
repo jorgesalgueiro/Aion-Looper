@@ -1570,7 +1570,10 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "AionState", {std::make_unique<juce::AudioParameterFloat>(
-          juce::ParameterID{"masterGain", 1}, "Master gain", juce::NormalisableRange<float>{0.0f, 2.0f}, 0.0f),
+          // A fresh session starts audible at half master gain: zero silenced the
+          // whole performed mix and made the first drone gesture appear broken.
+          // Saved host state still restores any explicit value, including zero.
+          juce::ParameterID{"masterGain", 1}, "Master gain", juce::NormalisableRange<float>{0.0f, 2.0f}, 0.5f),
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"inputMonitor", 1}, "Input monitor", false),
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"autoPlayAfterRecord", 1}, "Auto-play after Rec", true),
           std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{"syncMode",1},"Sync mode",juce::StringArray{"Off","Static","Dynamic"},2),
