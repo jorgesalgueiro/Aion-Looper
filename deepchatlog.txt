@@ -20800,3 +20800,75 @@ ACTIVE ASSIGNMENT: Reproduced the owner's startup silence from preview af941b930
 CHANGED FILES: source/plugin/Processor.cpp (masterGain default), resources/native/looper.js (initial MASTER value/label), source/core/DroneBank.h (bounded LFO depth), tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, tests/NativeUiSmoke.cjs, tests/CliClientTests.py, deepchat.txt/deepchatlog.txt.
 REPRODUCER/COVERAGE: Direct probe build/agent-automation/direct-checks/drone-noise-lfo/probe.cpp (build.cmd/probe.exe) shows white/pink/brown noise render distinctly, zero vs nonzero noise mix, and LFO depth/rate modulation with zero depth exactly inactive. CoreTests --drone: PASS at 48000 Hz including the new noise/LFO PCM checks. aion_dusk_processor_tests --drone 64 and 128: PASS, including fresh MASTER 0.5, audible drone playback at that default, Noise/LFO params reaching shared settings, and saved zero/0.37 restore. --project-save 64: PASS (project, drone, master-record). Real WebView2 NativeUiSmoke via build/agent-automation/native-ui-smoke-input-fx.ps1: PASS after the Standalone build, including visible drone Noise/LFO slider/select controls reaching shared native settings. FrontendTests.cjs: PASS. node --check and py_compile: PASS. git diff --check vs 1e70bad: clean.
 REMAINING FOR DETERMINISTIC VALIDATION: CliClientTests.py and the full Windows/Linux 64/128 matrices; the persisted Standalone profile intentionally restores saved MASTER, so the 0.5 fresh contract is asserted in the isolated processor test, not the reused-profile smoke. Listening/device checks are not claimed. Fresh independent audio/state/concurrency review must precede any commit/push.
+AUTHOR: independent audit, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Updated native drone preview carrying the fresh-session MASTER 0.5 default and the bounded filter-LFO repair
+SOURCE CHECKPOINT: accepted HEAD after this slice is guarded-pushed (do not reuse af941b9300e4).
+ACTIVE ASSIGNMENT: Rebuild and publish an updated Windows x64/Linux x64 Standalone drone preview from the accepted pushed HEAD using the existing build/agent-automation/native-drone-preview tooling and release-manifest/publisher guards. Fold the remaining deterministic matrix for this slice (aion_midi_processor_tests/CliClientTests.py at 64/128 plus applicable Windows/Linux checks) into the release evidence. Keep one heavy job at a time with project-local /MP1 and >=4 GiB free RAM, never Windows and Linux builds together. A fresh independent reviewer must approve the exact artifact-manifest digest before publication; verify owner pause/stop, pushed source identity, required CI and remote asset sizes/digests. Do not overwrite unrelated releases or publish an unreviewed working-tree build.
+ACCEPTANCE CHECKLIST:
+- exact source/binary identity and per-file manifest hashes
+- CliClientTests/masterGain-default evidence at 64/128
+- actual WebView2 drone controls/audio smoke
+- archive CRCs and resolved Linux dependencies
+- independent manifest approval
+- idempotent refusal-path tests
+- published prerelease URL recorded locally and in the handoff.
+AUTHOR: worker, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview rebuild at 6ec3e58 (BLOCKED)
+SOURCE CHECKPOINT: 6ec3e581fdff9436f35b1393f0f4d930b7eb6a26 (origin/main; clean isolated worktree build/release-20261222-source)
+
+ACTIVE ASSIGNMENT: Repair the stale fresh-MASTER expectations in
+tests/MidiProcessorTests.cpp (do not weaken the checks), get independent
+review and guarded-push, then redispatch the native-drone preview rebuild and
+publication at the new HEAD.
+
+OUTCOME: BLOCKED. No manifest, approval or publication was produced; nothing
+was pushed.
+- Windows x64 Standalone Release built from HEAD: Aion-Looper.exe 12744192
+  bytes, sha256 5a981bc012a047717cb5d51ee256f503e8d62802730d972e96da697121c7135f.
+- aion_midi_processor_tests (covers CliClientTests.py at 64/128) built and run
+  at HEAD: FAILED at tests/MidiProcessorTests.cpp:275, "State restore recovers
+  original master value". It expects masterGain 0.0, but 6ec3e58 intentionally
+  made the fresh default 0.5 and updated only CliClientTests.py/CoreTests.cpp.
+- Diagnostic (temporary patch reverted; checkout verified clean): comparing
+  against the actually saved value advances the suite, which then fails at
+  tests/MidiProcessorTests.cpp:437, "Host tempo/play/meter/loop/seek
+  observation leaves actual PCM bit-identical". That block sets masterGain=1
+  on a long-running processor and a fresh reference; the new default plausibly
+  changes gain-smoothing history. Root cause unconfirmed.
+- Publication is additionally impossible in this session: no push, coordinator
+  previewPublisher.enabled=false, no independent approval.
+
+ACCEPTANCE CHECKLIST (next slice):
+- MidiProcessorTests expectations match the accepted 0.5 fresh default without
+  weakening the state-restore or host-observation checks
+- full aion_midi_processor_tests passes at HEAD (64/128)
+- independent review, guarded push
+- afterwards: Linux build, packaging, source-export verification, visible
+  WebView2 drone smoke, manifest and independent manifest approval, then
+  guarded prerelease publication
+
+EVIDENCE: build/agent-automation/native-drone-preview/release-evidence-6ec3e58/
+(summary.txt with exact log names).
+
+NOT RUN: Linux build, packaging, manifest, drone smoke, publication.
+AUTHOR: audit, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: aion_midi_processor_tests red at 6ec3e58 after the accepted fresh MASTER default 0.5
+SOURCE CHECKPOINT: 6ec3e581fdff9436f35b1393f0f4d930b7eb6a26 (HEAD; this run made no product changes)
+
+ACTIVE ASSIGNMENT: Repair tests/MidiProcessorTests.cpp without weakening it, rebuild and run the full aion_midi_processor_tests (64/128 internally), get independent review, guarded-push, then redispatch the native-drone preview rebuild/publication.
+- Line 275 hardcodes 0.0 for the restored master. Capture gain->getValue() before setValueNotifyingHost(0.75f) and assert the restored value equals that captured original (0.5 at 6ec3e58); keep the saved==restored byte check.
+- Line 437 then fails exact PCM identity. Engine::prepare sets gain=target=0 (source/core/Engine.cpp:93); Engine::setTarget ramps from the current gain (Engine.cpp:99-103), called each callback at source/plugin/Processor.cpp:6516. The long-running p is settled at 0.5 and ramps 0.5->1, while the freshly prepared reference ramps 0->1. Do not relax the == comparison. Warm both processors at masterGain=1 for at least the Engine ramp (0.02*rate samples) before the comparison loop, or discard the ramp blocks while keeping every host-observation assertion, then compare exact PCM at 64 and 128.
+
+ACCEPTANCE CHECKLIST:
+- MidiProcessorTests.cpp no longer hardcodes the old 0.0 default and still verifies state-restore semantics.
+- Host-observation PCM comparison stays exact (==) with matched gain trajectory on both processors.
+- Full aion_midi_processor_tests passes at 64/128 at the new HEAD.
+- Independent review and guarded push complete.
+- Afterwards: Linux build, packaging, source-export verification, visible WebView2 drone smoke, manifest and independent manifest approval, guarded prerelease publication.
+
+EVIDENCE: build/agent-automation/native-drone-preview/release-evidence-6ec3e58/windows-midi-processor-tests-20261223T121002083346Z-ea52bf4f.log (fails at line 275) and windows-midi-processor-tests-diagnostic-20261223T123938816610Z-75d3910c.log (fails at line 437 after the diagnostic 275 comparison).
+
+NOT RUN: Linux build, packaging, manifest, drone smoke, publication.

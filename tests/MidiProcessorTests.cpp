@@ -268,11 +268,12 @@ int main(int argc,char** argv){
   check(routing.getProperty("ok",false)&&!static_cast<bool>(routing["standalone"])&&!static_cast<bool>(routing["deviceWatchRequested"])&&routing["devices"].size()==0,"Host-routed processor must not probe/watch OS MIDI devices");
   juce::MemoryBlock saved;p->getStateInformation(saved);
   auto* gain=p->parameters.getParameter("masterGain");check(gain!=nullptr,"Master parameter exists");
+  const auto originalGain=gain->getValue();
   gain->setValueNotifyingHost(0.75f);
   StateHostListener listener;p->addListener(&listener);
   p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
   check(listener.changes==1&&listener.rescan&&!listener.dirty,"Accepted state restore must request one host parameter rescan without marking a new edit");
-  check(gain->getValue()==0.0f,"State restore recovers original master value");
+  check(gain->getValue()==originalGain,"State restore recovers original master value");
   juce::MemoryBlock restored;p->getStateInformation(restored);check(saved==restored,"Host notification does not mutate saved state");
   listener.changes=0;
   const char invalid[]="invalid state";p->setStateInformation(invalid,sizeof(invalid));p->setStateInformation(nullptr,0);
@@ -429,6 +430,13 @@ int main(int argc,char** argv){
    check(head.outsideAudio==0,"Every host read stayed on audio");
    auto reference=std::make_unique<AionProcessor>();reference->setPlayConfigDetails(2,2,48000,block);reference->prepareToPlay(48000,block);p->setPlayHead(&head);
    for(auto* processor:{p.get(),reference.get()})for(const auto* json:{R"({"operation":"setParameter","id":"masterGain","value":1})",R"({"operation":"setParameter","id":"inputMonitor","value":1})",R"({"operation":"setParameter","id":"syncMode","value":0})"})check(processor->request({juce::JSON::parse(json)}).getProperty("ok",false),"Configure monitored PCM control");
+   // Engine::setTarget ramps from the current gain over 0.02*rate samples, so the
+   // long-running processor (settled at the saved 0.5 default) and the freshly
+   // prepared reference (gain 0) need the complete ramp at masterGain=1 before
+   // their monitored PCM can be compared exactly.
+   const int warmBlocks=(static_cast<int>(48000*0.02)+block-1)/block+1;
+   juce::AudioBuffer<float> warm(2,block),warmReference(2,block);
+   for(int n=0;n<warmBlocks;++n){warm.clear();warmReference.clear();audioWatch=true;p->processBlock(warm,midi);reference->processBlock(warmReference,midi);audioWatch=false;}
    juce::AudioBuffer<float> expected(2,block);bool heard=false;
    for(int n=0;n<40;++n){
     position={};position.setBpm(90.25+n);position.setPpqPosition(n%3==0?-4.0:double(n%8));position.setTimeInSamples(n%3==0?-24000:n*block);position.setIsPlaying(n%2==0);position.setIsLooping(n%3==0);position.setTimeSignature(juce::AudioPlayHead::TimeSignature{n%2?7:3,n%2?8:4});position.setLoopPoints(juce::AudioPlayHead::LoopPoints{-4,12});head.position=n%5?juce::Optional<juce::AudioPlayHead::PositionInfo>{position}:juce::Optional<juce::AudioPlayHead::PositionInfo>{};

@@ -1,13 +1,17 @@
-AUTHOR: independent audit, 23 December 2026.
+AUTHOR: audit, 23 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: Updated native drone preview carrying the fresh-session MASTER 0.5 default and the bounded filter-LFO repair
-SOURCE CHECKPOINT: accepted HEAD after this slice is guarded-pushed (do not reuse af941b9300e4).
-ACTIVE ASSIGNMENT: Rebuild and publish an updated Windows x64/Linux x64 Standalone drone preview from the accepted pushed HEAD using the existing build/agent-automation/native-drone-preview tooling and release-manifest/publisher guards. Fold the remaining deterministic matrix for this slice (aion_midi_processor_tests/CliClientTests.py at 64/128 plus applicable Windows/Linux checks) into the release evidence. Keep one heavy job at a time with project-local /MP1 and >=4 GiB free RAM, never Windows and Linux builds together. A fresh independent reviewer must approve the exact artifact-manifest digest before publication; verify owner pause/stop, pushed source identity, required CI and remote asset sizes/digests. Do not overwrite unrelated releases or publish an unreviewed working-tree build.
+FEATURE IDENTITY: Native drone preview delivery with independently reviewed artifact publishing
+SOURCE CHECKPOINT: The exact accepted and guarded-pushed HEAD after this MidiProcessor test repair; do not reuse an older base.
+
+ACTIVE ASSIGNMENT: Deliver the native-drone preview from a clean frozen accepted checkout. Rebuild and rerun the full aion_midi_processor_tests at 64/128 (already passing on this repair), then prepare Windows x64 and Linux x64 Standalone Release packages with tools/PackagePreview.py and the working helpers in build/release-20261221-logs/. Build sequentially under the RAM guards (one heavy job/one compiler, project-local /MP1, >=4 GiB free, never Windows and Linux together). Prove the existing drone UI controls operate the native bank in the release build with nonzero native audio at 64/128 (visible WebView2 launch smoke; hidden WebViews deliberately unload). Retain one bounded release manifest with the exact source commit and per-file hashes. Obtain fresh independent approval of the exact manifest digest, then use the guarded publisher to upload the distinctly tagged prerelease, verifying owner pause/stop, already-pushed accepted source, required CI, asset digests, independent approval and the exact release target. Record the release URL locally and in the handoff. Only then dispatch the next missing audible drone feature from the approved roadmap.
+
 ACCEPTANCE CHECKLIST:
-- exact source/binary identity and per-file manifest hashes
-- CliClientTests/masterGain-default evidence at 64/128
-- actual WebView2 drone controls/audio smoke
-- archive CRCs and resolved Linux dependencies
-- independent manifest approval
-- idempotent refusal-path tests
-- published prerelease URL recorded locally and in the handoff.
+- Full aion_midi_processor_tests passes at 64/128 at the repaired HEAD; no assertion is weakened.
+- Clean isolated Windows and Linux Standalone Release builds from the exact accepted source, sequential with RAM admission; committed source and notices, per-file SHA256 manifests and checksum sidecars in both packages; archive CRCs, source identity, binary formats and resolved Linux dependencies verified.
+- Visible Windows WebView2/CLI/project-save smoke plus actual drone play/stop, note generation/editing, CLR retaining pitches, complete copy and supported FX with nonzero native audio at 64/128; if UI wiring is missing, repair it through review/push and rebuild from that accepted commit first.
+- A fresh independent reviewer approves the exact release-manifest digest; the publisher refuses on owner pause/stop, dirty or unpushed source, missing CI, stale/missing manifest, digest mismatch or missing approval.
+- A distinctly tagged prerelease is published with Windows/Linux assets and checksums; remote target and asset sizes/digests match the reviewed local files; the URL is recorded.
+- No private/untracked research, voice.wav or derived audio is packaged; protected files stay untouched; no new visible controls or layout changes.
+- Afterwards assign one actual missing audible drone feature (real native UI/FX gaps first, then dedicated percussion); do not queue another acceptance-only verification.
+
+NOT RUN: Linux build, packaging, drone smoke, manifest approval, publication.
