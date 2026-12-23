@@ -1418,11 +1418,16 @@ private:
     // prepared D ring. Message-owned under midiSettingsMutex.
     struct PendingDroneDelay { bool active=false; aion::DroneFxSettings fx{}; };
     std::array<PendingDroneDelay,aion::droneCapacity> pendingDroneDelay{};
+    // Restored exact D settings still waiting for the single bounded candidate.
+    // Queued by the restore, then promoted one at a time as each candidate
+    // commits. Message-owned under midiSettingsMutex and never saved.
+    std::array<PendingDroneDelay,aion::droneCapacity> deferredDroneDelay{};
     // Fast message-side check so the 25ms timer only takes the settings mutex
     // while a D handoff is actually outstanding.
     std::atomic<bool> droneDelayServicePending{false};
     void serviceDroneDelayReplacements();
     void discardDroneDelayReplacements();
+    bool prepareDeferredDroneDelay();
     std::uint64_t droneRandomSeed=0x2545f4914f6cdd1dull;
     void publishDroneSettings();
     void droneSnapshot(juce::DynamicObject&);

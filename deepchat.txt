@@ -1,10 +1,10 @@
 AUTHOR: independent HIGH audit, 23 December 2026.
-SOURCE CHECKPOINT: d47cb07c09a487760dff6099f2f9ced39835a19e plus the audited uncommitted drone D replacement change (accepted).
+SOURCE CHECKPOINT: 9fa4d7a1e3fe4119f77b5f677d4b05b75edbbc28 (accepted drone D restore reconciliation).
 TASK TYPE: implementation
-FEATURE IDENTITY: Project restore only re-adopts the first unrenderable saved drone D; other saved exact-D drones stay on a downgraded ring until the user re-requests each one.
-ACTIVE ASSIGNMENT: Once the single bounded D replacement candidate commits, automatically reconcile the remaining restored drones' saved exact D through the same prepare/adopt/commit path, keeping one candidate and honest published state throughout.
+FEATURE IDENTITY: A deferred restored drone D is invisible in the delayPending status, and a transient prepare failure silently drops the saved exact-D intent.
+ACTIVE ASSIGNMENT: Make the deferred exact-D restore honest and recoverable: report it through the existing delayPending status while it waits, retry a failed prepare at most three times through the existing 25 ms service, and keep the existing discard on prepare/Clear All/state reload with one bounded candidate and zero audio-callback allocation.
 ACCEPTANCE CHECKLIST:
-- Drive restore reconciliation from the commit completion so every saved unrenderable D is queued in turn, without a user chainSet.
-- Preserve one bounded candidate, discard on prepare/clearAll/state reload, timer service, and zero callback new/delete/free.
-- Add a --drone 64/128 regression that restores two or more unrenderable exact-D drones and asserts all eventually adopt with nonzero replaced PCM and cleared delayRestoreRefused.
-- Fresh independent HIGH audio/state/concurrency review; coordinator reruns Windows project-save 64/128 and the Linux isolated gate before push.
+- delayPending is true while a restored exact D waits in deferredDroneDelay, and is retired on commit or discard; no other status field changes.
+- A failed prepareDelayReplacement is retried at most three times, then leaves delayRestoreRefused set with no timer spin (a permanently unrenderable ring must stop).
+- --drone 64/128 restores three unrenderable exact-D drones and asserts each adopts in turn with per-drone nonzero PCM summed while the other restored drones are muted or silent.
+- Windows project-save 64/128 and the Linux isolated gate stay green; fresh independent HIGH audio/state/concurrency review before push.

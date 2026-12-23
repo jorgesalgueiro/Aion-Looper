@@ -6328,8 +6328,8 @@ void AionProcessor::prepareToPlay(double rate, int) {
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
      // prepare rebuilds every D ring from the published state, so an unfinished
      // live replacement is retired with it instead of committing into the new
-     // generation.
-     pendingDroneDelay.fill({});
+     // generation. Deferred restore work belongs to the old ring generation too.
+     discardDroneDelayReplacements();
      (void)engine.configureMixer(mixerSettings);
      // A reconfigure retires preparation/admission with the old generation. An
      // open chooser stays message-owned and its completion will fail the
@@ -8745,11 +8745,10 @@ void AionProcessor::serviceDroneDelayReplacements() {
     // Message owner, already under midiSettingsMutex. Commit only after the
     // audio owner adopted the prepared ring; the old ring is destroyed by
     // DroneBank::commitDelayReplacement on this thread.
-    bool anyPending=false;
+    bool committed=false;
     for(unsigned id=0;id<droneSession.count;++id){
         auto& pending=pendingDroneDelay[id];
         if(!pending.active){continue;}
-        anyPending=true;
         aion::DelaySettings adopted;
         if(!engine.droneBank().commitDelayReplacement(id,adopted))continue;
         auto& model=droneSession.drones[id];
@@ -8759,17 +8758,50 @@ void AionProcessor::serviceDroneDelayReplacements() {
         model.signalChain=juce::String::fromUTF8(model.render.fx.chain.codes.data(),static_cast<int>(model.render.fx.chain.size));
         model.fxStateMask=static_cast<int>(droneFxMask(model.render.fx));
         pending.active=false;
-        anyPending=false;
-        for(const auto& other:pendingDroneDelay)anyPending|=other.active;
         droneDelayRestoreRefused&=~(1u<<id);
         publishDroneSettings();
+        committed=true;
     }
+    // Restore reconciliation is driven by the commit completion: the single
+    // bounded candidate just became free, so promote the next saved exact D
+    // through the same prepare/adopt/commit path without a user chainSet.
+    if(committed)prepareDeferredDroneDelay();
+    bool anyPending=false;
+    for(const auto& pending:pendingDroneDelay)anyPending|=pending.active;
+    for(const auto& deferred:deferredDroneDelay)anyPending|=deferred.active;
     droneDelayServicePending.store(anyPending,std::memory_order_release);
+}
+
+bool AionProcessor::prepareDeferredDroneDelay() {
+    // Message owner, already under midiSettingsMutex. Only one candidate may be
+    // in flight, so the next restored drone starts after the previous commit.
+    for(unsigned id=0;id<aion::droneCapacity;++id){
+        auto& deferred=deferredDroneDelay[id];
+        if(!deferred.active)continue;
+        if(pendingDroneDelay[id].active)continue;
+        if(id>=droneSession.count
+            ||!engine.droneBank().prepareDelayReplacement(id,deferred.fx.delay)){
+            // Keep the honest refused state instead of retrying an allocation on
+            // every timer tick. A later restore or edit can try again.
+            deferred.active=false;
+            continue;
+        }
+        pendingDroneDelay[id].active=true;
+        pendingDroneDelay[id].fx=deferred.fx;
+        deferred.active=false;
+        droneDelayServicePending.store(true,std::memory_order_release);
+        return true;
+    }
+    return false;
 }
 
 void AionProcessor::discardDroneDelayReplacements() {
     engine.droneBank().discardDelayReplacements();
     for(auto& pending:pendingDroneDelay)pending.active=false;
+    for(auto& deferred:deferredDroneDelay)deferred.active=false;
+    // The saved exact D intent is gone with the candidates, so its refusal
+    // status must not outlive it (a reload re-reconciles the restored state).
+    droneDelayRestoreRefused=0;
     droneDelayServicePending.store(false,std::memory_order_release);
 }
 
@@ -8975,6 +9007,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             }
             pendingDroneDelay[id].active=true;
             pendingDroneDelay[id].fx=next;
+            deferredDroneDelay[id].active=false; // This edit supersedes a saved restore.
             droneDelayServicePending.store(true,std::memory_order_release);
             result.setProperty("queued",true);
             result.setProperty("chain",droneChainValue(settings.fx));
@@ -8982,6 +9015,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         }
         next.revision=++droneSession.chainRevision;
         droneDelayRestoreRefused&=~(1u<<id);
+        deferredDroneDelay[id].active=false; // This edit supersedes a saved restore.
         settings.fx=next;
         model.signalChain=juce::String::fromUTF8(settings.fx.chain.codes.data(),static_cast<int>(settings.fx.chain.size));
         model.fxStateMask=static_cast<int>(droneFxMask(settings.fx));
@@ -9063,6 +9097,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         destination.fxStateMask=source.fxStateMask;
         destination.render.fx.revision=++droneSession.chainRevision;
         droneDelayRestoreRefused&=~(1u<<static_cast<unsigned>(target));
+        deferredDroneDelay[static_cast<unsigned>(target)].active=false; // Copy supersedes a saved restore.
         publishDroneSettings();return true;
     }
     if(action=="generate"||action=="evolve"){
@@ -9233,6 +9268,8 @@ std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored
         // Refuse only the unrenderable D portion: keep the D settings the audio
         // owner is already rendering. Notes, parameters, other FX and the chain
         // order of this drone are still adopted from the saved state.
+        deferredDroneDelay[id].active=true;
+        deferredDroneDelay[id].fx=restored.drones[id].render.fx;
         bool kept=false;
         if(id<droneSession.count&&engine.droneBank().canRenderDelay(id,droneSession.drones[id].render.fx.delay)){
             delay=droneSession.drones[id].render.fx.delay;kept=true;

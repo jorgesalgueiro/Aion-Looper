@@ -20748,3 +20748,13 @@ UNRESOLVED / NOT RUN:
 - --project-save 128 still fails at "reconfigure-during-capture save admitted". Diagnostic reply: "Project save refused: a full-preset change is still being applied" (drone-project-save-128-diagnostic-20261223T070947851056Z-38f63661.log). Reproduced with and without a temporary full-preset settle wait; latest fail drone-project-save-128-wait-20261223T074327335502Z-33bab3a0.log. This path is unrelated to drone D; an earlier 128 run with an added debug print passed. No D suppression or test relaxation is retained. Project-save 64 passed only with that temporary wait, which was reverted to avoid unrelated test changes.
 - Linux core gate not run locally; untracked owner source files (VocalPitchShifter etc.) block linux_gate's clean snapshot.
 NEXT: Fresh HIGH review of audio ownership/state adoption. Coordinator reruns mapped Windows/Linux gates. Do not push until accepted.
+AUTHOR: independent HIGH audit, 23 December 2026.
+SOURCE CHECKPOINT: d47cb07c09a487760dff6099f2f9ced39835a19e plus the audited uncommitted drone D replacement change (accepted).
+TASK TYPE: implementation
+FEATURE IDENTITY: Project restore only re-adopts the first unrenderable saved drone D; other saved exact-D drones stay on a downgraded ring until the user re-requests each one.
+ACTIVE ASSIGNMENT: Once the single bounded D replacement candidate commits, automatically reconcile the remaining restored drones' saved exact D through the same prepare/adopt/commit path, keeping one candidate and honest published state throughout.
+ACCEPTANCE CHECKLIST:
+- Drive restore reconciliation from the commit completion so every saved unrenderable D is queued in turn, without a user chainSet.
+- Preserve one bounded candidate, discard on prepare/clearAll/state reload, timer service, and zero callback new/delete/free.
+- Add a --drone 64/128 regression that restores two or more unrenderable exact-D drones and asserts all eventually adopt with nonzero replaced PCM and cleared delayRestoreRefused.
+- Fresh independent HIGH audio/state/concurrency review; coordinator reruns Windows project-save 64/128 and the Linux isolated gate before push.

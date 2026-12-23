@@ -729,8 +729,9 @@ static int droneProcessorTests(int block) {
     check(juce::JSON::toString(beforeChainReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone chain preserves the previous bank");
     // Restore policy: a saved D repeat mode/count this session's prepared ring
     // cannot render is prepared off audio and adopted after the swap. Only one
-    // bounded candidate exists at a time, so an additional unrenderable drone D
-    // still refuses D alone and keeps its honest status.
+    // bounded candidate exists at a time; the remaining restored drones are
+    // queued from the commit completion, so every saved exact D adopts in turn
+    // without a user chainSet.
     auto exactTree=tree.createCopy();
     {
         auto drone0=exactTree.getChildWithName("DroneState").getChild(0);
@@ -760,26 +761,49 @@ static int droneProcessorTests(int block) {
     check(!static_cast<bool>(droneState(0)["delayRestoreRefused"]),"Adopted D restore clears the refused status");
     check(juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(afterLoad["drones"][0]["steps"],false),"D restore still adopts notes");
     check(juce::JSON::toString(adoptedChain["equalizer"],false)==juce::JSON::toString(afterLoad["drones"][0]["chain"]["equalizer"],false),"D restore keeps unrelated chain FX");
-    const auto refusedChain=droneState(1)["chain"];
-    check(refusedChain["order"].toString()=="D","Second restored chain order still adopts the D position");
-    check(juce::String(refusedChain["delay"]["repeatMode"].toString())=="feedback"
-        &&static_cast<int>(refusedChain["delay"]["repeatCount"])==1,
-        "No replacement available keeps the repeat mode the prepared ring renders");
-    check(static_cast<bool>(droneState(1)["delayRestoreRefused"]),"Refused D restore is reported in the drone status");
-    check(juce::JSON::toString(droneState(1)["steps"],false)==juce::JSON::toString(afterLoad["drones"][1]["steps"],false),"Refused D restore still adopts notes");
+    // The second restored exact D waits behind the single candidate: it keeps the
+    // ring it renders and reports the honest refusal meanwhile.
+    const auto waitingChain=droneState(1)["chain"];
+    check(waitingChain["order"].toString()=="D","Second restored chain order still adopts the D position");
+    check(juce::String(waitingChain["delay"]["repeatMode"].toString())=="feedback"
+        &&static_cast<int>(waitingChain["delay"]["repeatCount"])==1,
+        "Waiting replacement keeps the repeat mode the prepared ring renders");
+    check(static_cast<bool>(droneState(1)["delayRestoreRefused"]),"Waiting D restore is reported in the drone status");
+    check(static_cast<bool>(droneState(1)["delayPending"]),"Waiting D restore is reported as pending");
+    check(juce::JSON::toString(droneState(1)["steps"],false)==juce::JSON::toString(afterLoad["drones"][1]["steps"],false),"Waiting D restore still adopts notes");
+    // One audio block adopts the next candidate; the following status read
+    // commits it and publishes the saved exact D with no user chainSet.
+    pump();
+    const auto secondChain=droneState(1)["chain"];
+    check(juce::String(secondChain["delay"]["repeatMode"].toString())=="exact"
+        &&static_cast<int>(secondChain["delay"]["repeatCount"])==4,"Second drone adopts exact/4 automatically");
+    check(!static_cast<bool>(droneState(1)["delayRestoreRefused"]),"Second adoption clears its refused status");
+    check(!static_cast<bool>(droneState(1)["delayPending"]),"Second adoption retires the pending status");
     for(int id=2;id<10;++id)
         check(juce::JSON::toString(droneState(id),false)==juce::JSON::toString(afterLoad["drones"][id],false),"Unaffected drones roundtrip exactly");
+    // The replaced rings must actually render audio, not only report adopted
+    // metadata. Play each restored drone through the production Engine.
+    command(R"({"operation":"setParameter","id":"syncMode","value":0})");
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    auto restoredEnergy=[&](int id){
+        const auto number=juce::String(id);
+        command(("{\"operation\":\"drone\",\"action\":\"param\",\"id\":"+number+",\"key\":\"stepsCount\",\"value\":1}").toRawUTF8());
+        command(("{\"operation\":\"drone\",\"action\":\"param\",\"id\":"+number+",\"key\":\"rate\",\"value\":0.25}").toRawUTF8());
+        command(("{\"operation\":\"drone\",\"action\":\"param\",\"id\":"+number+",\"key\":\"release\",\"value\":0.01}").toRawUTF8());
+        command(("{\"operation\":\"drone\",\"action\":\"step\",\"id\":"+number+",\"index\":0,\"field\":\"pitch\",\"value\":0.5}").toRawUTF8());
+        command(("{\"operation\":\"drone\",\"action\":\"step\",\"id\":"+number+",\"index\":0,\"field\":\"gate\",\"value\":1}").toRawUTF8());
+        command(("{\"operation\":\"drone\",\"action\":\"play\",\"id\":"+number+"}").toRawUTF8());
+        double energy=0;
+        for(unsigned n=0;n<16;++n){pump();energy+=blockEnergy();}
+        command(("{\"operation\":\"drone\",\"action\":\"stop\",\"id\":"+number+"}").toRawUTF8());
+        for(unsigned n=0;n<8;++n)pump();
+        return energy;
+    };
+    check(restoredEnergy(0)>1e-6,"First restored exact D renders nonzero PCM");
+    check(restoredEnergy(1)>1e-6,"Second restored exact D renders nonzero PCM");
     reply=command(R"({"operation":"drone","action":"chainSet","id":0,"effect":"delay","enabled":true})");
     check(static_cast<bool>(reply["ok"]),"The adopted D stays editable after restore");
     check(!static_cast<bool>(droneState(0)["delayRestoreRefused"]),"An accepted D edit retires the refused status");
-    // The single candidate is free again, so the second drone can now adopt its
-    // saved exact D through the same bounded path.
-    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatMode":"exact","repeatCount":4})");
-    check(static_cast<bool>(reply["ok"]),"Second drone requests its exact D after the first swap");
-    pump();
-    check(juce::String(droneState(1)["chain"]["delay"]["repeatMode"].toString())=="exact"
-        &&int(droneState(1)["chain"]["delay"]["repeatCount"])==4,"Second drone adopts exact/4");
-    check(!static_cast<bool>(droneState(1)["delayRestoreRefused"]),"Second adoption clears its refused status");
     const auto beforeCopy=droneState(2);
     reply=command(R"({"operation":"drone","action":"copy","id":1,"target":2})");
     check(!static_cast<bool>(reply["ok"]),"Copy from an exact source into a feedback target is refused");
