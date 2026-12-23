@@ -175,10 +175,12 @@ static void droneTests() {
     // grid-armed start, armed cancellation, synchronized stop and hard stop.
     {
         constexpr double rate=8000.0;
-        aion::DroneBank bank;
+        auto bankStorage=std::make_unique<aion::DroneBank>();
+        auto& bank=*bankStorage;
         bank.prepare(rate);
         bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
-        aion::DroneBank::Settings settings{};
+        auto settingsStorage=std::make_unique<aion::DroneBank::Settings>();
+        auto& settings=*settingsStorage;
         auto& drone=settings[0];
         drone.playing=false;drone.stepsCount=4;drone.rate=8.0f;drone.volume=1.0f;
         bank.publish(settings);bank.beginBlock();
@@ -215,10 +217,12 @@ static void droneTests() {
     // the new armed start. A long step keeps the old voice alive without it.
     {
         constexpr double rate=8000.0;
-        aion::DroneBank bank;
+        auto bankStorage=std::make_unique<aion::DroneBank>();
+        auto& bank=*bankStorage;
         bank.prepare(rate);
         bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
-        aion::DroneBank::Settings settings{};
+        auto settingsStorage=std::make_unique<aion::DroneBank::Settings>();
+        auto& settings=*settingsStorage;
         auto& drone=settings[0];
         drone.playing=true;drone.stepsCount=4;drone.rate=0.25f;drone.volume=1.0f;
         drone.attack=0.001f;drone.decay=0.05f;drone.sustain=0.8f;drone.release=0.01f;
@@ -280,10 +284,12 @@ static void droneTests() {
     // the new (shorter) loop boundary.
     {
         constexpr double rate=8000.0;
-        aion::DroneBank bank;
+        auto bankStorage=std::make_unique<aion::DroneBank>();
+        auto& bank=*bankStorage;
         bank.prepare(rate);
         bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
-        aion::DroneBank::Settings settings{};
+        auto settingsStorage=std::make_unique<aion::DroneBank::Settings>();
+        auto& settings=*settingsStorage;
         auto& drone=settings[0];
         drone.playing=true;drone.stepsCount=4;drone.rate=0.25f;drone.volume=1.0f;
         drone.attack=0.001f;drone.decay=0.05f;drone.sustain=0.8f;drone.release=0.01f;

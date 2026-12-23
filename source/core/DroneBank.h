@@ -14,6 +14,8 @@
 #pragma once
 #include "Compressor.h"
 #include "CompressorSettings.h"
+#include "Delay.h"
+#include "DelaySettings.h"
 #include "Drive.h"
 #include "DriveSettings.h"
 #include "Dusk.h"
@@ -60,13 +62,14 @@ inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::mu
 // Per-drone effect chain. It reuses the loop effect settings/kernels, but owns
 // its own bounded state so a drone chain can never touch a loop track's FX.
 // The chain order is the same append-only SignalChain routing text; letters
-// whose native kernel is not yet wired for drones (D delay, B reverb, A arp,
-// V/AFX) keep their position as metadata, exactly like unported loop codes.
+// whose native kernel is not yet wired for drones (B reverb, A arp, V/AFX)
+// keep their position as metadata, exactly like unported loop codes.
 struct DroneFxSettings {
     SignalChain chain{{}, 0}; // Empty is exact bypass.
     EqSettings equalizer{};
     CompressorSettings compressor{};
     DriveBank drives = defaultDriveBank();
+    DelaySettings delay{};
     DuskSettings dusk{};
     ZigZSettings zigZ{};
     GrizSettings griz{};
@@ -81,8 +84,9 @@ inline bool validDroneFxSettings(const DroneFxSettings& fx) noexcept {
     for (unsigned i = 0; i < fx.chain.codes.size(); ++i)
         if (i >= fx.chain.size && fx.chain.codes[i]) return false;
     return validEqSettings(fx.equalizer) && validCompressorSettings(fx.compressor)
-        && validDriveBank(fx.drives) && validDuskSettings(fx.dusk)
-        && validZigZSettings(fx.zigZ) && validGrizSettings(fx.griz);
+        && validDriveBank(fx.drives) && validDelaySettings(fx.delay)
+        && validDuskSettings(fx.dusk) && validZigZSettings(fx.zigZ)
+        && validGrizSettings(fx.griz);
 }
 
 struct DroneRenderSettings {
@@ -494,6 +498,7 @@ public:
             runtime.equalizer.reset();
             runtime.compressor.reset();
             for (auto& drive : runtime.drives) drive.reset();
+            runtime.delay.reset();
             runtime.dusk.reset();
             runtime.zigZ.reset();
             runtime.griz.reset();
@@ -723,6 +728,7 @@ private:
         Equalizer equalizer; bool eqReady = false;
         Compressor compressor; bool compReady = false;
         std::array<Drive, 3> drives{}; std::array<bool, 3> drivesReady{};
+        Delay delay; bool delayReady = false; double delayBpm = -1;
         Dusk dusk; bool duskReady = false;
         ZigZ zigZ; bool zigZReady = false;
         Griz griz; bool grizReady = false;
@@ -734,6 +740,7 @@ private:
         runtime.equalizer.reset();
         runtime.compressor.reset();
         for (auto& drive : runtime.drives) drive.reset();
+        runtime.delay.reset();
         runtime.dusk.reset();
         runtime.zigZ.reset();
         runtime.griz.reset();
@@ -747,6 +754,8 @@ private:
             runtime.compReady = runtime.compressor.prepare(rate, fx.compressor.values);
             for (unsigned k = 0; k < 3; ++k)
                 runtime.drivesReady[k] = runtime.drives[k].prepare(rate, static_cast<DriveKind>(k), fx.drives[k]);
+            runtime.delayReady = runtime.delay.prepare(rate, fx.delay, bpm);
+            runtime.delayBpm = bpm;
             runtime.duskReady = runtime.dusk.prepare(rate, fx.dusk);
             runtime.zigZReady = runtime.zigZ.prepare(rate, fx.zigZ);
             runtime.grizReady = runtime.griz.prepare(rate, fx.griz);
@@ -765,11 +774,27 @@ private:
         if (runtime.compReady) (void)runtime.compressor.setTargets(fx.compressor.values);
         for (unsigned k = 0; k < 3; ++k)
             if (runtime.drivesReady[k]) (void)runtime.drives[k].set(fx.drives[k]);
+        if (runtime.delayReady) {
+            auto next = fx.delay;
+            if (!fx.chain.contains('D')) next.enabled = false;
+            const bool wasEnabled = runtime.delay.settings().enabled;
+            if (!runtime.delay.set(next, bpm)) {
+                // A mode/capacity change needs a freshly prepared ring, which this
+                // owner cannot allocate on the callback. Keep the old runtime but
+                // guarantee at least an honest bypass instead of stale wet output.
+                auto bypass = runtime.delay.settings();
+                bypass.enabled = false;
+                (void)runtime.delay.set(bypass, bpm);
+            }
+            runtime.delayBpm = bpm;
+            if (!wasEnabled && runtime.delay.settings().enabled) runtime.delay.armFirstEchoFade();
+        }
         if (runtime.duskReady) (void)runtime.dusk.set(fx.dusk);
         if (runtime.zigZReady) (void)runtime.zigZ.set(fx.zigZ);
         if (runtime.grizReady) (void)runtime.griz.set(fx.griz);
         const bool eqUsed = fx.chain.contains('Q') && fx.equalizer.enabled;
         const bool compUsed = fx.chain.contains('C') && fx.compressor.enabled;
+        const bool delayUsed = fx.chain.contains('D') && runtime.delay.settings().enabled;
         const bool duskUsed = fx.chain.contains('K') && fx.dusk.enabled;
         const bool zigZUsed = fx.chain.contains('Z') && fx.zigZ.enabled;
         const bool grizUsed = fx.chain.contains('G') && fx.griz.enabled;
@@ -778,6 +803,12 @@ private:
         for (unsigned k = 0; k < 3; ++k) {
             const char code = driveCodes[k];
             if (!(fx.chain.contains(code) && fx.drives[k].enabled)) runtime.drives[k].reset();
+        }
+        if (!delayUsed && runtime.delayReady) {
+            auto bypass = runtime.delay.settings();
+            bypass.enabled = false;
+            (void)runtime.delay.set(bypass, bpm);
+            runtime.delay.reset();
         }
         if (!duskUsed) runtime.dusk.reset();
         if (!zigZUsed) runtime.zigZ.reset();
@@ -808,6 +839,14 @@ private:
                 runtime.equalizer.process(&left, &right, &left, &right, 1);
             } else if (code == 'C' && fx.compressor.enabled && runtime.compReady) {
                 runtime.compressor.process(&left, &right, 2, &left, &right, 1);
+            } else if (code == 'D' && fx.delay.enabled && runtime.delayReady) {
+                // Keep a synchronized delay aligned with the current tempo; the
+                // kernel keeps its own smoothed read position.
+                if (runtime.delayBpm != bpm) {
+                    (void)runtime.delay.set(runtime.delay.settings(), bpm);
+                    runtime.delayBpm = bpm;
+                }
+                runtime.delay.tick(left, right, left, right);
             } else if (code == 'K' && fx.dusk.enabled && runtime.duskReady) {
                 const float inLeft[1]{left}, inRight[1]{right}; float outLeft[1]{}, outRight[1]{};
                 if (runtime.dusk.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),

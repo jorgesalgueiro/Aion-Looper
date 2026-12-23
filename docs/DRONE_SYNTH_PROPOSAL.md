@@ -145,7 +145,10 @@ decide whether the instrument has the desired character.
   as stored metadata.
 - DroneId 0's chain is prepared into bounded per-drone FX storage in
   `DroneBank` (off audio) and processed on its own bus with the shared loop
-  effect kernels for Q/C/T/O/F/K/Z/G. D delay, B reverb, A arp and V AFX keep
+  effect kernels for Q/C/T/O/F/K/Z/G/D. D reuses the loop Delay kernel; its ring
+  is prepared from the saved settings at prepare time, so a live mode/capacity
+  change that would need a larger ring stays bypassed until the next prepare.
+  B reverb, A arp and V AFX keep
   their chain position as metadata until their worker storage is integrated.
   Chain get/edit/reset and the shared factory/user chain preset library use the
   existing `drone` request; `DroneState` v2 adds the exact chain with older-v1

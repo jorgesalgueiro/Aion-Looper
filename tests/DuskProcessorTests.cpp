@@ -104,6 +104,11 @@ static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabl
             fx.zigZ.enabled = enabled;
             setZigZControl(fx.zigZ, 0, 32); setZigZControl(fx.zigZ, 1, 1);
             break;
+        case 'D':
+            fx.delay.enabled = enabled;
+            setDelayControl(fx.delay, 0, 0.02); setDelayControl(fx.delay, 1, 6);
+            setDelayControl(fx.delay, 2, 12000); setDelayControl(fx.delay, 3, 0.5);
+            break;
         case 'G':
             fx.griz.enabled = enabled;
             setGrizControl(fx.griz, 0, 20); setGrizControl(fx.griz, 2, 1); setGrizControl(fx.griz, 4, 50);
@@ -123,7 +128,7 @@ static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabl
 // driven here through DroneBank, not through their standalone kernels.
 static void droneFxStageTests(int block) {
     using namespace aion;
-    for (const char code : {'Q', 'K', 'Z', 'G', 'T', 'O', 'F'}) {
+    for (const char code : {'Q', 'K', 'Z', 'G', 'D', 'T', 'O', 'F'}) {
         DroneBusHarness harness(block);
         harness.prepare(8000.0);
         const auto base = droneBusBase(0);
@@ -223,7 +228,7 @@ static void droneFxIsolationTests(int block) {
 // combined render diverge from that sum.
 static void droneFxIndependenceTests(int block) {
     using namespace aion;
-    for (const char code : {'K', 'T'}) {
+    for (const char code : {'K', 'T', 'D'}) {
         auto base = droneBusBase(0);
         base[19] = base[0];
         auto both = base, firstOnly = base, secondOnly = base;
@@ -262,6 +267,29 @@ static void droneFxBusTests(int block) {
     droneFxStageTests(block);
     droneFxIsolationTests(block);
     droneFxIndependenceTests(block);
+}
+// D bypass: an enabled delay must audibly change the bus, and disabling it must
+// return exactly to the dry signal (the kernel resets its runtime on bypass).
+static void droneDelayBypassTest(int block) {
+    using namespace aion;
+    DroneBusHarness harness(block);
+    harness.prepare(8000.0);
+    const auto base = droneBusBase(0);
+    auto processed = base, reference = base;
+    configureDroneStage(processed[0].fx, 'D', true);
+    configureDroneStage(reference[0].fx, 'D', false);
+    processed[0].fx.revision = reference[0].fx.revision = 1;
+    harness.processed.publish(processed);
+    harness.reference.publish(reference);
+    double difference = 0, energy = 0;
+    harness.measure(4, difference, energy);
+    std::cerr << "AUDIT drone D bypass block=" << block << " difference=" << difference << " energy=" << energy << '\n';
+    check(difference > 1e-5 && energy > 1e-6, "D Delay audibly processes the drone bus");
+    processed[0].fx.delay.enabled = false;
+    processed[0].fx.revision = 2;
+    harness.processed.publish(processed);
+    harness.measure(2, difference, energy);
+    check(harness.maxDifference == 0, "Disabled D returns to exact dry output");
 }
 // Consecutive restores with equal chain order but different values: the second
 // restore's values must reach the audio stage. The FxRuntime keeps the revision
@@ -318,6 +346,12 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
             v[0]=variantA?32:0.05; v[1]=variantA?1:0; v[2]=0;
             for(double x:v)values.add(x);
             order="Z"; effect="zigZ";
+        }else if(code=='D'){
+            auto v=delayDefaults();
+            v[0]=variantA?0.02:0.5; v[1]=variantA?8:1; v[2]=variantA?18000:500;
+            v[3]=variantA?0.8:0.1; v[5]=variantA?0.9:0.1;
+            for(double x:v)values.add(x);
+            order="D"; effect="delay";
         }else{
             auto v=grizDefaults();
             v[0]=variantA?20:0.1; v[1]=variantA?3:0; v[2]=variantA?1:0;
@@ -409,6 +443,7 @@ static void droneRestoreRevisionTest(int block) {
     droneRestoreRevisionCase(block, 19, 'K');
     droneRestoreRevisionCase(block, 19, 'Z');
     droneRestoreRevisionCase(block, 19, 'G');
+    droneRestoreRevisionCase(block, 19, 'D');
 }
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
@@ -503,6 +538,22 @@ static int droneProcessorTests(int block) {
     check(std::abs(double(droneState(0)["steps"][0])-double(droneState(1)["steps"][0]))>1e-9,"Copied tracks do not alias");
     command(R"({"operation":"drone","action":"chainSet","id":1,"order":"G","effect":"griz","enabled":true})");
     check(chainOrder(0)=="Q"&&chainOrder(1)=="G","Copied chains do not alias");
+    // Native D Delay on the same CLI/state path: chain position, preset, repeats
+    // and the retained FX mask, all through the drone command.
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"order":"GD","effect":"delay","enabled":true})");
+    check(static_cast<bool>(reply["ok"])&&chainOrder(1)=="GD","Drone D enters its existing chain position");
+    check(static_cast<bool>(droneState(1)["chain"]["delay"]["enabled"]),"Drone D enabled");
+    check((static_cast<int>(droneState(1)["fxMask"])&(1<<('D'-'A')))!=0,"Drone FX mask reflects D");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","preset":2})");
+    check(static_cast<bool>(reply["ok"]),"Drone D preset accepted");
+    const auto delayPreset=droneState(1)["chain"]["delay"];
+    check(juce::String(delayPreset["repeatMode"].toString())=="feedback","Legacy D preset keeps feedback semantics");
+    for(unsigned i=0;i<aion::delayPresetValues(2).size();++i)
+        check(std::abs(double(delayPreset["values"][i])-aion::delayPresetValues(2)[i])<1e-9,"Drone D preset values exact");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatMode":"exact","repeatCount":3})");
+    check(static_cast<bool>(reply["ok"])&&int(droneState(1)["chain"]["delay"]["repeatCount"])==3,"Drone D repeat mode/count accepted");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatCount":11})");
+    check(!static_cast<bool>(reply["ok"])&&int(droneState(1)["chain"]["delay"]["repeatCount"])==3,"Out-of-range D repeat count rejected without mutation");
     // Audible native playback through the production Engine. The reference
     // transport arms a dynamically synced drone until the next master-grid
     // boundary, so prove armed silence first and audible playing after it.
@@ -586,6 +637,7 @@ static int droneProcessorTests(int block) {
     pump();
     check(juce::JSON::toString(beforeChainReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone chain preserves the previous bank");
     droneFxBusTests(block);
+    droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;

@@ -20624,3 +20624,57 @@ ACCEPTANCE CHECKLIST:
 - Actual nonzero drone PCM at 64/128 with D enabled, plus bypass and preset/parameter coverage; keep any failed evidence.
 - Focused Windows/Linux regressions and a fresh independent audio/state review before guarded push.
 - Honest limits: listening, physical hardware, Linux desktop interaction and DAW formats remain unvalidated.
+AUTHOR: audit c52174dbe2fc44479c1a17d572133ef1, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone D Delay on the per-drone FX bus, the next missing audible drone roadmap item.
+SOURCE CHECKPOINT: c4d55ab8269be616d34a84576c6b96b64febd52e (origin/main); approved preview manifest 61167906b1aaead2f849ae29162e6ac12c2e735ffbbbe0f077a11a8fb8d987c8.
+ACTIVE ASSIGNMENT: Integrate native drone D Delay into DroneBank's per-drone FX bus at its existing chain position using the shared loop Delay kernel, extending the drone CLI/state path and 64/128 PCM coverage. Preview publication is supervisor-owned and precedes dispatch; do not upload artifacts yourself.
+ACCEPTANCE CHECKLIST:
+- D Delay reuses the shared native Delay kernel at the existing drone FX chain position and IDs; no duplicated DSP.
+- GUI and CLI reach the same drone state/command path; saved project state round-trips.
+- Actual nonzero drone PCM at 64/128 with D enabled, plus bypass and parameter/preset coverage; keep any failed evidence.
+- Focused Windows/Linux regressions and a fresh independent audio/state review before guarded push.
+- No new visible controls/layout; state listening, hardware, Linux desktop and DAW limits honestly.AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone D Delay on the per-drone FX bus.
+SOURCE CHECKPOINT: working tree from c4d55ab8269be616d34a84576c6b96b64febd52e (origin/main).
+CANDIDATE OUTCOME: D reuses the shared Delay kernel at its existing chain position. DroneBank prepares one bounded Delay per drone off audio, applies chain edits on the audio owner, bypasses honestly when a live mode/capacity change needs a larger ring, and resets on chain/mute/clear. The drone command gets/sets D enabled, values, presets and repeat mode/count; DroneState v2 round-trips them.
+CHANGED FILES: source/core/DroneBank.h, source/plugin/Processor.cpp, tests/DuskProcessorTests.cpp, docs/DRONE_SYNTH_PROPOSAL.md.
+REPRODUCER/COVERAGE: --drone 64 and 128 PASS. D joins the FX stage, isolation, independence, bypass and restore-revision cases, plus chainSet preset/repeat/mask/state checks.
+EVIDENCE: build/drone-delay-64.log, build/drone-delay-128.log, build/drone-delay-build.log, build/drone-default-64.log.
+REMAINING FOR DETERMINISTIC VALIDATION: Linux 64/128 build/tests. --project-save 64 fails at the unrelated external-CLI recovery assertion in this environment (build/drone-project-save-64.log, rerun log) and needs the coordinator environment. Independent audio/state review outstanding. No new visible controls: D is reached through the existing chain field/CLI. Listening, hardware, Linux desktop and DAW formats unvalidated.AUTHOR: SubQ Savant 1.4 Free (audit e8622d6c), 23 December 2026.
+SOURCE CHECKPOINT: working tree at 96fed4aebce147f991620e18431ad522159e3598 with the drone D Delay candidate; failed validation receipt 2628d24e (validation-c1aaad319a384ae99990af5435f8378a.json).
+TASK TYPE: implementation
+FEATURE IDENTITY: core drone/project-open stack overflow (0xC00000FD) after the DroneBank D Delay integration.
+
+ACTIVE ASSIGNMENT
+Repair the deterministic core-project-open failure. build\windows\Release\aion_core_tests.exe --project-open and --drone both exit 0xC00000FD (stack overflow). The drone test body of the current Release binary requests a ~965 KB (0xEBAE0) stack frame under the 1 MB image stack reserve, while the Delay integration enlarged the three stack-allocated aion::DroneBank fixtures (each now carries a per-drone Delay runtime and DelaySettings inside DroneBank::Settings). In tests/CoreTests.cpp droneTests(), move the three aion::DroneBank objects and their DroneBank::Settings arrays (around lines 178/181, 218/221 and 283/286) to construction-time heap storage (std::make_unique), following the file's existing heap pattern at ~250-253 and its own "large engine state belongs on the heap" policy comment at ~369-372. Keep every assertion, test input and tolerance unchanged. If the frame is still over the limit afterwards, reduce DroneBank's stack footprint by moving its large construction-time storage to the heap; never raise the Windows stack limit and never weaken the tests.
+
+FAILURE EVIDENCE (retained; do not relabel)
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\e7b5e4bde2534e0fbc567bce33525a2a\validation-c1aaad319a384ae99990af5435f8378a.json: status failed; core-project-open exit 3221225725; sourceDrift/inputDrift/runnerDrift false; head 96fed4a.
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\e7b5e4bde2534e0fbc567bce33525a2a\check-3c49611729ea44bb8df2c059c894e447.log: crashed run produced no test output.
+- Windows Application event log: aion_core_tests.exe, exception 0xc00000fd, fault offset 0x214907 (inside __chkstk).
+- Prior passing evidence: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\22cdcae1e6c04e099b4249d9f65bbbec\validation-e5d5cf05cdf44101a616f69cbf9ffb0a.json (22 Dec 2026 20:08, head 47c4d43, core-project-open exit 0) and D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\drone-core-test-20261222T182241611688Z-0e7b0458.log (PASS drone tuning) - both before the Delay change.
+- D Delay DSP passes: D:\Jorge\Documents\Codex\Aion-Looper\build\drone-delay-64.log and build\drone-delay-128.log (aion_dusk_processor_tests --drone 64/128: D stage, bypass, independence and restore-revision; PASS).
+
+ACCEPTANCE CHECKLIST:
+- Rebuild aion_core_tests from the repaired tree; --project-open (the exact core-project-open check) and --drone exit 0 and print their PASS lines.
+- aion_dusk_processor_tests --drone 64 and --drone 128 still PASS unchanged (D chain stage, bypass exact dry, independence, restore revision, chainSet preset/repeat/mask/state).
+- Re-run the same deterministic validation: core-project-open passes and every previously blocked check (processor-project 64/128, Linux isolated project contracts, master-record 64/128, full-preset UI/Standalone) runs green or reports its own exact failure. Do not claim --project-save acceptance while its external-CLI recovery assertion still fails; diagnose that separately from its log.
+- No product DSP/state-schema change beyond what the repair requires; Delay behavior, DroneState v2 round-trip and the FX mask are preserved.
+- Fresh independent HIGH review of the repaired stack usage and of drone Delay audio/state ownership before any guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: working tree on 96fed4aebce147f991620e18431ad522159e3598 (drone D Delay candidate) with this repair in tests/CoreTests.cpp. Prior failed receipt 2628d24e.
+TASK TYPE: implementation
+FEATURE IDENTITY: core drone/project-open stack overflow (0xC00000FD) after the DroneBank D Delay integration.
+
+STATUS: candidate repaired; deterministic validation and independent review still pending. Nothing committed or pushed.
+OUTCOME: in droneTests(), the three remaining stack-allocated aion::DroneBank fixtures and their DroneBank::Settings arrays now use std::make_unique heap storage (reference aliases). Every assertion, test input and tolerance is unchanged. No product DSP/state change was required: the rebuilt frame fits under the 1 MB stack and both entry points pass.
+CHANGED FILES: tests/CoreTests.cpp (this repair only).
+LOCAL EVIDENCE (each exited 0):
+- build\stack-repair-20261223\core-drone.log
+- build\stack-repair-20261223\core-project-open.log
+- build\stack-repair-20261223\processor-drone-64.log
+- build\stack-repair-20261223\processor-drone-128.log
+- build\stack-repair-20261223\processor-project-save-64.log
+- build\stack-repair-20261223\processor-project-save-128.log
+REMAINING FOR DETERMINISTIC VALIDATION: the full configured matrix (Linux isolated project contracts, master-record 64/128, full-preset UI 64/128, Standalone), then a fresh independent HIGH review of the repaired stack usage and drone Delay audio/state ownership. Supervisor owns audit/acceptance and dispatch.

@@ -8590,6 +8590,15 @@ juce::var droneChainValue(const aion::DroneFxSettings& fx) {
     effect("dusk", fx.dusk);
     effect("zigZ", fx.zigZ);
     effect("griz", fx.griz);
+    {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", fx.delay.enabled);
+        entry->setProperty("preset", static_cast<int>(fx.delay.preset));
+        entry->setProperty("values", droneValuesValue(fx.delay.values));
+        entry->setProperty("repeatMode", fx.delay.repeatMode == aion::DelayRepeatMode::exact ? "exact" : "feedback");
+        entry->setProperty("repeatCount", static_cast<int>(fx.delay.repeatCount));
+        object->setProperty("delay", juce::var(entry));
+    }
     juce::Array<juce::var> drives;
     for (const auto& drive : fx.drives) {
         auto* entry = new juce::DynamicObject();
@@ -8638,6 +8647,27 @@ bool droneReadChain(const juce::ValueTree& chain, aion::DroneFxSettings& fx) {
             || !preset(("drivePreset" + suffix).toRawUTF8(), fx.drives[k].preset)) return false;
     }
     if (!values("dusk", fx.dusk.values) || !boolean("duskEnabled", fx.dusk.enabled) || !preset("duskPreset", fx.dusk.preset)) return false;
+    if (!values("delay", fx.delay.values) || !boolean("delayEnabled", fx.delay.enabled) || !preset("delayPreset", fx.delay.preset)) return false;
+    {
+        const auto modeValue = chain.getProperty("delayRepeatMode");
+        const auto countValue = chain.getProperty("delayRepeatCount");
+        if (!modeValue.isVoid() || !countValue.isVoid()) {
+            auto mode = fx.delay.repeatMode;
+            unsigned count = fx.delay.repeatCount;
+            if (!modeValue.isVoid()) {
+                const auto text = modeValue.toString();
+                if (text == "exact") mode = aion::DelayRepeatMode::exact;
+                else if (text == "feedback") mode = aion::DelayRepeatMode::feedback;
+                else return false;
+            }
+            if (!countValue.isVoid()) {
+                double number = 0;
+                if (!droneInteger(countValue, number) || number < 1 || number > aion::delayMaximumRepeats) return false;
+                count = static_cast<unsigned>(number);
+            }
+            if (!aion::setDelayRepeats(fx.delay, mode, count)) return false;
+        }
+    }
     if (!values("zigZ", fx.zigZ.values) || !boolean("zigZEnabled", fx.zigZ.enabled) || !preset("zigZPreset", fx.zigZ.preset)) return false;
     if (!values("griz", fx.griz.values) || !boolean("grizEnabled", fx.griz.enabled) || !preset("grizPreset", fx.griz.preset)) return false;
     return aion::validDroneFxSettings(fx);
@@ -8660,6 +8690,11 @@ void droneSaveChain(juce::ValueTree& drone, const aion::DroneFxSettings& fx) {
     chain.setProperty("dusk", droneValuesText(fx.dusk.values), nullptr);
     chain.setProperty("duskEnabled", fx.dusk.enabled, nullptr);
     chain.setProperty("duskPreset", static_cast<int>(fx.dusk.preset), nullptr);
+    chain.setProperty("delay", droneValuesText(fx.delay.values), nullptr);
+    chain.setProperty("delayEnabled", fx.delay.enabled, nullptr);
+    chain.setProperty("delayPreset", static_cast<int>(fx.delay.preset), nullptr);
+    chain.setProperty("delayRepeatMode", fx.delay.repeatMode == aion::DelayRepeatMode::exact ? "exact" : "feedback", nullptr);
+    chain.setProperty("delayRepeatCount", static_cast<int>(fx.delay.repeatCount), nullptr);
     chain.setProperty("zigZ", droneValuesText(fx.zigZ.values), nullptr);
     chain.setProperty("zigZEnabled", fx.zigZ.enabled, nullptr);
     chain.setProperty("zigZPreset", static_cast<int>(fx.zigZ.preset), nullptr);
@@ -8675,6 +8710,7 @@ std::uint32_t droneFxMask(const aion::DroneFxSettings& fx) {
     if (fx.drives[0].enabled) mask |= aion::signalChainLetterBit('T');
     if (fx.drives[1].enabled) mask |= aion::signalChainLetterBit('O');
     if (fx.drives[2].enabled) mask |= aion::signalChainLetterBit('F');
+    if (fx.delay.enabled) mask |= aion::signalChainLetterBit('D');
     if (fx.dusk.enabled) mask |= aion::signalChainLetterBit('K');
     if (fx.zigZ.enabled) mask |= aion::signalChainLetterBit('Z');
     if (fx.griz.enabled) mask |= aion::signalChainLetterBit('G');
@@ -8825,6 +8861,25 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                     if(!enabled(next.griz.enabled)||!presetId(preset)||!values(next.griz.values)){result.setProperty("error","Invalid griz edit");return false;}
                     if(preset){if(!aion::applyGrizPreset(next.griz,static_cast<unsigned>(preset))){result.setProperty("error","Unknown griz preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())next.griz.preset=0;
+                }else if(effect=="delay"){
+                    if(!enabled(next.delay.enabled)||!presetId(preset)||!values(next.delay.values)){result.setProperty("error","Invalid delay edit");return false;}
+                    if(preset){if(!aion::applyDelayPreset(next.delay,static_cast<unsigned>(preset))){result.setProperty("error","Unknown delay preset");return false;}}
+                    else if(!request.getProperty("values",{}).isVoid())next.delay.preset=0;
+                    const auto modeValue=request.getProperty("repeatMode",{});
+                    const auto countValue=request.getProperty("repeatCount",{});
+                    if(!modeValue.isVoid()||!countValue.isVoid()){
+                        auto mode=next.delay.repeatMode;unsigned count=next.delay.repeatCount;
+                        if(!modeValue.isVoid()){
+                            if(modeValue.toString()=="exact")mode=aion::DelayRepeatMode::exact;
+                            else if(modeValue.toString()=="feedback")mode=aion::DelayRepeatMode::feedback;
+                            else{result.setProperty("error","Unknown delay repeat mode");return false;}
+                        }
+                        if(!countValue.isVoid()){
+                            if(!countValue.isInt()||static_cast<int>(countValue)<1||static_cast<int>(countValue)>static_cast<int>(aion::delayMaximumRepeats)){result.setProperty("error","Invalid delay repeat count");return false;}
+                            count=static_cast<unsigned>(static_cast<int>(countValue));
+                        }
+                        if(!aion::setDelayRepeats(next.delay,mode,count)){result.setProperty("error","Invalid delay repeat settings");return false;}
+                    }
                 }else{result.setProperty("error","Unknown drone effect");return false;}
             }
         }else{

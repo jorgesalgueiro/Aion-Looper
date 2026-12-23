@@ -1,11 +1,10 @@
-AUTHOR: audit c52174dbe2fc44479c1a17d572133ef1, 23 December 2026.
+AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: 96fed4aebce147f991620e18431ad522159e3598 plus the accepted drone D Delay slice.
 TASK TYPE: implementation
-FEATURE IDENTITY: Native drone D Delay on the per-drone FX bus, the next missing audible drone roadmap item.
-SOURCE CHECKPOINT: c4d55ab8269be616d34a84576c6b96b64febd52e (origin/main); approved preview manifest 61167906b1aaead2f849ae29162e6ac12c2e735ffbbbe0f077a11a8fb8d987c8.
-ACTIVE ASSIGNMENT: Integrate native drone D Delay into DroneBank's per-drone FX bus at its existing chain position using the shared loop Delay kernel, extending the drone CLI/state path and 64/128 PCM coverage. Preview publication is supervisor-owned and precedes dispatch; do not upload artifacts yourself.
+FEATURE IDENTITY: drone D Delay exact-mode capacity is silently bypassed after prepare while the published state still reports enabled/exact.
+ACTIVE ASSIGNMENT: make the drone Delay capacity truthful. Either re-prepare the affected drone's Delay ring on the message thread (never the audio callback) when an accepted chain edit needs more storage, preserving current drone playback and ownership, or reject the edit atomically with a clear error so drone state can never claim a repeat mode the runtime cannot render. Keep the shared Delay kernel, the existing feedback-mode bus/preset/state paths and zero callback allocation; do not weaken the documented prepare-time storage policy for unrelated stages.
 ACCEPTANCE CHECKLIST:
-- D Delay reuses the shared native Delay kernel at the existing drone FX chain position and IDs; no duplicated DSP.
-- GUI and CLI reach the same drone state/command path; saved project state round-trips.
-- Actual nonzero drone PCM at 64/128 with D enabled, plus bypass and parameter/preset coverage; keep any failed evidence.
-- Focused Windows/Linux regressions and a fresh independent audio/state review before guarded push.
-- No new visible controls/layout; state listening, hardware, Linux desktop and DAW limits honestly.
+- one focused DroneBank/DuskProcessorTests case that sets exact repeat mode (and a larger exact count) after prepare through the real drone command path and proves either audible exact taps or an explicit rejection, never a silent dry bypass
+- state snapshot agrees with what the runtime renders
+- existing drone fx stage/independence/bypass/restore, project save/open, master record and 64/128 callback-allocation checks still pass
+- one writer and fresh independent HIGH review of the audio/state change before publish.
