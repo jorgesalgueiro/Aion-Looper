@@ -1,14 +1,13 @@
-SOURCE CHECKPOINT: 75f24ec38772cd83e7cf60681ee4276eac5abbbe (origin/main).
-AUTHOR: audit session, 23 December 2026.
-TASK TYPE: verification
-VERIFICATION BASIS: integration-gate - the exact preview manifest fd71c258506e38c4e23e1fa22fa697ee1f6511fe1d440615659deaf0ec52001e and its Windows/Linux assets are independently approved; guarded publication and its CI/remote-digest checks remain.
-FEATURE IDENTITY: Guarded publication of the native-drone preview v0.4.3-preview.20261223.
-ACTIVE ASSIGNMENT: From this accepted audit only, enable previewPublisher and set the task to ready_publish, write independent-approval.json for the exact manifest digest (reviewer identity, report path and report SHA256), run the guarded dry-run, then publish v0.4.3-preview.20261223 and verify the remote target and asset sizes/digests. Record the URL and do not dispatch the next app worker until publication succeeds.
-PREREQUISITES: place an identical copy of audit-report.json inside build/release-20261223-source (project_path confines the approval report to --source) and archive the existing published.json record for v0.4.3-preview.20261222 before publishing (publish_preview refuses a record file holding another release tag).
+AUTHOR: independent audit (SubQ Savant 1.4 Free), 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native UI wiring for the preserved reference sampler pads.
+SOURCE CHECKPOINT: main cd14a58489ce + the accepted native sampler foundation (audit report audit-cd6635ec306645f885c80ccaf425eae3).
+ACTIVE ASSIGNMENT: Connect the preserved reference sampler pad controls to the native sampler request path through the shared GUI/CLI request layer: load via the native WAV decoder, play/stop/toggle, volume/pan/mute/solo, loop/speed, per-pad name and waveform. Reuse the existing reference markup and controls; do not add, relocate or relabel visible controls (owner UI freeze) - if a pad is not already visible, stop and request owner approval before surfacing it. Map each pad's existing handlers onto operation 'sampler' actions and reconcile displayed state from the snapshot 'samplers' array. Keep the single native state owner; do not duplicate DSP.
 ACCEPTANCE CHECKLIST:
-- dry-run prints tag v0.4.3-preview.20261223, commit 75f24ec and manifestSha256 fd71c258... with no remote mutation;
-- the publisher enforces owner pause/stop, pushed source, fixed remote identity, green CI, prerelease target and asset digests; no guard is bypassed;
-- the remote release targets 75f24ec as a prerelease with all four assets whose size and sha256 match the reviewed local files;
-- published.json records exactly one v0.4.3-preview.20261223 entry with its URL; the prior 20261222 record is archived, not lost;
-- retain the publish log and URL in the handoff, then dispatch one actual missing audible drone feature from the approved roadmap (finish real native FX gaps such as B reverb, A arp and V AFX worker storage before dedicated percussion), not another coverage-only task.
-NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
+- Reference sampler markup/controls reused unchanged; no new visible controls or layout change without owner approval.
+- Pad actions dispatch the existing native sampler commands; out-of-range values are rejected without mutation.
+- Real 64/128 pointer tests observe play/stop, mute, solo isolation, pan and nonzero PCM through the production Engine while loop clip identity/history stay unchanged.
+- Snapshot reconciliation shows name/state/playing/hasClip after load, clear, stopAll and project open, and one-shot completion leaves no stale 'playing'.
+- Host/project state reload restores metadata and retires old PCM; the project archive roundtrip stays bit-exact.
+- Focused regressions (SamplerTests, embedded SamplerProcessorTests, ProjectSave/Open) pass on Windows and through the isolated Linux project-contract gate.
+- Fresh independent audio/state/concurrency review before any guarded commit/push.

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/SpscQueue.h"
 #include "core/DroneBank.h"
+#include "core/SamplerBank.h"
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
 #include "core/LoopBank.h"
@@ -295,6 +296,9 @@ public:
     // audio owner through the wait-free triple buffer. Never touches audio state.
     void publishDroneSettings(const DroneBank::Settings& settings) noexcept {drones->publish(settings);}
     DroneBank& droneBank() noexcept {return *drones;}
+    // Message-owned sampler foundation: clip storage, bounded commands and the
+    // audio-published adoption bookkeeping share one owner.
+    SamplerBank& samplerBank() noexcept {return *samplers;}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
@@ -668,6 +672,9 @@ private:
     // Audio-owned voice bank; settings arrive via triple buffer. Heap-owned so
     // Engine stays small enough for the existing stack fixtures.
     std::unique_ptr<DroneBank> drones = std::make_unique<DroneBank>();
+    // Audio-owned sampler voice bank with message-owned immutable clip storage.
+    // Heap-owned so Engine stays small enough for the existing stack fixtures.
+    std::unique_ptr<SamplerBank> samplers = std::make_unique<SamplerBank>();
     struct PendingDelayEdit {
         DelayEditRequest request{};bool active=false,preparing=false,finished=false;
         std::uint64_t installation=0;DelayEditResult completion{};

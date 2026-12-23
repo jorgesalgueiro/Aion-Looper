@@ -200,6 +200,19 @@ public:
         juce::MemoryBlock openState;
         std::unique_ptr<ProjectOpenStaged> openStaged;
     };
+    // Immutable sampler PCM travelling through the project save/open transaction.
+    // The metadata subset is versioned in state.bin; this carries only audio.
+    struct SamplerArchiveClip {
+        bool present=false;
+        // The source was mono. The manifest states sourceChannels 1 and the
+        // project WAV is written with one channel, so a reload keeps the mono
+        // equal-power pan law instead of silently becoming stereo.
+        bool mono=false;
+        double sampleRate=0;
+        std::uint64_t clipId=0;
+        std::vector<float> left,right;
+    };
+    using SamplerArchive = std::array<SamplerArchiveClip,aion::samplerCapacity>;
     struct ProjectSaveJob {
         juce::File target;
         bool overwriteAuthorized=false;
@@ -214,6 +227,7 @@ public:
         std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
         aion::EngineView expectedView{};
         aion::LoopBank::ProjectSnapshotResult snapshot{};
+        SamplerArchive samplerClips{};
         std::uint32_t request=0,generation=0;
         std::uint64_t sequence=0;
         std::uint64_t recentIntent=0; // D2b35 admission identity for the recent-project pointer.
@@ -327,6 +341,13 @@ public:
         projectOpenBarrierDispatchHook=std::move(hook);
     }
     bool projectOpenIdleForTest() const noexcept {return projectOpenState==ProjectOpenState::idle;}
+    // Exact project-save admission predicate (the same checks the save path
+    // applies), so a test that waits for settlement cannot see a subset that
+    // omits, for example, pending AFX values or a tempo acknowledgement.
+    bool effectsAndPresetSettledForTest() {
+        juce::String reason;
+        return !projectSavePendingReason(reason);
+    }
     // Deterministic core worker-prepare failure seams for the product open test.
     void failNextProjectOpenAllocationForTest(unsigned track) noexcept {
         engine.failNextProjectOpenAllocationForTest(track);
@@ -522,6 +543,22 @@ public:
     // D2b31-2 deterministic post-audio-commit allocation gate: this runs the
     // exact message adoption once and is then a no-op until the open finishes.
     bool adoptProjectOpenMessageStateForTest();
+    // Native test access only (no RPC or product control): occupy sampler clip
+    // slots or command capacity so a project-adoption preflight can be forced to
+    // refuse deterministically.
+    void saturateSamplerSlotsForTest(unsigned count) {
+        std::lock_guard guard(midiSettingsMutex);
+        auto& bank=engine.samplerBank();
+        for(unsigned n=0;n<count;++n){
+            std::uint64_t id=0;
+            (void)bank.loadClip(0,std::vector<float>(4,0.1f),{},48000.0,id);
+        }
+    }
+    void saturateSamplerCommandsForTest() {
+        std::lock_guard guard(midiSettingsMutex);
+        auto& bank=engine.samplerBank();
+        while(bank.control(aion::SamplerCommandType::volume,0,0.5f)){}
+    }
     // AFX D1 message-owner diagnostics. Message thread only, like the owners.
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
     bool afxValuesPending() const noexcept {return afxOwner.pendingValues();}
@@ -1374,6 +1411,28 @@ public:
         // audio owner applies the complete new settings exactly once.
         std::uint32_t chainRevision=0;
     };
+    // Message-owned sampler model. Stable IDs 0..9 match the preserved reference
+    // inventory; audio PCM lives in the audio-owned SamplerBank clip pool.
+    struct SamplerModel {
+        juce::String name;
+        float speed=1.0f, volume=0.8f;
+        int pan=5;
+        bool muted=false, looping=true, playing=false;
+        // Audio-published take identity: (command serial << 1) | playing. Only a
+        // stamp at or after this model's last issued transport command may
+        // overwrite `playing`, so an old one-shot completion cannot clear a
+        // newer take.
+        std::uint64_t transportSerial=0;
+    };
+    struct SamplerSession {
+        SamplerSession(){
+            for(unsigned id=0;id<aion::samplerCapacity;++id)
+                samplers[id].name="Sampler "+juce::String(id+1);
+        }
+        std::array<SamplerModel,aion::samplerCapacity> samplers{};
+        int soloId=-1;
+    };
+
     struct ProjectOpenStaged {
         EqBank eq{};
         CompressorBank compressors{};
@@ -1390,6 +1449,8 @@ public:
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
         DroneSession drone{};
+        SamplerSession sampler{};
+        SamplerArchive samplerClips{};
         RestoredFullPreset intent{};
         aion::LoopBank::EffectsBank effects{};
         aion::LoopBank::ArpBank arpRender{};
@@ -1436,5 +1497,33 @@ private:
     static bool readDrones(const juce::ValueTree&,DroneSession&);
     static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
     std::uint32_t reconcileRestoredDroneDelays(DroneSession&);
+    // Native sampler foundation (message-owned, guarded by midiSettingsMutex).
+    SamplerSession samplerSession;
+    // Last SamplerBank prepare generation the message owner synchronised with,
+    // and a retry flag for a control batch that did not fully fit the queue.
+    std::uint32_t samplerGeneration=0;
+    bool samplerControlsDirty=false;
+    // A host state restore carries sampler metadata only. The old session's
+    // takes are retired asynchronously through the audio owner; these fields
+    // keep that retire intent alive across a prepare or a saturated queue.
+    bool samplerRetirePending=false;
+    std::uint32_t samplerRetireGeneration=0;
+    std::uint64_t samplerRetireSerial=0, samplerRetireObserved=0;
+    void requestSamplerRetireLocked();
+    void serviceSamplerRetire();
+    void publishSamplerControls();
+    void samplerSnapshot(juce::DynamicObject&);
+    bool samplerRequest(const juce::var&,juce::DynamicObject&);
+    bool loadSamplerFile(unsigned id,const juce::String& path,juce::String& error);
+    void captureSamplerArchive(SamplerArchive&);
+    bool installSamplerArchive(SamplerArchive&,juce::String& error);
+    // Caller holds midiSettingsMutex. Validates the whole archive and proves the
+    // SamplerBank can take it (free slots, command capacity, load records) without
+    // publishing anything, so a project adoption can refuse before it mutates any
+    // other session state.
+    bool preflightSamplerArchive(const SamplerArchive&,juce::String& error);
+    void saveSamplers(juce::ValueTree&);
+    static bool readSamplers(const juce::ValueTree&,SamplerSession&);
+    void serviceSamplers();
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AionProcessor)
 };

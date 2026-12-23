@@ -1052,6 +1052,35 @@ def main(argv=None):
         help='Allow replacing an existing destination')
     master_commands.add_parser('stop', help='Stop and finalize the current master take')
     master_commands.add_parser('status', help='Report the current master-recording state')
+    sampler = commands.add_parser('sampler',
+        help='Native sampler tracks: load a WAV, play/stop, loop/speed/volume/pan/mute/solo/name')
+    sampler_commands = sampler.add_subparsers(dest='sampler_action', required=True)
+    sampler_get = sampler_commands.add_parser('get', help='Report every sampler track')
+    sampler_get.add_argument('id', nargs='?', type=int)
+    sampler_load = sampler_commands.add_parser('load', help='Load a RIFF/WAVE file into one sampler')
+    sampler_load.add_argument('id', type=int)
+    sampler_load.add_argument('path')
+    for sampler_name, sampler_help in (
+            ('play', 'Start a loaded sampler'),
+            ('stop', 'Stop a sampler, keeping its clip'),
+            ('toggle', 'Toggle play/stop'),
+            ('solo', 'Toggle exclusive solo for one sampler'),
+            ('clear', 'Release the loaded clip and stop the sampler')):
+        sampler_entry = sampler_commands.add_parser(sampler_name, help=sampler_help)
+        sampler_entry.add_argument('id', type=int)
+    for sampler_name in ('mute', 'loop'):
+        sampler_entry = sampler_commands.add_parser(sampler_name)
+        sampler_entry.add_argument('id', type=int)
+        sampler_entry.add_argument('value', nargs='?', choices=('on', 'off'))
+    for sampler_name, sampler_help in (
+            ('speed', 'Playback speed 0.1..4.0'),
+            ('volume', 'Gain 0..2'),
+            ('pan', 'Pan 0..10 (5 centre)'),
+            ('name', 'Track name (max 48 bytes)')):
+        sampler_entry = sampler_commands.add_parser(sampler_name, help=sampler_help)
+        sampler_entry.add_argument('id', type=int)
+        sampler_entry.add_argument('value')
+    sampler_commands.add_parser('stopall', help='Stop every sampler')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     project = commands.add_parser('project',
@@ -1439,6 +1468,28 @@ def main(argv=None):
             request = {'operation': 'masterRecord', 'action': 'stop'}
         else:
             request = {'operation': 'masterRecord', 'action': 'status'}
+    elif args.command == 'sampler':
+        status = invoke(endpoint, {'operation': 'snapshot'})
+        if not status.get('ok'):
+            return status
+        action = args.sampler_action
+        request = {'operation': 'sampler', 'action': 'stopAll' if action == 'stopall' else action,
+                   'generation': status['generation'],
+                   'expiresAt': int(time.time() * 1000) + 4000}
+        if action == 'get':
+            if args.id is not None:
+                request['id'] = args.id
+        elif action != 'stopall':
+            request['id'] = args.id
+            if action == 'load':
+                request['path'] = str(Path(args.path).expanduser().resolve())
+            elif action in ('mute', 'loop'):
+                if args.value is not None:
+                    request['value'] = args.value == 'on'
+            elif action in ('speed', 'volume', 'pan'):
+                request['value'] = float(args.value)
+            elif action == 'name':
+                request['value'] = args.value
     elif args.command == 'rename':
         request = {'operation': 'renameLoop', 'track': args.track, 'name': args.name}
     elif args.command == 'afx':

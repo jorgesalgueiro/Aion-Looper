@@ -20915,3 +20915,173 @@ REMAINING (supervisor/independent)
 3. Then dispatch one missing audible drone feature.
 
 NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
+SOURCE CHECKPOINT: 75f24ec38772cd83e7cf60681ee4276eac5abbbe (origin/main).
+AUTHOR: audit session, 23 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - the exact preview manifest fd71c258506e38c4e23e1fa22fa697ee1f6511fe1d440615659deaf0ec52001e and its Windows/Linux assets are independently approved; guarded publication and its CI/remote-digest checks remain.
+FEATURE IDENTITY: Guarded publication of the native-drone preview v0.4.3-preview.20261223.
+ACTIVE ASSIGNMENT: From this accepted audit only, enable previewPublisher and set the task to ready_publish, write independent-approval.json for the exact manifest digest (reviewer identity, report path and report SHA256), run the guarded dry-run, then publish v0.4.3-preview.20261223 and verify the remote target and asset sizes/digests. Record the URL and do not dispatch the next app worker until publication succeeds.
+PREREQUISITES: place an identical copy of audit-report.json inside build/release-20261223-source (project_path confines the approval report to --source) and archive the existing published.json record for v0.4.3-preview.20261222 before publishing (publish_preview refuses a record file holding another release tag).
+ACCEPTANCE CHECKLIST:
+- dry-run prints tag v0.4.3-preview.20261223, commit 75f24ec and manifestSha256 fd71c258... with no remote mutation;
+- the publisher enforces owner pause/stop, pushed source, fixed remote identity, green CI, prerelease target and asset digests; no guard is bypassed;
+- the remote release targets 75f24ec as a prerelease with all four assets whose size and sha256 match the reviewed local files;
+- published.json records exactly one v0.4.3-preview.20261223 entry with its URL; the prior 20261222 record is archived, not lost;
+- retain the publish log and URL in the handoff, then dispatch one actual missing audible drone feature from the approved roadmap (finish real native FX gaps such as B reverb, A arp and V AFX worker storage before dedicated percussion), not another coverage-only task.
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.SOURCE CHECKPOINT: cd14a58489cebc106c09d5b1eadf8b9dc749d53c (origin/main; the approved manifest is bound to 75f24ec).
+AUTHOR: verification worker, 23 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - the exact preview manifest fd71c258506e38c4e23e1fa22fa697ee1f6511fe1d440615659deaf0ec52001e and its Windows/Linux assets are independently approved; guarded publication and its CI/remote-digest checks remain.
+FEATURE IDENTITY: Guarded publication of the native-drone preview v0.4.3-preview.20261223.
+ACTIVE ASSIGNMENT: CANDIDATE HANDOFF, NOT PUBLISHED. The approved manifest cannot be published because the guarded publisher refuses a non-head source; I did not edit state.json, enable previewPublisher or publish anything.
+
+RESULT
+- release-manifest-75f24ec.json (fd71c258...) verifies at the clean frozen worktree build/release-20261223-source (HEAD 75f24ec): verify EXIT=0.
+- CI on 75f24ec is green (capture-audio, core). v0.4.3-preview.20261223 does not exist remotely; published.json still holds only v0.4.3-preview.20261222.
+- coordinator state: enabled, not cancelled, phase=implementing, auditedCommit=cd14a58.
+- Real guarded dry-run REFUSED: "publication requires an accepted, ready-to-publish task".
+- Diagnostic with a synthetic ready_publish state (NOT authority, no mutation): manifest_relative_to_head=advanced; REFUSED "accepted source is not the pushed branch head ... repackage and obtain fresh independent approval at the final accepted commit".
+- independent-approval.json written inside the worktree citing audit-7a6e6735 (report sha256 c86d87518b248f59a58b6ed0f44558185ef9a12cf40535976c885dd613ecaa5a).
+
+WHY BLOCKED: origin/main advanced from the manifest commit 75f24ec to the acceptance/handoff commit cd14a58 (they differ only in deepchat.txt/deepchatlog.txt), and the task is not in ready_publish. Bypassing the guard or fabricating state is forbidden by AGENTS.md.
+
+REMAINING / NEXT: Repackage at cd14a58 (product tree identical to 75f24ec; handoff files are excluded), obtain fresh independent approval of the new manifest digest, then publish through the real coordinator ready_publish path and verify the remote assets. Do not dispatch the next drone feature until publication succeeds.
+
+EVIDENCE: build/agent-automation/logs/preview-publication-20261223T154519Z.log
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
+AUTHOR: Echo, explicit owner order, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed native sampler with original controls
+SOURCE CHECKPOINT: cd14a58489cebc106c09d5b1eadf8b9dc749d53c; updated preview v0.4.3-preview.20261223 published from cd14a58489cebc106c09d5b1eadf8b9dc749d53c
+ACTIVE ASSIGNMENT: Integrate the isolated sampler candidate from build/parallel-sampler-source onto the current main base, preserving current drone/UI/Delay/MASTER changes. Its fresh independent review recommends acceptance but is NOT integrated-product acceptance. Read the recorded source-snapshot identity, review and coverage gaps before transferring code. Resolve overlaps deliberately, bind existing original sampler controls, run required integration checks and stop for fresh independent audio/state/concurrency/UI review. Only after guarded acceptance and push may Go start the tracker task in build/agent-automation/queued-tracker-native-first.txt.
+ACCEPTANCE CHECKLIST:
+- Verify the exact candidate snapshot and review recorded in build/agent-automation/owner-preview-sampler-tracker-order.json. Use named source/test/tool diffs and explicit conflict resolution; never copy the entire old Processor/Engine or revert accepted main changes. Do not copy isolated AGENTS.md, deepchat/history, dependencies, configs or build output into main.
+- Preserve loaded PCM across prepare/rate changes, generation/expiry rejection, retire-versus-load-versus-restore ordering, transactional project adoption and queue exhaustion rollback, mono/stereo identity and pan gain, take-specific completion, immutable ownership and bounded callback work. Review and close the residual commit-fence/envelope TOCTOU findings; do not treat their low severity as proof of safety on the combined base.
+- Reuse the original sampler UI layout/controls, IDs and workflows; wire native load/play/stop/loop/speed/volume/pan/mute/solo/name through the shared command/state path. No new widgets or redesign. Inspect the original SamplerTrack/SamplerManager and pinned UI, implement truthful supported behavior and report unported controls rather than fake success. No browser AudioContext for native sampler playback.
+- Run required affected Windows/Linux Standalone checks at 64/128, sampler producer/consumer ownership stress, project save/open/restore/rollback and mono roundtrip, actual visible WebView interactions and CLI end-to-end on current binaries. Reuse unchanged exact-input passing evidence and run missing coverage; preserve exact source/binary/runner identities and full failed logs. Do not weaken assertions, change stack limits or dismiss unproven failures as pre-existing.
+- Preserve protected files, licences, UI freeze, current drone original-header and Delay behavior, MASTER default 0.5 and saved-volume recall. Use the shared RAM/heavy-job guard, one compiler and one writer per checkout; do not overlap Windows/Linux builds. If a protected-file conflict is unavoidable, stop with concrete evidence instead of editing it or bypassing the guard.
+- Fresh independent review of the integrated diff and actual audio/state/concurrency/UI evidence must precede guarded commit/push. The isolated recommend_accept report cannot approve the merge. Correct any integration finding first. Do not label listening/device/host checks passed unless performed. Keep the Ascii synth quality gate and existing private-research exclusions.
+- On independent integration acceptance and guarded push, assign Go the canonical tracker-first task from build/agent-automation/queued-tracker-native-first.txt, updating its real source checkpoint. If integration fails, assign the focused repair instead. No tracker implementation, sampler export expansion or unrelated synth feature before this integration gate succeeds.
+NAMED TRANSFER SCOPE: source/core/Engine.cpp, Engine.h, new SamplerBank.h; source/plugin/Processor.cpp and Processor.h; tests/CoreTests.cpp, DuskProcessorTests.cpp, ProjectOpenTests.cpp, ProjectSaveTests.cpp, new SamplerTests.cpp and SamplerProcessorTests.cpp; tools/aion.py. Verify the actual snapshot; this list authorizes review/integration of those public files, not blind whole-file replacement.
+REFERENCE: Candidate deepchat and its complete GET/CLR/load/play/loop/gain/pan/solo/state binding plan; existing resources/ui/Modules/loopTracks.js SamplerTrack/SamplerManager and resources/ui/Modules/tracker.js. Keep the reference assets intact. The main coordinator owns integration; the old isolated worker must remain stopped/read-only.
+OWNER ORDER: updated preview publication -> sampler integration/checks/fresh independent review/guarded push -> Go tracker implementation using original UI. Continue automation, preserve every pause/stop/cost/privacy/ownership guard.
+
+PUBLICATION RECEIPT: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261223; manifest 83138ca772ad3b4347d5ba943ceee729e9878f589036ee2697c035837ed01323; remote assets independently rechecked before this handoff.
+SAMPLER REVIEW: D:\Jorge\Documents\Codex\Aion-Looper\build\parallel-sampler-source\build\agent-automation\sampler-independent-review-1798032622944627600\review-report.json; exact snapshot e6fc1bd12ac4e46cb2e727a129fa05d0542315c3f76e29f69a5b3438edbec9e8. Recommendation only; integrated acceptance remains required.
+AUTHOR: SubQ Savant 1.4 Free (implementation session), 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed native sampler with original controls
+SOURCE CHECKPOINT: main cd14a58489ce + the reviewed sampler working tree
+(2fb0d399 base, snapshot e6fc1bd12ac4...). Integration is UNCOMMITTED in the
+main checkout; no push.
+ACTIVE ASSIGNMENT: native sampler foundation integrated on the current base,
+residual review findings closed, focused checks run. Original-control GUI
+binding remains for the next slice.
+
+OUTCOME (reported, not independently accepted):
+- Named transfer only, via git apply --3way of the candidate's source/tests/tools
+  diff: Engine.cpp/h, new SamplerBank.h, Processor.cpp/h, CoreTests,
+  DuskProcessorTests, ProjectOpenTests, ProjectSaveTests, new SamplerTests.cpp,
+  SamplerProcessorTests.cpp, tools/aion.py. No AGENTS.md, deepchat/history,
+  config, dependency or build output copied.
+- One conflict in each of Processor.cpp/h resolved deliberately as a union:
+  main's reconcileRestoredDroneDelays plus the sampler section (ours lacked its
+  closing brace inside the conflict; the shared trailing brace closes theirs).
+  No accepted drone/Delay/MASTER change reverted.
+- Review findings closed: serviceSamplers skips sampler control/retire
+  publication while projectOpenCommitFence is set (intent kept for later);
+  samplerRequest re-checks the validated generation under midiSettingsMutex;
+  dead SamplerBank blockCommands removed and gainRampFrames is uint32.
+- Added an AionProcessor-level real 8k->16k rate-change regression (retained
+  PCM/length, audible resume).
+
+EVIDENCE (Windows Debug, this checkout, build/agent-automation/logs):
+- sampler-integration-rebuild-20261223T183855108383Z-684b7054.log: exit 0.
+- core-sampler-final-...d01ed1ac.log: PASS.
+- core-project-open-final-...b7e67daa.log: PASS.
+- sampler64-final-...e240584b.log / sampler128-final-...17f95255.log: PASS.
+- projsave64-integration-...4f80f7e4.log and
+  projsave128-final-...8e177e58.log: PASS (128 took ~28 min).
+- Earlier core --sampler/--project-open and processor --sampler 64/128 on the
+  first merged build also PASS; superseded by the final rebuild.
+
+NOT DONE: sampler GUI binding (original SamplerTrack/SamplerManager still use
+Web Audio; resources/native has no sampler adapter, and CMakeLists.txt is
+protected, so a new sampler.js needs owner approval of the build list, or the
+adapter must live in an already-embedded JS file); CLI end-to-end against a live
+Standalone; Linux Standalone 64/128; sanitizers/TSAN; listening/device/DAW
+checks. Tracker not started.
+
+NEXT ASSIGNMENT: bind the existing sampler UI controls (load/play/stop/loop/
+speed/volume/pan/mute/solo/name) to the shared native command path through
+window.AionNative.request, reusing the original layout/IDs and reporting
+unported controls truthfully (no new widgets). Then CLI end-to-end and
+Windows/Linux 64/128, and fresh independent audio/state/concurrency/UI review
+before any guarded commit/push.
+AUTHOR: SubQ Savant 1.4 Free (implementation session), 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed native sampler with original controls
+SOURCE CHECKPOINT: main cd14a58489ce + the reviewed sampler working tree
+(2fb0d399 base, snapshot e6fc1bd12ac4...). Integration is UNCOMMITTED in the
+main checkout; no push.
+ACTIVE ASSIGNMENT: native sampler foundation integrated on the current base,
+residual review findings closed, focused checks run. Original-control GUI
+binding remains for the next slice.
+
+OUTCOME (reported, not independently accepted):
+- Named transfer only, via git apply --3way of the candidate's source/tests/tools
+  diff: Engine.cpp/h, new SamplerBank.h, Processor.cpp/h, CoreTests,
+  DuskProcessorTests, ProjectOpenTests, ProjectSaveTests, new SamplerTests.cpp,
+  SamplerProcessorTests.cpp, tools/aion.py. No AGENTS.md, deepchat/history,
+  config, dependency or build output copied.
+- One conflict in each of Processor.cpp/h resolved deliberately as a union:
+  main's reconcileRestoredDroneDelays plus the sampler section (ours lacked its
+  closing brace inside the conflict; the shared trailing brace closes theirs).
+  No accepted drone/Delay/MASTER change reverted.
+- Review findings closed: serviceSamplers skips sampler control/retire
+  publication while projectOpenCommitFence is set (intent kept for later);
+  samplerRequest re-checks the validated generation under midiSettingsMutex;
+  dead SamplerBank blockCommands removed and gainRampFrames is uint32.
+- Added an AionProcessor-level real 8k->16k rate-change regression (retained
+  PCM/length, audible resume).
+
+EVIDENCE (Windows Debug, this checkout, build/agent-automation/logs):
+- sampler-integration-rebuild-20261223T183855108383Z-684b7054.log: exit 0.
+- core-sampler-final-...d01ed1ac.log: PASS.
+- core-project-open-final-...b7e67daa.log: PASS.
+- sampler64-final-...e240584b.log / sampler128-final-...17f95255.log: PASS.
+- projsave64-integration-...4f80f7e4.log and
+  projsave128-final-...8e177e58.log: PASS (128 took ~28 min).
+- Earlier core --sampler/--project-open and processor --sampler 64/128 on the
+  first merged build also PASS; superseded by the final rebuild.
+
+NOT DONE: sampler GUI binding (original SamplerTrack/SamplerManager still use
+Web Audio; resources/native has no sampler adapter, and CMakeLists.txt is
+protected, so a new sampler.js needs owner approval of the build list, or the
+adapter must live in an already-embedded JS file); CLI end-to-end against a live
+Standalone; Linux Standalone 64/128; sanitizers/TSAN; listening/device/DAW
+checks. Tracker not started.
+
+NEXT ASSIGNMENT: bind the existing sampler UI controls (load/play/stop/loop/
+speed/volume/pan/mute/solo/name) to the shared native command path through
+window.AionNative.request, reusing the original layout/IDs and reporting
+unported controls truthfully (no new widgets). Then CLI end-to-end and
+Windows/Linux 64/128, and fresh independent audio/state/concurrency/UI review
+before any guarded commit/push.
+
+OWNER DEVELOPMENT UPDATE — 23 December 2026:
+The owner ended the Microsoft submission work and explicitly resumed code migration. Preserve the completed source-security report honestly: no malicious source change identified, not proof the old ZIP is safe. Continue this sampler integration through required checks and a fresh independent review, then guarded source push and Go tracker using queued-tracker-native-first.txt. That template now orders a fresh preview after the first accepted sampler+tracker milestone through queued-after-tracker-preview.txt, then continued migration. Keep the original UI and all source/state/audio/concurrency/protected-file/cost guards.
+ARTIFACT POLICY: the old flagged preview stays withdrawn and its artifact hold stays active. Development and guarded source push are explicitly allowed while that hold remains; no republication of the old ZIP. A new preview needs fresh exact-artifact Defender scans plus independent artifact approval. Microsoft submission is cancelled; do not make further uploads or wait on it to continue code work.
+INDEPENDENT REVIEW NOTE: also review the narrow local coordinator state_status/resume developmentAllowed exception and test_security_hold.py (four checks pass). It allows the owner's development work without clearing the artifact hold; preview_publisher still refuses an active artifact hold. Do not accept the integrated product or publish artifacts merely because source inspection found no malicious change. Actual integration evidence and independent review remain required.
+AUTHOR: independent audit (SubQ Savant 1.4 Free), 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Linux isolated project-contract gate for the integrated native sampler foundation.
+SOURCE CHECKPOINT: main cd14a58489ce + the reviewed sampler working tree; uncommitted, no push.
+ACTIVE ASSIGNMENT: Stage exactly source/core/SamplerBank.h, tests/SamplerTests.cpp and tests/SamplerProcessorTests.cpp with git add. Stage no other path: the protected working-tree edits (.gitattributes, CMakeLists.txt, CREDITS.md, docs/*, output/*, third_party/*, tools/PackageStandalone.ps1, voice.wav) and deepchat files must stay untouched. linux_gate.py builds HEAD plus git diff HEAD, so these three files must be in the index to be reviewed and patched. Then rerun the coordinator profile. If linux-isolated-project-contracts then fails, fix the actual Linux compile/test failure in the isolated WSL tree and retain the failed log; do not weaken the gate or skip a test.
+ACCEPTANCE CHECKLIST:
+- git status shows exactly the three task files staged and no protected path staged.
+- linux-isolated-project-contracts passes, or its real failure is repaired with retained before/after evidence.
+- The checks it blocked rerun and pass: master-record 64/128, incremental-full-preset-build, full-preset-ui-64/128, full-preset-standalone.
+- Re-run aion_core_tests --sampler (and the default core path) on Windows because the profile does not execute the core sampler tests; keep the embedded sampler processor tests passing at 64/128.
+- Fresh independent audio/state/concurrency review of sampler ownership before any guarded commit/push.
+Do not commit or publish from this audit; the report is independent and read-only.

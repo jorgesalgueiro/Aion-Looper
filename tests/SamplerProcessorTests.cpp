@@ -1,0 +1,644 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Focused native sampler command/state/playback coverage through the same
+// AionProcessor request path the GUI and CLI use. Embedded into the existing
+// production-processor test target so the protected CMake list is unchanged.
+#ifdef AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
+#include "core/Wav.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <thread>
+#include <vector>
+
+static int samplerProcessorTests(int block) {
+    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-sampler-tests-" + juce::Uuid().toString());
+    check(root.createDirectory().wasOk(), "Sampler fixture directory");
+    const auto recoveryDirectory = root.getChildFile("recovery");
+    const auto metadataFile = root.getChildFile("recent.json");
+    auto p = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{}, nullptr, nullptr, metadataFile, recoveryDirectory);
+    p->setPlayConfigDetails(2, 2, 8000, block);
+    p->prepareToPlay(8000, block);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    auto pump = [&] {
+        audio.clear();
+        p->processBlock(audio, midi);
+        midi.clear();
+    };
+    auto snap = [&] { return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")}); };
+    pump();
+    auto req = [&](juce::var request) {
+        const auto current = snap();
+        request.getDynamicObject()->setProperty("generation", current["generation"]);
+        request.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+        return p->request({request});
+    };
+    auto command = [&](const char* json) { return req(juce::JSON::parse(json)); };
+    auto samplerState = [&](int id) { return snap()["samplers"][id]; };
+    auto energy = [&](unsigned blocks) {
+        double total = 0;
+        for (unsigned n = 0; n < blocks; ++n) {
+            pump();
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < block; ++i) total += std::abs(audio.getSample(c, i));
+        }
+        return total;
+    };
+    auto channelEnergy = [&](int channel, unsigned blocks) {
+        double total = 0;
+        for (unsigned n = 0; n < blocks; ++n) {
+            pump();
+            for (int i = 0; i < block; ++i) total += std::abs(audio.getSample(channel, i));
+        }
+        return total;
+    };
+    auto waitFor = [&](auto predicate, const char* why) {
+        for (unsigned n = 0; n < 12000; ++n) {
+            auto value = snap();
+            if (predicate(value)) return value;
+            pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::cerr << "timeout: " << why << " state=" << juce::JSON::toString(snap()) << '\n';
+        check(false, why);
+        return snap();
+    };
+    // Stable inventory and defaults.
+    auto reply = command(R"({"operation":"sampler","action":"get","id":0})");
+    check(static_cast<bool>(reply["ok"]), "Sampler get accepted");
+    check(static_cast<int>(reply["samplerCount"]) == 10, "Existing ten-sampler inventory");
+    check(reply["samplers"].size() == 10, "Every sampler is reported");
+    const auto st0 = samplerState(0);
+    check(!static_cast<bool>(st0["hasClip"]) && st0["state"].toString() == "empty",
+          "Default sampler is empty");
+    check(std::abs(double(st0["volume"]) - 0.8) < 1e-6
+              && static_cast<int>(st0["pan"]) == 5 && static_cast<bool>(st0["looping"]),
+          "Reference sampler defaults");
+    // Synthetic stereo WAV fixture at the prepared rate.
+    std::vector<float> left(400), right(400);
+    for (unsigned i = 0; i < 400; ++i) {
+        left[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
+        right[i] = 0.4f * std::cos(0.07f * static_cast<float>(i));
+    }
+    const auto wav = aion::encodeWav(left, right, 8000.0, 2, aion::WavEncoding::float32);
+    const auto tone = root.getChildFile("tone.wav");
+    check(tone.replaceWithData(wav.data(), wav.size()), "Sampler WAV fixture written");
+    const auto bad = root.getChildFile("bad.wav");
+    const char notWav[] = "RIFFxxxxWAVEjunk";
+    check(bad.replaceWithData(notWav, sizeof(notWav) - 1), "Malformed sampler fixture written");
+    const auto oversized = root.getChildFile("oversized.wav");
+    {
+        juce::FileOutputStream stream(oversized);
+        check(stream.openedOk(), "Oversized sampler fixture created");
+        stream.writeRepeatedByte(0, 64u * 1024u * 1024u + 1u);
+    }
+    auto loadRequest = [&](int id, const juce::File& file) {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "sampler");
+        object->setProperty("action", "load");
+        object->setProperty("id", id);
+        object->setProperty("path", file.getFullPathName());
+        return req(juce::var(object));
+    };
+    reply = loadRequest(0, tone);
+    check(static_cast<bool>(reply["ok"]), "Stereo WAV loads into sampler 0");
+    check(samplerState(0)["name"].toString() == "tone.wav", "Preserved ten-character file-name semantics");
+    check(static_cast<bool>(samplerState(0)["hasClip"]), "Loaded clip is reported");
+    check(static_cast<int>(samplerState(0)["clipFrames"]) == 400, "Loaded clip length");
+    reply = loadRequest(0, bad);
+    check(!static_cast<bool>(reply["ok"]), "Malformed WAV is rejected");
+    check(static_cast<bool>(samplerState(0)["hasClip"]) && static_cast<int>(samplerState(0)["clipFrames"]) == 400,
+          "Failed load preserves the existing take");
+    reply = loadRequest(0, oversized);
+    check(!static_cast<bool>(reply["ok"]), "Oversized WAV is rejected");
+    reply = loadRequest(0, root.getChildFile("missing.wav"));
+    check(!static_cast<bool>(reply["ok"]), "Missing sample file is rejected");
+    check(static_cast<bool>(samplerState(0)["hasClip"]) && static_cast<int>(samplerState(0)["clipFrames"]) == 400,
+          "Missing/oversized loads preserve the existing take");
+    reply = command(R"({"operation":"sampler","action":"play","id":99})");
+    check(!static_cast<bool>(reply["ok"]), "Out-of-inventory sampler ID rejected");
+    // Audible native playback through the production Engine.
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    reply = command(R"({"operation":"sampler","action":"play","id":0})");
+    check(static_cast<bool>(reply["ok"]), "Sampler play accepted");
+    check(energy(8) > 1e-6, "Sampler produces nonzero stereo audio");
+    // A same-rate device/buffer reconfigure keeps the loaded PCM and its
+    // adopted identity; playback resumes instead of silently losing the take.
+    p->prepareToPlay(8000, block);
+    pump();
+    check(static_cast<bool>(samplerState(0)["hasClip"]), "Same-rate prepare retains sampler PCM");
+    check(static_cast<int>(samplerState(0)["clipFrames"]) == 400, "Same-rate prepare retains sampler length");
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    reply = command(R"({"operation":"sampler","action":"play","id":0})");
+    check(static_cast<bool>(reply["ok"]) && energy(8) > 1e-6, "Sampler audio resumes after prepare");
+    // A real device-rate change re-prepares the Engine and sampler bank. The
+    // adopted take must survive, its source increment is recomputed from the
+    // new rate, and playback stays audible instead of silently losing PCM.
+    p->prepareToPlay(16000, block);
+    pump();
+    check(static_cast<bool>(samplerState(0)["hasClip"]), "Rate change retains sampler PCM");
+    check(static_cast<int>(samplerState(0)["clipFrames"]) == 400, "Rate change retains sampler length");
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    reply = command(R"({"operation":"sampler","action":"play","id":0})");
+    check(static_cast<bool>(reply["ok"]) && energy(8) > 1e-6, "Sampler audio resumes after a real rate change");
+    p->prepareToPlay(8000, block);
+    pump();
+    // One-shot completion: a short non-looping clip stops on its own.
+    command(R"({"operation":"sampler","action":"loop","id":0,"value":false})");
+    command(R"({"operation":"sampler","action":"play","id":0})");
+    energy(8); // 512 samples cover the 400-frame clip.
+    check(!static_cast<bool>(samplerState(0)["playing"]), "One-shot completion clears playing");
+    command(R"({"operation":"sampler","action":"loop","id":0,"value":true})");
+    command(R"({"operation":"sampler","action":"play","id":0})");
+    energy(8);
+    check(static_cast<bool>(samplerState(0)["playing"]), "Looping sampler keeps playing");
+    // Mute, solo isolation and pan through the real output.
+    command(R"({"operation":"sampler","action":"mute","id":0,"value":true})");
+    energy(4); // consume the 20 ms gain ramp
+    check(energy(2) < 1e-6, "Muted sampler is silent");
+    command(R"({"operation":"sampler","action":"mute","id":0,"value":false})");
+    command(R"({"operation":"sampler","action":"pan","id":0,"value":0})");
+    reply = command(R"({"operation":"sampler","action":"pan","id":0,"value":11})");
+    check(!static_cast<bool>(reply["ok"]) && static_cast<int>(samplerState(0)["pan"]) == 0,
+          "Out-of-range pan rejected without mutation");
+    reply = command(R"({"operation":"sampler","action":"speed","id":0,"value":9})");
+    check(!static_cast<bool>(reply["ok"]), "Out-of-range speed rejected");
+    check(static_cast<bool>(loadRequest(1, tone)["ok"]), "Second sampler clip loads");
+    command(R"({"operation":"sampler","action":"pan","id":1,"value":10})");
+    command(R"({"operation":"sampler","action":"play","id":0})");
+    command(R"({"operation":"sampler","action":"play","id":1})");
+    energy(2);
+    const auto bothRight = channelEnergy(1, 4);
+    check(bothRight > 1e-6, "Right-panned sampler reaches the right channel");
+    command(R"({"operation":"sampler","action":"solo","id":0})");
+    energy(4); // consume the 20 ms gain ramp on the non-soloed sampler
+    const auto soloRight = channelEnergy(1, 4);
+    check(soloRight < 1e-6, "Solo mutes the other sampler");
+    const auto soloLeft = channelEnergy(0, 4);
+    check(soloLeft > 1e-6, "Soloed left-panned sampler remains audible");
+    command(R"({"operation":"sampler","action":"solo","id":0})");
+    command(R"({"operation":"sampler","action":"stopAll","id":0})");
+    check(energy(2) < 1e-6, "Stop all releases every sampler");
+    // Clear retires the take but keeps the reference track settings; a reload
+    // therefore sounds with the same pan instead of the bank defaults.
+    command(R"({"operation":"sampler","action":"pan","id":0,"value":0})");
+    command(R"({"operation":"sampler","action":"clear","id":0})");
+    energy(2);
+    check(!static_cast<bool>(samplerState(0)["hasClip"]), "Clear retires the sampler clip");
+    check(static_cast<bool>(loadRequest(0, tone)["ok"]), "Reload after clear");
+    command(R"({"operation":"sampler","action":"play","id":0})");
+    energy(2);
+    check(channelEnergy(0, 2) > channelEnergy(1, 2), "Clear keeps the track pan setting");
+    command(R"({"operation":"sampler","action":"stopAll","id":0})");
+    // Exact project archive roundtrip: save, reopen, save again, and compare
+    // the sampler WAV entry bytes (float32 project audio preserves every bit).
+    const auto projectPath = root.getChildFile("sampler-roundtrip.aionp");
+    const auto projectPath2 = root.getChildFile("sampler-roundtrip-2.aionp");
+    auto saveProject = [&](const juce::File& target) {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "project");
+        object->setProperty("action", "save");
+        object->setProperty("path", target.getFullPathName());
+        object->setProperty("overwrite", true);
+        object->setProperty("projectName", "Sampler Roundtrip");
+        auto save = req(juce::var(object));
+        check(static_cast<bool>(save["ok"]) && static_cast<bool>(save["queued"]), "Sampler project save admitted");
+        waitFor([](const juce::var& value) {
+            return value["projectSaveState"].toString() == "saved";
+        }, "Sampler project save completes");
+    };
+    auto archiveEntry = [&](const juce::File& file, const juce::String& path) {
+        juce::ZipFile archive(file);
+        const auto* entry = archive.getEntry(path);
+        check(entry != nullptr, "Sampler project audio entry present");
+        std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(*entry));
+        check(stream != nullptr, "Sampler project audio entry stream");
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(entry->uncompressedSize));
+        check(stream->read(bytes.data(), static_cast<int>(bytes.size())) == static_cast<int>(bytes.size()),
+              "Sampler project audio entry read");
+        return bytes;
+    };
+    auto openProject = [&](const juce::File& file, const char* why) {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "project");
+        object->setProperty("action", "open");
+        object->setProperty("path", file.getFullPathName());
+        object->setProperty("replace", true);
+        auto reply = req(juce::var(object));
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["queued"]), why);
+        waitFor([](const juce::var& value) {
+            return value["projectOpenState"].toString() == "opened"
+                && !static_cast<bool>(value["projectOpenBusy"]);
+        }, why);
+    };
+    saveProject(projectPath);
+    const auto firstWav = archiveEntry(projectPath, "audio/sampler-00.wav");
+    check(firstWav.size() > 56, "Sampler project audio is nonempty");
+    auto* openObject = new juce::DynamicObject();
+    openObject->setProperty("operation", "project");
+    openObject->setProperty("action", "open");
+    openObject->setProperty("path", projectPath.getFullPathName());
+    openObject->setProperty("replace", true);
+    auto open = req(juce::var(openObject));
+    check(static_cast<bool>(open["ok"]) && static_cast<bool>(open["queued"]), "Sampler project open admitted");
+    waitFor([](const juce::var& value) {
+        return value["projectOpenState"].toString() == "opened"
+            && !static_cast<bool>(value["projectOpenBusy"]);
+    }, "Sampler project opens");
+    const auto reopened = samplerState(0);
+    check(static_cast<bool>(reopened["hasClip"]), "Project open restores sampler audio");
+    check(static_cast<int>(reopened["clipFrames"]) == 400, "Project open restores sampler length");
+    check(std::abs(double(reopened["clipSampleRate"]) - 8000.0) < 1e-9, "Project open restores sampler rate");
+    saveProject(projectPath2);
+    check(archiveEntry(projectPath2, "audio/sampler-00.wav") == firstWav,
+          "Sampler project PCM roundtrips exactly");
+    // Versioned metadata state roundtrip and older/malformed handling.
+    command(R"({"operation":"sampler","action":"name","id":0,"value":"Lead Pad"})");
+    command(R"({"operation":"sampler","action":"volume","id":0,"value":0.25})");
+    command(R"({"operation":"sampler","action":"mute","id":0,"value":true})");
+    command(R"({"operation":"sampler","action":"loop","id":0,"value":false})");
+    command(R"({"operation":"sampler","action":"solo","id":2})");
+    const auto beforeSave = snap();
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    // Host state carries sampler metadata only. A loaded take must not stay
+    // behind the restored bank where it could sound or be captured again.
+    check(static_cast<bool>(samplerState(0)["hasClip"]), "Sampler loaded before host state restore");
+    p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    pump();
+    check(!static_cast<bool>(samplerState(0)["hasClip"]),
+          "Host state restore retires loaded sampler PCM");
+    const auto afterLoad = snap();
+    for (int id = 0; id < 10; ++id) {
+        for (const char* key : {"name", "speed", "volume", "pan", "muted", "looping"}) {
+            const auto before = beforeSave["samplers"][id][key];
+            const auto after = afterLoad["samplers"][id][key];
+            if (before != after)
+                std::cerr << "sampler " << id << " " << key << " before=" << before.toString()
+                          << " after=" << after.toString() << "\n";
+            check(before == after, "Exact sampler metadata roundtrip");
+        }
+    }
+    check(static_cast<int>(beforeSave["soloId"]) == static_cast<int>(afterLoad["soloId"]),
+          "Solo owner roundtrip");
+    // Audible case: the restored bank cannot identify this PCM either, so the
+    // sounding take must stop, not just its metadata. Sampler 2 is the saved
+    // solo owner, so its playback is not masked.
+    check(static_cast<bool>(loadRequest(2, tone)["ok"]), "Reload for audible restore case");
+    command(R"({"operation":"sampler","action":"loop","id":2,"value":true})");
+    command(R"({"operation":"sampler","action":"play","id":2})");
+    check(energy(4) > 1e-6, "Sampler audible before host state restore");
+    p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    pump();
+    check(!static_cast<bool>(samplerState(2)["hasClip"]),
+          "Host state restore retires the audible sampler take");
+    check(energy(2) < 1e-6, "Host state restore leaves no stale sampler audio");
+    auto xml = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    check(xml != nullptr, "Sampler state is XML");
+    auto tree = juce::ValueTree::fromXml(*xml);
+    check(tree.isValid() && tree.getChildWithName("SamplerState").isValid(), "Sampler state tree");
+    auto older = tree.createCopy();
+    older.removeChild(older.getChildWithName("SamplerState"), nullptr);
+    juce::MemoryBlock olderState;
+    p->copyXmlToBinary(*older.createXml(), olderState);
+    // An older state has no SamplerState at all; it must still retire the
+    // previous session's audio instead of leaving it playing.
+    check(static_cast<bool>(loadRequest(2, tone)["ok"]), "Reload for older-state restore case");
+    command(R"({"operation":"sampler","action":"loop","id":2,"value":true})");
+    command(R"({"operation":"sampler","action":"play","id":2})");
+    check(energy(4) > 1e-6, "Sampler audible before older-state restore");
+    p->setStateInformation(olderState.getData(), static_cast<int>(olderState.getSize()));
+    pump();
+    check(!static_cast<bool>(samplerState(2)["hasClip"]) && energy(2) < 1e-6,
+          "Older state without sampler bank retires previous sampler audio");
+    check(samplerState(0)["name"].toString() == "Sampler 1"
+              && std::abs(double(samplerState(0)["volume"]) - 0.8) < 1e-6,
+          "Older state without sampler bank loads reference defaults");
+    auto malformed = tree.createCopy();
+    malformed.getChildWithName("SamplerState").setProperty("version", 9, nullptr);
+    juce::MemoryBlock malformedState;
+    p->copyXmlToBinary(*malformed.createXml(), malformedState);
+    const auto beforeReject = snap();
+    p->setStateInformation(malformedState.getData(), static_cast<int>(malformedState.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeReject["samplers"], false)
+              == juce::JSON::toString(snap()["samplers"], false),
+          "Malformed sampler state preserves the previous bank");
+    // A real one-channel WAV keeps its source-channel identity through the
+    // project archive: equal-power mono pan gain before and after the reload,
+    // while stereo behaviour is unchanged. A fresh processor isolates this from
+    // the loop/effect tails owned by the shared fixture above.
+    {
+        auto fresh = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{}, nullptr, nullptr,
+            root.getChildFile("mono-recent.json"), root.getChildFile("mono-recovery"));
+        fresh->setPlayConfigDetails(2, 2, 8000, block);
+        fresh->prepareToPlay(8000, block);
+        juce::AudioBuffer<float> monoAudio(2, block);
+        juce::MidiBuffer monoMidi;
+        auto monoPump = [&] {
+            monoAudio.clear();
+            monoMidi.clear();
+            fresh->processBlock(monoAudio, monoMidi);
+        };
+        monoPump(); // publish the accepted audio view the request generation comes from
+        auto monoSnap = [&] { return fresh->request({juce::JSON::parse(R"({"operation":"snapshot"})")}); };
+        auto monoReq = [&](juce::var request) {
+            const auto current = monoSnap();
+            request.getDynamicObject()->setProperty("generation", current["generation"]);
+            request.getDynamicObject()->setProperty("expiresAt",
+                static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return fresh->request({request});
+        };
+        auto monoWait = [&](auto predicate, const char* why) {
+            for (unsigned n = 0; n < 12000; ++n) {
+                auto value = monoSnap();
+                if (predicate(value)) return value;
+                monoPump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::cerr << "timeout: " << why << " state=" << juce::JSON::toString(monoSnap()) << '\n';
+            check(false, why);
+            return monoSnap();
+        };
+        auto monoCommand = [&](const char* json) { return monoReq(juce::JSON::parse(json)); };
+        auto measure = [&](double& leftEnergy, double& rightEnergy) {
+            leftEnergy = rightEnergy = 0;
+            for (unsigned n = 0; n < 2; ++n) {
+                monoPump();
+                for (int i = 0; i < block; ++i) {
+                    leftEnergy += std::abs(monoAudio.getSample(0, i));
+                    rightEnergy += std::abs(monoAudio.getSample(1, i));
+                }
+            }
+        };
+        const std::vector<float> mono(400, 0.25f);
+        const std::vector<float> noRight;
+        const auto monoWav = aion::encodeWav(mono, noRight, 8000.0, 1, aion::WavEncoding::float32);
+        const auto monoFile = root.getChildFile("mono-source.wav");
+        check(monoFile.replaceWithData(monoWav.data(), monoWav.size()), "Mono sampler WAV fixture written");
+        auto* loadObject = new juce::DynamicObject();
+        loadObject->setProperty("operation", "sampler");
+        loadObject->setProperty("action", "load");
+        loadObject->setProperty("id", 3);
+        loadObject->setProperty("path", monoFile.getFullPathName());
+        const auto loadReply = monoReq(juce::var(loadObject));
+        if (!static_cast<bool>(loadReply["ok"]))
+            std::cerr << "mono load refused: " << juce::JSON::toString(loadReply, true) << '\n';
+        check(static_cast<bool>(loadReply["ok"]), "Mono WAV loads into sampler 3");
+        monoWait([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][3]["hasClip"]);
+        }, "Mono take is adopted");
+        check(static_cast<bool>(monoCommand(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+              "Mono fixture master gain admitted");
+        monoCommand(R"({"operation":"sampler","action":"pan","id":3,"value":5})");
+        check(static_cast<bool>(monoCommand(R"({"operation":"sampler","action":"play","id":3})")["ok"]),
+              "Mono take play admitted");
+        monoWait([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][3]["playing"]);
+        }, "Mono take is playing");
+        for (unsigned n = 0; n < 8; ++n) monoPump(); // finish the 20 ms gain ramp
+        const double expected = 0.8 * 0.25 * std::sqrt(0.5) * 2.0 * block;
+        double monoLeft = 0, monoRight = 0;
+        measure(monoLeft, monoRight);
+        if (!(std::abs(monoLeft - monoRight) < 1e-6 && std::abs(monoLeft - expected) < 1e-3))
+            std::cerr << "mono centre left=" << monoLeft << " right=" << monoRight
+                      << " expected=" << expected << '\n';
+        check(std::abs(monoLeft - monoRight) < 1e-6 && std::abs(monoLeft - expected) < 1e-3,
+              "Mono centre is exactly equal-power before reload");
+        const auto monoProject = root.getChildFile("sampler-mono.aionp");
+        auto* saveObject = new juce::DynamicObject();
+        saveObject->setProperty("operation", "project");
+        saveObject->setProperty("action", "save");
+        saveObject->setProperty("path", monoProject.getFullPathName());
+        saveObject->setProperty("overwrite", true);
+        saveObject->setProperty("projectName", "Mono Roundtrip");
+        auto saveReply = monoReq(juce::var(saveObject));
+        check(static_cast<bool>(saveReply["ok"]) && static_cast<bool>(saveReply["queued"]),
+              "Mono project save admitted");
+        monoWait([](const juce::var& value) {
+            return value["projectSaveState"].toString() == "saved";
+        }, "Mono project save completes");
+        const auto monoEntry = archiveEntry(monoProject, "audio/sampler-03.wav");
+        check(monoEntry.size() > 56 && monoEntry[22] == 1,
+              "Mono project entry stays one channel");
+        monoCommand(R"({"operation":"sampler","action":"stop","id":3})");
+        auto* openObject = new juce::DynamicObject();
+        openObject->setProperty("operation", "project");
+        openObject->setProperty("action", "open");
+        openObject->setProperty("path", monoProject.getFullPathName());
+        openObject->setProperty("replace", true);
+        auto openReply = monoReq(juce::var(openObject));
+        check(static_cast<bool>(openReply["ok"]) && static_cast<bool>(openReply["queued"]),
+              "Mono project open admitted");
+        monoWait([](const juce::var& value) {
+            return value["projectOpenState"].toString() == "opened"
+                && !static_cast<bool>(value["projectOpenBusy"]);
+        }, "Mono project opens");
+        check(static_cast<bool>(monoSnap()["samplers"][3]["hasClip"]),
+              "Mono project open restores the take");
+        check(static_cast<bool>(monoCommand(R"({"operation":"sampler","action":"play","id":3})")["ok"]),
+              "Reloaded mono take play admitted");
+        monoWait([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][3]["playing"]);
+        }, "Reloaded mono take is playing");
+        for (unsigned n = 0; n < 8; ++n) monoPump();
+        double reloadedLeft = 0, reloadedRight = 0;
+        measure(reloadedLeft, reloadedRight);
+        check(std::abs(reloadedLeft - expected) < 1e-3
+                  && std::abs(reloadedRight - expected) < 1e-3,
+              "Mono equal-power pan gain survives the project reload");
+        monoCommand(R"({"operation":"sampler","action":"pan","id":3,"value":0})");
+        for (unsigned n = 0; n < 4; ++n) monoPump();
+        measure(reloadedLeft, reloadedRight);
+        check(std::abs(reloadedLeft - 0.8 * 0.25 * 2.0 * block) < 1e-3 && reloadedRight < 1e-6,
+              "Reloaded mono hard pan reaches one channel at unity");
+        monoCommand(R"({"operation":"sampler","action":"stop","id":3})");
+    }
+
+    // An archive entry that is absent for a sampler must clear an existing take
+    // rather than leave the previous session audible.
+    {
+        check(static_cast<bool>(loadRequest(0, tone)["ok"]), "Absent-entry fixture sampler 0 loads");
+        check(static_cast<bool>(loadRequest(1, tone)["ok"]), "Absent-entry fixture sampler 1 loads");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][0]["hasClip"])
+                && static_cast<bool>(value["samplers"][1]["hasClip"]);
+        }, "Absent-entry fixture takes are adopted");
+        command(R"({"operation":"sampler","action":"clear","id":1})");
+        waitFor([](const juce::var& value) {
+            return !static_cast<bool>(value["samplers"][1]["hasClip"]);
+        }, "Absent-entry fixture sampler 1 clears");
+        const auto onlyZero = root.getChildFile("sampler-only-zero.aionp");
+        saveProject(onlyZero);
+        check(static_cast<bool>(loadRequest(1, tone)["ok"]), "Sampler 1 reloads after the save");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][1]["hasClip"]);
+        }, "Reloaded sampler 1 is adopted");
+        openProject(onlyZero, "Absent-entry project opens");
+        check(!static_cast<bool>(samplerState(1)["hasClip"]),
+              "An absent archive entry clears the existing take");
+        check(static_cast<bool>(samplerState(0)["hasClip"]),
+              "A present archive entry still installs");
+    }
+
+    // A one-shot completion keeps its own take identity: it cannot clear a newer
+    // play/toggle that is already queued but not yet applied by audio.
+    {
+        check(static_cast<bool>(loadRequest(5, tone)["ok"]), "One-shot race fixture loads");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][5]["hasClip"]);
+        }, "One-shot race fixture is adopted");
+        command(R"({"operation":"sampler","action":"loop","id":5,"value":false})");
+        command(R"({"operation":"sampler","action":"play","id":5})");
+        energy(8);
+        check(!static_cast<bool>(samplerState(5)["playing"]), "One-shot race fixture completed");
+        check(static_cast<bool>(command(R"({"operation":"sampler","action":"play","id":5})")["ok"]),
+              "Newer play after one-shot completion admitted");
+        check(static_cast<bool>(samplerState(5)["playing"]),
+              "Older one-shot completion cannot clear the newer take");
+        energy(2);
+        check(static_cast<bool>(samplerState(5)["playing"]),
+              "Newer take remains playing after audio applies it");
+        command(R"({"operation":"sampler","action":"loop","id":5,"value":true})");
+        command(R"({"operation":"sampler","action":"stop","id":5})");
+    }
+
+    // The shared request path validates generation and deadline before any
+    // sampler mutation: stale or expired load/play/stop/clear changes neither
+    // audio nor state.
+    {
+        check(static_cast<bool>(loadRequest(4, tone)["ok"]), "Envelope fixture take loads");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][4]["hasClip"]);
+        }, "Envelope fixture take is adopted");
+        command(R"({"operation":"sampler","action":"play","id":4})");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][4]["playing"]);
+        }, "Envelope fixture take plays");
+        const auto generation = static_cast<int>(snap()["generation"]);
+        const auto now = static_cast<double>(juce::Time::currentTimeMillis());
+        const auto requestWith = [&](juce::var request, int requestGeneration, double expiresAt) {
+            auto* fields = request.getDynamicObject();
+            fields->setProperty("generation", requestGeneration);
+            fields->setProperty("expiresAt", expiresAt);
+            return p->request({request});
+        };
+        const auto beforeEnvelope = samplerState(4);
+        auto staleLoad = juce::JSON::parse(R"({"operation":"sampler","action":"load","id":4})");
+        staleLoad.getDynamicObject()->setProperty("path", tone.getFullPathName());
+        check(!static_cast<bool>(requestWith(staleLoad, generation - 1, now + 4000)["ok"]),
+              "Stale-generation sampler load rejected");
+        check(!static_cast<bool>(requestWith(
+                  juce::JSON::parse(R"({"operation":"sampler","action":"play","id":4})"),
+                  generation, now - 1)["ok"]),
+              "Expired sampler play rejected");
+        check(!static_cast<bool>(requestWith(
+                  juce::JSON::parse(R"({"operation":"sampler","action":"stop","id":4})"),
+                  generation - 1, now + 4000)["ok"]),
+              "Stale-generation sampler stop rejected");
+        check(!static_cast<bool>(requestWith(
+                  juce::JSON::parse(R"({"operation":"sampler","action":"clear","id":4})"),
+                  generation, now - 1)["ok"]),
+              "Expired sampler clear rejected");
+        check(!static_cast<bool>(p->request(
+                  {juce::JSON::parse(R"({"operation":"sampler","action":"stop","id":4})")})["ok"]),
+              "Sampler mutation without an envelope is rejected");
+        const auto afterEnvelope = samplerState(4);
+        check(static_cast<bool>(afterEnvelope["hasClip"])
+                  && static_cast<int>(afterEnvelope["clipFrames"])
+                      == static_cast<int>(beforeEnvelope["clipFrames"])
+                  && static_cast<bool>(afterEnvelope["playing"]),
+              "Stale/expired sampler requests leave the take and playback unchanged");
+        command(R"({"operation":"sampler","action":"stop","id":4})");
+    }
+
+    // Restore R1, a newer sample load, then restore R2 before audio adoption.
+    // R2 must not consider R1's older in-flight clear batch sufficient.
+    {
+        command(R"({"operation":"sampler","action":"stopAll","id":0})");
+        check(static_cast<bool>(loadRequest(0, tone)["ok"]), "Retire interleave fixture loads");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][0]["hasClip"]);
+        }, "Retire interleave fixture is adopted");
+        command(R"({"operation":"sampler","action":"mute","id":0,"value":false})");
+        juce::MemoryBlock retireState;
+        p->getStateInformation(retireState);
+        p->setStateInformation(retireState.getData(), static_cast<int>(retireState.getSize())); // R1
+        check(static_cast<bool>(loadRequest(0, tone)["ok"]),
+              "Newer sample load admitted during the retire batch");
+        p->setStateInformation(retireState.getData(), static_cast<int>(retireState.getSize())); // R2
+        for (unsigned n = 0; n < 40; ++n) pump(); // clears, the load and the second batch
+        check(!static_cast<bool>(samplerState(0)["hasClip"]),
+              "A second restore is not satisfied by the older in-flight retire batch");
+        const auto playAfter = command(R"({"operation":"sampler","action":"play","id":0})");
+        check(!static_cast<bool>(playAfter["ok"]) && energy(2) < 1e-6,
+              "The newer take does not survive the second restore audibly");
+    }
+
+    // Saturated sampler resources refuse the project adoption before mutating
+    // any other message state; the prior coherent session is kept, not a hybrid.
+    {
+        command(R"({"operation":"setParameter","id":"masterGain","value":0.77})");
+        const auto settle = [&] {
+            for (unsigned n = 0; n < 4000 && !p->effectsAndPresetSettledForTest(); ++n) {
+                (void)snap();
+                pump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(p->effectsAndPresetSettledForTest(), "Sampler restores settle before the saturation open");
+        };
+        const auto heldOpen = [&](const char* why) {
+            settle();
+            p->holdProjectOpenStageForTest(2);
+            auto* openObject = new juce::DynamicObject();
+            openObject->setProperty("operation", "project");
+            openObject->setProperty("action", "open");
+            openObject->setProperty("path", projectPath.getFullPathName());
+            openObject->setProperty("replace", true);
+            auto held = req(juce::var(openObject));
+            check(static_cast<bool>(held["ok"]) && static_cast<bool>(held["queued"]), why);
+            for (unsigned n = 0; n < 12000 && !p->projectOpenStageHeldForTest(); ++n) {
+                (void)snap(); // project open state is serviced by the message owner
+                pump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(p->projectOpenStageHeldForTest(), "Saturation open reached the pre-commit hold");
+        };
+        const auto beforeName = samplerState(0)["name"].toString();
+        heldOpen("Queue-saturation open admitted");
+        p->saturateSamplerCommandsForTest();
+        p->holdProjectOpenStageForTest(0);
+        auto refused = waitFor([](const juce::var& value) {
+            return value["projectOpenState"].toString() == "failed";
+        }, "Queue-saturated open refuses");
+        check(refused["projectOpenStatus"].toString().containsIgnoreCase("sampler command queue"),
+              "Queue-saturated open names the sampler command queue");
+        check(samplerState(0)["name"].toString() == beforeName,
+              "Refused queue-saturated open keeps the prior sampler session");
+        check(std::abs(static_cast<double>(snap()["masterGain"]) - 0.77) < 1e-6,
+              "Refused queue-saturated open keeps the prior global state");
+        for (unsigned n = 0; n < 64; ++n) { (void)snap(); pump(); } // drain the queued controls
+        heldOpen("Slot-saturation open admitted");
+        p->saturateSamplerSlotsForTest(aion::samplerClipSlots);
+        p->holdProjectOpenStageForTest(0);
+        refused = waitFor([](const juce::var& value) {
+            return value["projectOpenState"].toString() == "failed";
+        }, "Slot-saturated open refuses");
+        check(refused["projectOpenStatus"].toString().containsIgnoreCase("sampler storage"),
+              "Slot-saturated open names sampler storage");
+        check(samplerState(0)["name"].toString() == beforeName,
+              "Refused slot-saturated open keeps the prior sampler session");
+    }
+    p.reset();
+    root.deleteRecursively();
+    std::cout << "PASS: sampler shared command/state, WAV load/reject, audible playback, "
+                 "one-shot/loop, mute/solo/pan, clear ownership, project archive PCM roundtrip "
+                 "and versioned roundtrip\n";
+    return 0;
+}
+#endif

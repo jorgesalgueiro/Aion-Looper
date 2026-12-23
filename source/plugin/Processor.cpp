@@ -3,6 +3,7 @@
 #include "core/FullPresetCatalog.h"
 #include "core/DeviceCallbackScope.h"
 #include "core/ReaperProject.h"
+#include "core/Wav.h"
 #include "plugin/DeviceOutputLatency.h"
 #include "ui/WebEditor.h"
 #include <algorithm>
@@ -234,6 +235,22 @@ juce::var projectManifest(const AionProcessor::ProjectSaveJob& job,
         tracks.add(trackValue);
     }
     root->setProperty("tracks",juce::var(tracks));
+    juce::Array<juce::var> samplers;
+    for(unsigned id=0;id<aion::samplerCapacity;++id){
+        const auto& clip=job.samplerClips[id];
+        if(!clip.present)continue;
+        auto* entry=new juce::DynamicObject();juce::var samplerValue(entry);
+        const auto path=juce::String("audio/sampler-")+juce::String(id).paddedLeft('0',2)+".wav";
+        entry->setProperty("id",static_cast<int>(id));
+        entry->setProperty("sourceChannels",clip.mono?1:2);
+        entry->setProperty("length",static_cast<int>(clip.left.size()));
+        entry->setProperty("sampleRate",clip.sampleRate);
+        entry->setProperty("audio",path);
+        const auto found=std::find_if(audio.begin(),audio.end(),[&](const ProjectArchiveEntry& item){return item.path==path;});
+        entry->setProperty("audioSha256",found!=audio.end()?found->sha256:juce::String{});
+        samplers.add(samplerValue);
+    }
+    root->setProperty("samplers",juce::var(samplers));
     return value;
 }
 void projectWaveform(AionProcessor::ProjectSaveJob& job,unsigned id,ProjectArchiveEntry& entry){
@@ -243,6 +260,16 @@ void projectWaveform(AionProcessor::ProjectSaveJob& job,unsigned id,ProjectArchi
     if(!track.present||left.empty())throw std::runtime_error("empty project audio entry");
     entry.path=juce::String("audio/loop-")+juce::String(id).paddedLeft('0',2)+".wav";
     entry.bytes=aion::encodeWav(left,right,job.snapshot.sampleRate,track.sourceChannels,aion::WavEncoding::float32);
+    entry.sha256=sha256Hex(entry.bytes);
+}
+void projectSamplerWaveform(AionProcessor::ProjectSaveJob& job,unsigned id,ProjectArchiveEntry& entry){
+    const auto& clip=job.samplerClips[id];
+    if(!clip.present||clip.left.empty())throw std::runtime_error("empty sampler project audio entry");
+    entry.path=juce::String("audio/sampler-")+juce::String(id).paddedLeft('0',2)+".wav";
+    // A mono source is written as a one-channel WAV and declared as such in the
+    // manifest; duplicating it to stereo would lose the pan law on reload.
+    entry.bytes=aion::encodeWav(clip.left,clip.right,clip.sampleRate,clip.mono?1u:2u,
+        aion::WavEncoding::float32);
     entry.sha256=sha256Hex(entry.bytes);
 }
 // Atomic no-replace publication for an unauthorized overwrite. The temporary
@@ -382,10 +409,12 @@ bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
 constexpr std::uint64_t projectStateLimit=1024ull*1024ull;
 constexpr std::uint64_t projectManifestLimit=256ull*1024ull;
 constexpr std::uint64_t projectAudioLimit=static_cast<std::uint64_t>(aion::LoopBank::defaultFrames)*2ull*4ull+4096ull;
+constexpr std::uint64_t projectSamplerAudioLimit=static_cast<std::uint64_t>(aion::samplerMaxFrames)*2ull*4ull+4096ull;
 constexpr std::uint64_t projectUncompressedLimit=static_cast<std::uint64_t>(aion::LoopBank::trackCount)
-    *projectAudioLimit+projectStateLimit+projectManifestLimit;
+    *projectAudioLimit+static_cast<std::uint64_t>(aion::samplerCapacity)*projectSamplerAudioLimit
+    +projectStateLimit+projectManifestLimit;
 constexpr std::uint64_t projectArchiveLimit=projectUncompressedLimit+2ull*1024ull*1024ull;
-constexpr unsigned projectEntryLimit=aion::LoopBank::trackCount+2u;
+constexpr unsigned projectEntryLimit=aion::LoopBank::trackCount+aion::samplerCapacity+2u;
 
 bool projectNumber(const juce::var& value,double& out){
     if(value.isInt()){out=static_cast<double>(static_cast<int>(value));return true;}
@@ -3577,6 +3606,7 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
     try {
         if(!captureProjectMessageState(job->state,job->names,job->nameSerials))
             return fail("Project state is unavailable or exceeds the 1 MiB limit");
+        captureSamplerArchive(job->samplerClips);
         for(unsigned n=0;n<8&&engine.popView(latest);++n){}
     } catch(...) {return fail("Project save failed: out of memory while capturing state");}
     if(!latest.generation||latest.generation!=engine.generation())
@@ -3660,6 +3690,22 @@ bool AionProcessor::validateProjectSnapshot(const ProjectSaveJob& job,juce::Stri
         ||names!=job.names||serials!=job.nameSerials){
         reason="Project save refused: names or native state changed during capture; retry";return false;
     }
+    // Sampler clips are immutable once published, so their identity (not a PCM
+    // copy) proves the archive still matches the session it was captured from.
+    // The message-owner metadata view is enough; copying up to 320 MiB of clip
+    // audio here would only add memory pressure without strengthening the check.
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned id=0;id<aion::samplerCapacity;++id){
+            const auto& want=job.samplerClips[id];
+            std::uint32_t frames=0;double clipRate=0;std::uint64_t clipId=0;
+            const bool present=engine.samplerBank().adoptedClipInfo(id,frames,clipRate,clipId);
+            if(want.present!=present||want.clipId!=clipId||want.sampleRate!=clipRate
+                ||want.left.size()!=frames){
+                reason="Project save refused: sampler state changed during capture; retry";return false;
+            }
+        }
+    }
     if(engine.generation()!=job.generation){reason="Project save refused: audio configuration changed; retry";return false;}
     juce::String pending;if(projectSavePendingReason(pending)){reason=pending;return false;}
     reason={};return true;
@@ -3672,10 +3718,14 @@ void AionProcessor::runProjectSaveWorker(std::shared_ptr<ProjectSaveJob> job) no
         }
         if(job->createdUtc.isEmpty())job->createdUtc=juce::Time::getCurrentTime().toISO8601(true);
         std::vector<ProjectArchiveEntry> audio;
-        audio.reserve(aion::LoopBank::trackCount);
+        audio.reserve(aion::LoopBank::trackCount+aion::samplerCapacity);
         for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
             if(!job->snapshot.tracks[id].present)continue;
             ProjectArchiveEntry entry;projectWaveform(*job,id,entry);audio.push_back(std::move(entry));
+        }
+        for(unsigned id=0;id<aion::samplerCapacity;++id){
+            if(!job->samplerClips[id].present)continue;
+            ProjectArchiveEntry entry;projectSamplerWaveform(*job,id,entry);audio.push_back(std::move(entry));
         }
         ProjectArchiveEntry stateEntry;
         stateEntry.path="state.bin";
@@ -4146,6 +4196,7 @@ void AionProcessor::serviceProjectAutosave(){
             finishProjectAutosave(ProjectAutosaveState::failed,
                 "Project autosave failed: project state is unavailable");return;
         }
+        captureSamplerArchive(job->samplerClips);
     }catch(...){
         finishProjectAutosave(ProjectAutosaveState::failed,
             "Project autosave failed: out of memory while capturing state");return;
@@ -4574,6 +4625,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     if(!parseMixerSettingsState(state,mixer,inputFxLibrary,reason))return false;
     DroneSession restoredDrones;
     if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
+    SamplerSession restoredSamplers;
+    if(!readSamplers(state,restoredSamplers)){reason="Project state has an invalid sampler bank";return false;}
     // APVTS parameter values are real required state, not an XML tag check: every
     // PARAM node must name one existing parameter exactly once and carry a
     // finite denormalized value inside that parameter's immutable range. Check
@@ -4626,7 +4679,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
-            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="DroneState"){
+            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="DroneState"
+            ||type=="SamplerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -4669,6 +4723,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->mixer=mixer;
         staged->inputFxLibrary=inputFxLibrary;
         staged->drone=restoredDrones;
+        staged->sampler=restoredSamplers;
         staged->intent=restoredIntent;
         // Compile the Arp originals into the exact render bank the prepared
         // storage owner will build. This is detached arithmetic only.
@@ -5402,6 +5457,12 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         ||!projectOpenInstalledResult.midiRevision)return false;
     {
         std::lock_guard guard(midiSettingsMutex);
+        // Prove the sampler archive can be installed before mutating any other
+        // message state. The audio loop/FX boundary has already committed by this
+        // stage, so a late sampler refusal would otherwise leave a hybrid session
+        // (new loops/mixer/drone with the old sampler or a half-published one).
+        juce::String samplerPreflightError;
+        if(!preflightSamplerArchive(staged.samplerClips,samplerPreflightError))return false;
         aion::MidiSettings next=staged.midi;
         next.revision=projectOpenInstalledResult.midiRevision;
         next.learnToken=projectOpenInstalledResult.midiLearnToken;
@@ -5441,6 +5502,12 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         discardDroneDelayReplacements();
         droneDelayRestoreRefused=reconcileRestoredDroneDelays(staged.drone);
         droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
+        // Install the immutable PCM before publishing the restored model. A
+        // failed install leaves the previous sampler session intact.
+        juce::String samplerError;
+        if(!installSamplerArchive(staged.samplerClips,samplerError))return false;
+        samplerSession=std::move(staged.sampler);
+        publishSamplerControls();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -5707,6 +5774,18 @@ void AionProcessor::serviceProjectOpen(){
             abortProjectOpen("Project open failed: injected commit failure");
             return;
         }
+        // The sampler install runs on the message thread during adoption, after
+        // the loop/FX boundary. Prove now, before the commit boundary, that the
+        // archive fits the sampler bank; the commit fence then refuses further
+        // sampler mutations until adoption, so this reservation stays valid.
+        {
+            std::lock_guard guard(midiSettingsMutex);
+            juce::String samplerPreflightError;
+            if(!preflightSamplerArchive(projectOpenStaged->samplerClips,samplerPreflightError)){
+                abortProjectOpen("Project open refused: "+samplerPreflightError);
+                return;
+            }
+        }
         // From here through adoption, ordinary mutation commands are refused at
         // the request boundary. This is the explicit commit boundary: no accepted
         // edit can be overwritten by the archived names/settings.
@@ -5933,7 +6012,7 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
         auto* root=manifest.getDynamicObject();
         juce::String extra;
         if(!projectOnlyProperties(*root,{"format","formatVersion","appVersion","createdUtc",
-            "projectName","sampleRate","snapshotFrame","state","stateSha256","tracks"},extra))
+            "projectName","sampleRate","snapshotFrame","state","stateSha256","tracks","samplers"},extra))
             throw ProjectInspectError{"Project manifest has unsupported field '"+extra+"'"};
         const auto format=root->getProperty("format");
         if(!format.isString()||format.toString()!="aion-project")
@@ -5979,6 +6058,11 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
             throw ProjectInspectError{"Project manifest must contain exactly 20 tracks"};
         std::vector<std::string> expected{"manifest.json","state.bin"};
         job->trackCount=aion::LoopBank::trackCount;
+        std::array<bool,aion::samplerCapacity> samplerPresent{};
+        std::array<std::uint32_t,aion::samplerCapacity> samplerLengths{};
+        std::array<unsigned,aion::samplerCapacity> samplerChannels{};
+        std::array<double,aion::samplerCapacity> samplerRates{};
+        std::array<juce::String,aion::samplerCapacity> samplerSha{};
         for(int index=0;index<static_cast<int>(aion::LoopBank::trackCount);++index){
             const auto& trackValue=(*tracks.getArray())[index];
             if(!trackValue.isObject())
@@ -6071,6 +6155,50 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
                 summary.sampleRate=sampleRate;
                 expected.push_back(expectedPath.toStdString());
                 ++job->presentTracks;
+            }
+        }
+        const auto samplersValue=root->getProperty("samplers");
+        if(!samplersValue.isVoid()){
+            if(!samplersValue.isArray()||samplersValue.getArray()==nullptr)
+                throw ProjectInspectError{"Project manifest samplers is not an array"};
+            for(const auto& samplerValue:*samplersValue.getArray()){
+                if(!samplerValue.isObject())
+                    throw ProjectInspectError{"Project sampler entry is not an object"};
+                auto* sampler=samplerValue.getDynamicObject();
+                if(!projectOnlyProperties(*sampler,{"id","sourceChannels","length","sampleRate",
+                    "audio","audioSha256"},extra))
+                    throw ProjectInspectError{"Project sampler entry has unsupported field '"+extra+"'"};
+                juce::int64 id=0;
+                if(!projectInteger(sampler->getProperty("id"),id)||id<0
+                    ||id>=static_cast<juce::int64>(aion::samplerCapacity))
+                    throw ProjectInspectError{"Project sampler ID is invalid"};
+                if(samplerPresent[static_cast<std::size_t>(id)])
+                    throw ProjectInspectError{"Project manifest has duplicate sampler IDs"};
+                juce::int64 channels=0,length=0;
+                if(!projectInteger(sampler->getProperty("sourceChannels"),channels)
+                    ||(channels!=1&&channels!=2))
+                    throw ProjectInspectError{"Project sampler channel count is invalid"};
+                if(!projectInteger(sampler->getProperty("length"),length)||length<=0
+                    ||length>static_cast<juce::int64>(aion::samplerMaxFrames))
+                    throw ProjectInspectError{"Project sampler length is invalid"};
+                double samplerRate=0;
+                if(!projectNumber(sampler->getProperty("sampleRate"),samplerRate)
+                    ||samplerRate<8000.0||samplerRate>384000.0||std::floor(samplerRate)!=samplerRate)
+                    throw ProjectInspectError{"Project sampler sample rate is invalid"};
+                const auto audio=sampler->getProperty("audio");
+                const auto audioSha=sampler->getProperty("audioSha256");
+                const auto expectedPath=juce::String("audio/sampler-")
+                    +juce::String(id).paddedLeft('0',2)+".wav";
+                if(!audio.isString()||audio.toString()!=expectedPath)
+                    throw ProjectInspectError{"Project sampler audio path is unsupported"};
+                if(!audioSha.isString()||!projectShaValid(audioSha.toString()))
+                    throw ProjectInspectError{"Project sampler audioSha256 is invalid"};
+                samplerPresent[static_cast<std::size_t>(id)]=true;
+                samplerLengths[static_cast<std::size_t>(id)]=static_cast<std::uint32_t>(length);
+                samplerChannels[static_cast<std::size_t>(id)]=static_cast<unsigned>(channels);
+                samplerRates[static_cast<std::size_t>(id)]=samplerRate;
+                samplerSha[static_cast<std::size_t>(id)]=audioSha.toString();
+                expected.push_back(expectedPath.toStdString());
             }
         }
         if(entries.size()!=expected.size())
@@ -6173,6 +6301,63 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
                 open.right=std::move(decoded.right);
             }
         }
+        for(unsigned id=0;id<aion::samplerCapacity;++id){
+            if(!samplerPresent[id])continue;
+            checkCancelled();
+            const auto path=juce::String("audio/sampler-")+juce::String(id).paddedLeft('0',2)+".wav";
+            const ProjectZipEntry* entry=nullptr;
+            if(!projectEntryNamed(entries,path.toStdString(),entry))
+                throw ProjectInspectError{"Project archive is missing audio for sampler "+juce::String(id)};
+            std::vector<std::uint8_t> bytes;
+            if(!projectReadEntry(stream,*entry,projectSamplerAudioLimit,bytes,job->cancel,readError)){
+                checkCancelled();
+                throw ProjectInspectError{readError};
+            }
+            job->audioBytes+=bytes.size();
+            if(hexString(sha256Hex(bytes))!=samplerSha[id])
+                throw ProjectInspectError{"Project sampler "+juce::String(id)
+                    +" audio SHA-256 does not match the manifest"};
+            aion::WavData decoded;
+            const auto status=aion::decodeWavProjectFloat32(bytes,samplerRates[id],
+                aion::samplerMaxFrames,decoded,&job->cancel);
+            if(status!=aion::WavDecodeStatus::ok){
+                checkCancelled();
+                throw ProjectInspectError{"Project sampler "+juce::String(id)
+                    +" audio rejected: "+juce::String(aion::wavDecodeStatusName(status))};
+            }
+            const auto expectedRate=static_cast<std::uint32_t>(samplerRates[id]);
+            const auto expectedChannels=samplerChannels[id];
+            const bool canonical=bytes.size()>=56
+                &&std::memcmp(bytes.data(),"RIFF",4)==0&&std::memcmp(bytes.data()+8,"WAVE",4)==0
+                &&projectRead32(bytes.data()+4)==bytes.size()-8
+                &&std::memcmp(bytes.data()+12,"fmt ",4)==0&&projectRead32(bytes.data()+16)==16
+                &&projectRead16(bytes.data()+20)==3
+                &&projectRead16(bytes.data()+22)==expectedChannels
+                &&projectRead32(bytes.data()+24)==expectedRate
+                &&projectRead32(bytes.data()+28)==expectedRate*expectedChannels*4u
+                &&projectRead16(bytes.data()+32)==expectedChannels*4u
+                &&projectRead16(bytes.data()+34)==32
+                &&std::memcmp(bytes.data()+36,"fact",4)==0&&projectRead32(bytes.data()+40)==4
+                &&projectRead32(bytes.data()+44)==samplerLengths[id]
+                &&std::memcmp(bytes.data()+48,"data",4)==0
+                &&projectRead32(bytes.data()+52)==samplerLengths[id]*expectedChannels*4u
+                &&projectRead32(bytes.data()+52)==bytes.size()-56;
+            if(!canonical)
+                throw ProjectInspectError{"Project sampler "+juce::String(id)
+                    +" WAV header/length/channel/rate is inconsistent"};
+            if(decoded.length()!=samplerLengths[id]||decoded.channels!=expectedChannels
+                ||decoded.sampleRate!=samplerRates[id])
+                throw ProjectInspectError{"Project sampler "+juce::String(id)
+                    +" audio length/channel/rate does not match the manifest"};
+            if(job->forOpen){
+                auto& open=job->openStaged->samplerClips[id];
+                open.present=true;
+                open.mono=expectedChannels==1;
+                open.sampleRate=samplerRates[id];
+                open.left=std::move(decoded.left);
+                if(expectedChannels==2)open.right=std::move(decoded.right);
+            }
+        }
         if(job->forOpen){
             job->openState.setSize(stateBytes.size());
             if(stateBytes.size())std::memcpy(job->openState.getData(),stateBytes.data(),stateBytes.size());
@@ -6214,6 +6399,7 @@ void AionProcessor::timerCallback(){
         cliServer=std::make_unique<aion::LocalCommandServer>([this](const juce::var& command){return request({command});});
    #endif
     serviceMidi();
+    serviceSamplers();
     serviceMeters(true);
     serviceEqualizer();
     serviceLoadResult();
@@ -6574,6 +6760,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveZigZs(state);
     saveGriz(state);
     saveDrones(state);
+    saveSamplers(state);
     // Never inherit a previously loaded intent through the APVTS tree: only the
     // currently active, still-valid request may publish one.
     state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
@@ -6608,6 +6795,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!parseMixerSettingsState(state,restoredMixer,restoredLibrary,mixerReason))return;
         DroneSession restoredDrones;
         if(!readDrones(state,restoredDrones))return;
+        SamplerSession restoredSamplers;
+        if(!readSamplers(state,restoredSamplers))return;
         {
             std::lock_guard guard(midiSettingsMutex);
             // Reject before any live mutation when either bounded queue is full
@@ -6629,6 +6818,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             discardDroneDelayReplacements();
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
+            samplerSession=restoredSamplers;requestSamplerRetireLocked();publishSamplerControls();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -6713,6 +6903,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
     if(operation=="drone")return action=="get"||action=="status"||action=="chainGet";
+    if(operation=="sampler")return action=="get"||action=="status";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
@@ -6729,6 +6920,7 @@ bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
+    serviceSamplers();
     serviceMeters();
     serviceLoadResult();
     serviceReaperExport();
@@ -6845,6 +7037,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("masterGain", std::isfinite(masterValue) ? juce::jlimit(0.0f, 2.0f, masterValue) : 0.0f);
         result->setProperty("inputAvailable",inputAvailable(*this));
         droneSnapshot(*result);
+        samplerSnapshot(*result);
         const bool metroOn=metroEnabled->load()>=0.5f;
         const float metroLevel=metroVolume->load();
         result->setProperty("metronomeEnabled",metroOn);
@@ -8393,6 +8586,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         }
         result->setProperty("ok",true);
         return reply;
+    }else if(operation=="sampler"){
+        if(!samplerRequest(request,*result)){
+            const auto error=result->getProperty("error").toString();
+            return fail(error.isEmpty()?"Invalid sampler request":error.toRawUTF8());
+        }
+        result->setProperty("ok",true);
+        return reply;
     }else return fail("Unknown operation");
     return reply;
 }
@@ -9282,6 +9482,500 @@ std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored
         refused|=1u<<id;
     }
     return refused;
+}
+
+// ---------------------------------------------------------------------------
+// Native sampler foundation. The message owner keeps the reference inventory
+// (ten stable IDs), names and mixer parameters; immutable PCM lives in the
+// audio-owned SamplerBank clip pool. No browser AudioContext is involved.
+// ---------------------------------------------------------------------------
+void AionProcessor::publishSamplerControls() {
+    // Idempotent batch: every command states an absolute value, so a partial
+    // batch is simply replayed by the next service instead of being lost.
+    auto& bank = engine.samplerBank();
+    bool complete = true;
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        const auto& model = samplerSession.samplers[id];
+        complete &= bank.control(aion::SamplerCommandType::volume, id, model.volume);
+        complete &= bank.control(aion::SamplerCommandType::pan, id, static_cast<float>(model.pan));
+        complete &= bank.control(aion::SamplerCommandType::speed, id, model.speed);
+        complete &= bank.control(aion::SamplerCommandType::mute, id, 0, model.muted);
+        complete &= bank.control(aion::SamplerCommandType::loop, id, 0, model.looping);
+    }
+    // One explicit solo owner; -1 clears it.
+    complete &= bank.control(aion::SamplerCommandType::solo, 0,
+                             static_cast<float>(samplerSession.soloId), true);
+    samplerControlsDirty = !complete;
+}
+
+void AionProcessor::serviceSamplers() {
+    // Serialised with prepareToPlay, which holds this mutex while the Engine
+    // resets the sampler bank. The audio callback itself never takes it.
+    std::lock_guard guard(midiSettingsMutex);
+    auto& bank = engine.samplerBank();
+    bank.service();
+    const auto generation = bank.generation();
+    if (generation != samplerGeneration) {
+        // Prepare retained the immutable clips but stopped every voice and
+        // retired queued work. The session model survives, so republish it as
+        // bounded commands and reconcile transport from the fresh bank.
+        samplerGeneration = generation;
+        for (auto& model : samplerSession.samplers) {
+            model.playing = false;
+            model.transportSerial = 0;
+        }
+        samplerControlsDirty = true;
+    }
+    // A project adoption owns the session between its preflight and install.
+    // Publishing sampler controls or a retire batch there could fill the very
+    // queue the install reserved, failing it after the audio boundary committed
+    // other session state. Keep the dirty/retire intent; the next service after
+    // the fence clears publishes it.
+    const bool adoptionFenced = projectOpenCommitFence.load(std::memory_order_acquire);
+    if (!adoptionFenced) serviceSamplerRetire();
+    if (samplerControlsDirty && !adoptionFenced) publishSamplerControls();
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        const auto stamp = bank.transportStamp(id);
+        auto& model = samplerSession.samplers[id];
+        // A completion keeps its take's serial; only the playing bit drops.
+        // A newer command has a strictly higher serial, so it is never
+        // overwritten by the previous take's completion.
+        if ((stamp >> 1) >= model.transportSerial) model.playing = (stamp & 1) != 0;
+    }
+}
+
+void AionProcessor::requestSamplerRetireLocked() {
+    // Caller holds midiSettingsMutex. A host state carries sampler metadata
+    // only, so the previous session's PCM must not stay loaded or audible.
+    samplerRetirePending = true;
+    auto& bank = engine.samplerBank();
+    const auto applied = bank.appliedSerialValue();
+    if (samplerRetireSerial != 0 && samplerRetireGeneration == bank.generation()
+        && applied < samplerRetireSerial) {
+        // An in-flight batch already retires every track; wait for it.
+        return;
+    }
+    // Force a fresh reservation; a completed earlier batch must not satisfy
+    // this new restore request.
+    samplerRetireSerial = 0;
+    samplerRetireObserved = applied;
+    samplerRetireGeneration = bank.generation();
+    serviceSamplerRetire();
+}
+
+void AionProcessor::serviceSamplerRetire() {
+    // Caller holds midiSettingsMutex. Bounded retry: the full retire batch is
+    // reserved before anything is queued, and is attempted again only when the
+    // audio owner has consumed work or the bank was reprepared.
+    if (!samplerRetirePending) return;
+    auto& bank = engine.samplerBank();
+    const auto generation = bank.generation();
+    const auto applied = bank.appliedSerialValue();
+    if (samplerRetireSerial != 0 && generation == samplerRetireGeneration
+        && applied >= samplerRetireSerial) {
+        // This batch is fully applied. Loads after it are newer intent.
+        samplerRetirePending = false;
+        return;
+    }
+    if (samplerRetireSerial != 0 && generation == samplerRetireGeneration
+        && applied == samplerRetireObserved) return;
+    samplerRetireObserved = applied;
+    const auto serial = bank.retireAll();
+    if (serial != 0) {
+        samplerRetireSerial = serial;
+        samplerRetireGeneration = generation;
+        return;
+    }
+    // The batch cannot be reserved yet. Silencing the voices is still useful
+    // and much smaller; the clears stay pending for a later service tick.
+    (void) bank.control(aion::SamplerCommandType::stopAll, 0);
+}
+
+
+void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
+    std::lock_guard guard(midiSettingsMutex);
+    result.setProperty("samplerCount", static_cast<int>(aion::samplerCapacity));
+    result.setProperty("soloId", samplerSession.soloId);
+    juce::Array<juce::var> list;
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        const auto& model = samplerSession.samplers[id];
+        std::uint32_t frames = 0;
+        double clipRate = 0;
+        std::uint64_t clipId = 0;
+        const bool hasClip = engine.samplerBank().adoptedClipInfo(id, frames, clipRate, clipId);
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("id", static_cast<int>(id));
+        entry->setProperty("name", model.name);
+        entry->setProperty("speed", model.speed);
+        entry->setProperty("volume", model.volume);
+        entry->setProperty("pan", model.pan);
+        entry->setProperty("muted", model.muted);
+        entry->setProperty("looping", model.looping);
+        entry->setProperty("playing", model.playing);
+        entry->setProperty("solo", samplerSession.soloId == static_cast<int>(id));
+        entry->setProperty("hasClip", hasClip);
+        entry->setProperty("clipFrames", static_cast<juce::int64>(frames));
+        entry->setProperty("clipSampleRate", clipRate);
+        entry->setProperty("clipId", static_cast<juce::int64>(clipId));
+        entry->setProperty("state", !hasClip ? "empty" : (model.playing ? "playing" : "stopped"));
+        list.add(juce::var(entry));
+    }
+    result.setProperty("samplers", list);
+}
+
+bool AionProcessor::loadSamplerFile(unsigned id, const juce::String& path, juce::String& error) {
+    const juce::File file(path);
+    if (!file.existsAsFile()) { error = "Sample file not found"; return false; }
+    const auto size = file.getSize();
+    if (size <= 0) { error = "Sample file is empty"; return false; }
+    if (size > 64ll * 1024ll * 1024ll) { error = "Sample file is too large"; return false; }
+    juce::MemoryBlock bytes;
+    if (!file.loadFileAsData(bytes) || bytes.getSize() == 0) { error = "Sample file could not be read"; return false; }
+    const double rate = engine.sampleRate() > 0 ? engine.sampleRate() : 48000.0;
+    aion::WavData decoded;
+    const auto status = aion::decodeWavPcmForRate(
+        std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(bytes.getData()), bytes.getSize()),
+        rate, aion::samplerMaxFrames, decoded);
+    if (status != aion::WavDecodeStatus::ok) {
+        error = juce::String("Sample rejected: ") + aion::wavDecodeStatusName(status);
+        return false;
+    }
+    std::uint64_t clipId = 0;
+    if (!engine.samplerBank().loadClip(id, std::move(decoded.left), std::move(decoded.right),
+                                      decoded.sampleRate, clipId)) {
+        error = "Sampler clip storage is full";
+        return false;
+    }
+    (void)clipId;
+    auto& model = samplerSession.samplers[id];
+    // Preserved reference load semantics: the first ten file-name characters.
+    model.name = file.getFileName().substring(0, 10);
+    model.playing = false;
+    // The load command is the latest transport fact for this take, and an
+    // explicit new take supersedes an outstanding host-restore retire. Invalidate
+    // the batch identity too: otherwise a later restore could consider an older
+    // in-flight clear batch sufficient and leave this take loaded and audible.
+    model.transportSerial = engine.samplerBank().lastQueuedSerial();
+    samplerRetirePending = false;
+    samplerRetireSerial = 0;
+    samplerRetireObserved = 0;
+    return true;
+}
+
+void AionProcessor::captureSamplerArchive(SamplerArchive& archive) {
+    // Message owner only; the lock keeps a host reconfigure (which resets the
+    // bank under the same mutex) from clearing storage during the copy.
+    std::lock_guard guard(midiSettingsMutex);
+    archive = SamplerArchive{};
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        auto& clip = archive[id];
+        if (!engine.samplerBank().copyAdoptedClip(id, clip.left, clip.right, clip.sampleRate,
+                                                 clip.clipId, &clip.mono))
+            continue;
+        clip.present = true;
+    }
+}
+
+bool AionProcessor::preflightSamplerArchive(const SamplerArchive& archive, juce::String& error) {
+    // Caller holds midiSettingsMutex and is the sole message-side sampler
+    // producer. Success proves the following install can publish the complete
+    // batch: no data rejection, no slot exhaustion and no queue/record overflow.
+    auto& bank = engine.samplerBank();
+    unsigned present = 0;
+    for (const auto& clip : archive) {
+        if (!clip.present) continue;
+        ++present;
+        if (clip.left.empty() || clip.left.size() > aion::samplerMaxFrames
+            || (!clip.right.empty() && clip.right.size() != clip.left.size())
+            || !(clip.sampleRate > 0) || !std::isfinite(clip.sampleRate)) {
+            error = "Sampler archive contains invalid audio";
+            return false;
+        }
+        for (const auto sample : clip.left)
+            if (!std::isfinite(sample)) { error = "Sampler archive contains invalid audio"; return false; }
+        for (const auto sample : clip.right)
+            if (!std::isfinite(sample)) { error = "Sampler archive contains invalid audio"; return false; }
+    }
+    const unsigned clears = aion::samplerCapacity - present;
+    // A replaced clip retires its old slot only after the audio owner adopts the
+    // new one, so this transaction can use only currently free slots.
+    if (present > bank.freeSlots()) { error = "Sampler storage is full"; return false; }
+    // With one message-side producer a successful reservation makes every
+    // following push infallible, so saturation rejects the whole install instead
+    // of leaving stale or partially replaced takes.
+    if (!bank.canQueue(present + clears, present + clears)) {
+        error = "Sampler command queue is full";
+        return false;
+    }
+    error = {};
+    return true;
+}
+
+bool AionProcessor::installSamplerArchive(SamplerArchive& archive, juce::String& error) {
+    auto& bank = engine.samplerBank();
+    if (!preflightSamplerArchive(archive, error)) return false;
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        auto& clip = archive[id];
+        if (!clip.present) continue;
+        std::uint64_t installedId = 0;
+        std::vector<float> right = clip.mono ? std::vector<float>{} : std::move(clip.right);
+        if (!bank.loadClip(id, std::move(clip.left), std::move(right), clip.sampleRate, installedId)) {
+            jassertfalse; // The preflight above reserves this complete batch.
+            error = "Sampler archive could not be installed";
+            return false;
+        }
+        (void)installedId;
+    }
+    // Retire the samplers this archive leaves empty only after every staged clip
+    // is owned, and never ignore a rejected clear: the archive then says empty
+    // while the old take would remain audible.
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        if (archive[id].present) continue;
+        if (!bank.control(aion::SamplerCommandType::clear, id)) {
+            jassertfalse; // The preflight above reserves this complete batch.
+            error = "Sampler archive could not be installed";
+            return false;
+        }
+    }
+    // An accepted archive is the new audio authority. It also supersedes any
+    // in-flight host-restore retire batch: its clears must never be considered
+    // satisfied by an older batch while these new takes are queued behind it.
+    samplerRetirePending = false;
+    samplerRetireSerial = 0;
+    samplerRetireObserved = 0;
+    return true;
+}
+
+bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject& result) {
+    const auto action = request.getProperty("action", "get").toString();
+    if (action == "get" || action == "status") { samplerSnapshot(result); return true; }
+    // A queued or stale bridge request must not mutate sampler state after an
+    // audio reconfigure, and a direct request past its deadline must not apply.
+    // Match the shared durable-command envelope used by the loop path.
+    const auto generation = request.getProperty("generation", {});
+    const auto validatedGeneration = engine.generation();
+    if (!generation.isInt() || static_cast<int>(generation) != static_cast<int>(validatedGeneration)
+        || validatedGeneration == 0) {
+        result.setProperty("error", "Audio generation changed");
+        return false;
+    }
+    const auto expiration = request.getProperty("expiresAt", {});
+    if (!(expiration.isInt() || expiration.isInt64() || expiration.isDouble())) {
+        result.setProperty("error", "Missing command expiration");
+        return false;
+    }
+    const double expiresAt = static_cast<double>(expiration);
+    const auto now = static_cast<double>(juce::Time::currentTimeMillis());
+    if (!std::isfinite(expiresAt) || expiresAt < now || expiresAt > now + 5000.0) {
+        result.setProperty("error", "Command expired; refresh state before retrying");
+        return false;
+    }
+    const auto idValue = request.getProperty("id", 0);
+    if (!idValue.isInt()) { result.setProperty("error", "Expected integer sampler id"); return false; }
+    const int requestedId = static_cast<int>(idValue);
+    if (requestedId < 0 || requestedId >= static_cast<int>(aion::samplerCapacity)) {
+        result.setProperty("error", "Sampler id outside the current inventory");
+        return false;
+    }
+    const auto id = static_cast<unsigned>(requestedId);
+    std::lock_guard guard(midiSettingsMutex);
+    // prepareToPlay can complete between the envelope check above and this lock,
+    // holding the same mutex while the Engine resets the sampler bank. Re-check
+    // the validated generation here: SamplerBank stamps commands with its
+    // current generation, so a stale request must never mutate a fresh one.
+    if (engine.generation() != validatedGeneration) {
+        result.setProperty("error", "Audio generation changed");
+        return false;
+    }
+    auto& model = samplerSession.samplers[id];
+    auto& bank = engine.samplerBank();
+    if (action == "load") {
+        const auto pathValue = request.getProperty("path", {});
+        if (!pathValue.isString() || pathValue.toString().isEmpty()) {
+            result.setProperty("error", "Expected sample file path"); return false;
+        }
+        juce::String error;
+        if (!loadSamplerFile(id, pathValue.toString(), error)) {
+            result.setProperty("error", error); return false;
+        }
+        result.setProperty("id", requestedId);
+        result.setProperty("name", model.name);
+        return true;
+    }
+    if (action == "name") {
+        const auto value = request.getProperty("value", {});
+        if (!value.isString()) { result.setProperty("error", "Expected sampler name"); return false; }
+        auto name = value.toString().trim();
+        if (name.getNumBytesAsUTF8() > 48) { result.setProperty("error", "Sampler name is too long"); return false; }
+        model.name = name.isEmpty() ? "Sampler " + juce::String(requestedId + 1) : name;
+        result.setProperty("name", model.name);
+        return true;
+    }
+    if (action == "speed" || action == "volume" || action == "pan") {
+        double number = 0;
+        if (!droneNumber(request.getProperty("value", {}), number)) {
+            result.setProperty("error", "Expected numeric value"); return false;
+        }
+        if (action == "speed") {
+            if (number < 0.1 || number > 4.0) { result.setProperty("error", "Sampler speed is out of range"); return false; }
+            if (!bank.control(aion::SamplerCommandType::speed, id, static_cast<float>(number))) {
+                result.setProperty("error", "Sampler command queue is full"); return false;
+            }
+            model.speed = static_cast<float>(number);
+        } else if (action == "volume") {
+            if (number < 0.0 || number > 2.0) { result.setProperty("error", "Sampler volume is out of range"); return false; }
+            if (!bank.control(aion::SamplerCommandType::volume, id, static_cast<float>(number))) {
+                result.setProperty("error", "Sampler command queue is full"); return false;
+            }
+            model.volume = static_cast<float>(number);
+        } else {
+            if (number < 0.0 || number > 10.0 || number != std::floor(number)) {
+                result.setProperty("error", "Sampler pan must be an integer 0..10"); return false;
+            }
+            if (!bank.control(aion::SamplerCommandType::pan, id, static_cast<float>(number))) {
+                result.setProperty("error", "Sampler command queue is full"); return false;
+            }
+            model.pan = static_cast<int>(number);
+        }
+        return true;
+    }
+    if (action == "mute" || action == "loop") {
+        const auto value = request.getProperty("value", {});
+        bool flag = false;
+        if (value.isVoid()) flag = action == "mute" ? !model.muted : !model.looping;
+        else if (!droneBoolean(value, flag)) { result.setProperty("error", "Expected boolean value"); return false; }
+        const auto type = action == "mute" ? aion::SamplerCommandType::mute : aion::SamplerCommandType::loop;
+        if (!bank.control(type, id, 0, flag)) { result.setProperty("error", "Sampler command queue is full"); return false; }
+        if (action == "mute") model.muted = flag; else model.looping = flag;
+        result.setProperty("value", flag);
+        return true;
+    }
+    if (action == "solo") {
+        const int next = samplerSession.soloId == requestedId ? -1 : requestedId;
+        if (!bank.control(aion::SamplerCommandType::solo, 0, static_cast<float>(next), true)) {
+            result.setProperty("error", "Sampler command queue is full"); return false;
+        }
+        samplerSession.soloId = next;
+        result.setProperty("soloId", samplerSession.soloId);
+        return true;
+    }
+    if (action == "play" || action == "stop" || action == "toggle") {
+        if (action != "stop" && !bank.hasAdoptedClip(id)) {
+            result.setProperty("error", "Sampler has no loaded clip"); return false;
+        }
+        const auto type = action == "play" ? aion::SamplerCommandType::play
+            : action == "stop" ? aion::SamplerCommandType::stop : aion::SamplerCommandType::toggle;
+        if (!bank.control(type, id)) { result.setProperty("error", "Sampler command queue is full"); return false; }
+        model.transportSerial = bank.lastQueuedSerial();
+        model.playing = action == "toggle" ? !model.playing : action == "play";
+        result.setProperty("playing", model.playing);
+        return true;
+    }
+    if (action == "clear") {
+        if (!bank.control(aion::SamplerCommandType::clear, id)) { result.setProperty("error", "Sampler command queue is full"); return false; }
+        model.transportSerial = bank.lastQueuedSerial();
+        model.playing = false;
+        return true;
+    }
+    if (action == "stopAll") {
+        if (!bank.control(aion::SamplerCommandType::stopAll, 0)) {
+            result.setProperty("error", "Sampler command queue is full"); return false;
+        }
+        const auto serial = bank.lastQueuedSerial();
+        for (auto& entry : samplerSession.samplers) {
+            entry.transportSerial = serial;
+            entry.playing = false;
+        }
+        return true;
+    }
+    result.setProperty("error", "Unknown sampler action");
+    return false;
+}
+
+void AionProcessor::saveSamplers(juce::ValueTree& state) {
+    state.removeChild(state.getChildWithName("SamplerState"), nullptr);
+    juce::ValueTree root("SamplerState");
+    root.setProperty("version", 1, nullptr);
+    root.setProperty("count", static_cast<int>(aion::samplerCapacity), nullptr);
+    root.setProperty("soloId", samplerSession.soloId, nullptr);
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        const auto& model = samplerSession.samplers[id];
+        juce::ValueTree sampler("Sampler");
+        sampler.setProperty("id", static_cast<int>(id), nullptr);
+        sampler.setProperty("name", model.name, nullptr);
+        sampler.setProperty("speed", model.speed, nullptr);
+        sampler.setProperty("volume", model.volume, nullptr);
+        sampler.setProperty("pan", model.pan, nullptr);
+        sampler.setProperty("muted", model.muted, nullptr);
+        sampler.setProperty("looping", model.looping, nullptr);
+        root.appendChild(sampler, nullptr);
+    }
+    state.appendChild(root, nullptr);
+}
+
+bool AionProcessor::readSamplers(const juce::ValueTree& state, SamplerSession& restored) {
+    unsigned sections = 0;
+    for (const auto& child : state) if (child.hasType("SamplerState")) ++sections;
+    if (sections > 1) return false;
+    const auto root = state.getChildWithName("SamplerState");
+    restored = SamplerSession{};
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id)
+        restored.samplers[id].name = "Sampler " + juce::String(id + 1);
+    if (!root.isValid()) return true; // Older state has no native sampler bank.
+    double version = 0;
+    if (!droneInteger(root.getProperty("version"), version) || version != 1) return false;
+    double countNumber = 0;
+    if (!droneInteger(root.getProperty("count"), countNumber) || countNumber < 1
+        || countNumber > static_cast<double>(aion::samplerCapacity)) return false;
+    const int count = static_cast<int>(countNumber);
+    double soloNumber = 0;
+    if (!droneInteger(root.getProperty("soloId", -1), soloNumber) || soloNumber < -1
+        || soloNumber >= static_cast<double>(aion::samplerCapacity)) return false;
+    SamplerSession next;
+    next.soloId = static_cast<int>(soloNumber);
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id)
+        next.samplers[id].name = "Sampler " + juce::String(id + 1);
+    std::array<bool, aion::samplerCapacity> seen{};
+    for (const auto& sampler : root) {
+        if (!sampler.hasType("Sampler")) return false;
+        double idNumber = 0;
+        if (!droneInteger(sampler.getProperty("id"), idNumber) || idNumber < 0 || idNumber >= count) return false;
+        const int id = static_cast<int>(idNumber);
+        if (seen[static_cast<unsigned>(id)]) return false;
+        seen[static_cast<unsigned>(id)] = true;
+        auto& model = next.samplers[static_cast<unsigned>(id)];
+        const auto nameValue = sampler.getProperty("name");
+        if (!nameValue.isVoid() && (!nameValue.isString() || nameValue.toString().getNumBytesAsUTF8() > 48)) return false;
+        if (nameValue.isString() && nameValue.toString().isNotEmpty()) model.name = nameValue.toString();
+        double number = 0;
+        if (sampler.hasProperty("speed")) {
+            if (!droneNumber(sampler.getProperty("speed"), number) || number < 0.1 || number > 4.0) return false;
+            model.speed = static_cast<float>(number);
+        }
+        if (sampler.hasProperty("volume")) {
+            if (!droneNumber(sampler.getProperty("volume"), number) || number < 0.0 || number > 2.0) return false;
+            model.volume = static_cast<float>(number);
+        }
+        if (sampler.hasProperty("pan")) {
+            if (!droneNumber(sampler.getProperty("pan"), number) || number < 0.0 || number > 10.0
+                || number != std::floor(number)) return false;
+            model.pan = static_cast<int>(number);
+        }
+        bool flag = false;
+        if (sampler.hasProperty("muted")) {
+            if (!droneBoolean(sampler.getProperty("muted"), flag)) return false;
+            model.muted = flag;
+        }
+        if (sampler.hasProperty("looping")) {
+            if (!droneBoolean(sampler.getProperty("looping"), flag)) return false;
+            model.looping = flag;
+        }
+        // Transport is never persisted; a restored sampler starts stopped.
+        model.playing = false;
+    }
+    for (int id = 0; id < count; ++id) if (!seen[static_cast<unsigned>(id)]) return false;
+    restored = next;
+    return true;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AionProcessor(); }

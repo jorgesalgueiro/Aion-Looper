@@ -91,6 +91,7 @@ void liveInputTests();
 #undef check
 #include "ProjectSnapshotTests.cpp"
 #include "ProjectOpenTests.cpp"
+#include "SamplerTests.cpp"
 static void hostTransportTests() {
     aion::Transport good;good.hostValid=true;good.playing=good.recording=good.looping=true;good.callbackFrame=64;
     good.hasBpm=good.hasPpq=good.hasSamples=good.hasSeconds=good.hasTimeSignature=good.hasBarStart=good.hasLoopPoints=true;
@@ -384,6 +385,7 @@ static void droneTests() {
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--sampler"){samplerTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-buffers"){meterBufferTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-strip"){loopStripMeterTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-playback"){meterPlaybackTests();return 0;}
@@ -480,5 +482,6 @@ int main(int argc,char** argv) {
     waveformTests();
     liveInputTests();
     droneTests();
+    samplerTests();
     std::cout<<"PASS: queue bounds/concurrency, sample timing, smoothing, 64/128 invariance, no callback new/delete, finite output\n";
 }

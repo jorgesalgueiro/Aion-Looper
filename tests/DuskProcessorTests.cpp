@@ -23,6 +23,11 @@ static void check(bool b, const char *why) {
         std::exit(1);
     }
 }
+// Native sampler foundation. Embedded here because the CMake target list is
+// protected; it exercises the same production processor and request path.
+#define AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
+#include "SamplerProcessorTests.cpp"
+#undef AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
 // Core drone FX bus: whole 64/128-sample callbacks with beginBlock() once per
 // block, as the audio owner runs it. Both banks share identical voice evolution,
 // so any output difference is the published chain's own DSP and a cleared chain
@@ -853,6 +858,8 @@ int main(int argc, char **argv) {
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--drone")
         return droneProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--sampler")
+        return samplerProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--project-save") {
         const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
         // The coordinator's project-persistence profile reuses this existing
@@ -994,6 +1001,7 @@ int main(int argc, char **argv) {
     settle();
     check(p->inspectAudioThread(0).track.dusk == aion::DuskSettings{},
           "DEL clears audio and native settings");
+    if (const auto samplerResult = samplerProcessorTests(block)) return samplerResult;
     const auto root = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                           .getParentDirectory()
                           .getChildFile("dusk-cli-" + juce::Uuid().toString());

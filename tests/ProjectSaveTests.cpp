@@ -2425,6 +2425,11 @@ int projectSaveProcessorTests(int block){
             root.getChildFile("recent-cli-recovery.json"),recoveryArchiveRoot);
         requireIsolatedProjectRecovery(*recoverP,root,"recovery CLI fixture recovery path is isolated");
         recoverP->setPlayConfigDetails(2,2,48000,block);recoverP->prepareToPlay(48000,block);
+        // The recovery fixture lives at the processor's own autosave path. Keep
+        // autosave from replacing it while the external CLI opens it; this is a
+        // deterministic fixture isolation, not a relaxed CLI assertion.
+        recoverP->cancelProjectAutosave();
+        recoverP->setProjectAutosaveDebounceForTest(600000);
         juce::AudioBuffer<float> recoverAudio(2,block);juce::MidiBuffer recoverMidi;
         auto pumpRecover=[&]{recoverAudio.clear();recoverMidi.clear();recoverP->processBlock(recoverAudio,recoverMidi);};
         pumpRecover();
@@ -2444,7 +2449,7 @@ int projectSaveProcessorTests(int block){
         bool reopenRefusedSeen=false,reopenReplaceSeen=false;
         bool emptyForgetSeen=false,emptyReopenSeen=false,nonemptyForgetSeen=false;
         bool nonemptyReopenSeen=false,afterForgetSaveSeen=false,afterForgetReopenSeen=false;
-        bool recoveryCliStarted=false,recoveryCliSeen=false;
+        bool recoveryCliStarted=false,recoveryCliSeen=false,recoveryCliDone=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
@@ -2724,11 +2729,15 @@ int projectSaveProcessorTests(int block){
                     afterForgetReopenResult.exitCode=static_cast<int>(afterForgetReopenChild.getExitCode());
                     stage=19;
                 }
-            }else{
+            }else if(!recoveryCliDone){
                 if(!recoveryCliStarted){
                     const auto recoveryState=recoverP->request(
                         {juce::JSON::parse(R"({"operation":"snapshot"})")});
                     if(static_cast<bool>(recoveryState["projectRecoveryAvailable"])){
+                        // Refresh the intended fixture after any earlier autosave;
+                        // autosave is disabled above so it cannot race this open.
+                        loadCheck(target.copyFileTo(recoveryCliArchive),
+                            "recovery CLI archive fixture refreshed");
                         recoveryCliStarted=true;
                         loadCheck(startCli(recoveryCliChild,juce::StringArray{AION_CLI_PYTHON,
                             cliScript.getFullPathName(),"--root",recoveryCliRoot.getFullPathName(),
@@ -2746,6 +2755,10 @@ int projectSaveProcessorTests(int block){
                         if(running)recoveryCliChild.kill();
                         recoveryCliResult.output=recoveryCliChild.readAllProcessOutput();
                         recoveryCliResult.exitCode=static_cast<int>(recoveryCliChild.getExitCode());
+                        // One-shot: a timer tick already queued before the dispatch
+                        // loop observes the quit must not drain the pipe a second
+                        // time and overwrite the captured output with empty bytes.
+                        recoveryCliDone=true;
                         juce::MessageManager::getInstance()->stopDispatchLoop();
                     }
                 }
@@ -2916,6 +2929,10 @@ int projectSaveProcessorTests(int block){
         if(recoveryCliResult.exitCode!=0)std::cerr<<recoveryCliResult.output.toRawUTF8()<<'\n';
         loadCheck(recoveryCliResult.exitCode==0,"external project recover CLI acceptance");
         const auto recoveryCliJson=juce::JSON::parse(recoveryCliResult.output);
+        if(!(static_cast<bool>(recoveryCliJson["ok"])
+            &&static_cast<bool>(recoveryCliJson["applied"])
+            &&recoveryCliJson["state"].toString()=="opened"))
+            std::cerr<<"recovery CLI output: "<<recoveryCliResult.output.toRawUTF8()<<'\n';
         loadCheck(static_cast<bool>(recoveryCliJson["ok"])
             &&static_cast<bool>(recoveryCliJson["applied"])
             &&recoveryCliJson["state"].toString()=="opened",
@@ -3741,6 +3758,13 @@ int projectSaveProcessorTests(int block){
     p->holdProjectSaveWorkerForTest(false);
     state=waitSave(reply,"held save completes after re-prepare");
     loadCheck(state["projectSaveState"].toString()=="saved","snapshot survives STOP ALL/DEL/re-prepare");
+    // The reconfigure republishes every effect/preset owner. Let that bounded
+    // restore settle before admitting the next save, so the admission check is
+    // deterministic instead of depending on how many blocks the held save took.
+    for(unsigned n=0;n<4000&&!p->effectsAndPresetSettledForTest();++n){
+        pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(p->effectsAndPresetSettledForTest(),"reconfigured effects and preset settle");
     loadCheck(held.existsAsFile(),"held archive exists");
     {
         juce::ZipFile heldArchive(held);
@@ -3754,6 +3778,7 @@ int projectSaveProcessorTests(int block){
     // archive, releases the ready receipt for the next save, and recovers.
     const juce::File reconfigured=root.getChildFile("reconfigured.aionp");
     reply=saveTo(reconfigured,false,"Reconfigure");
+    if(!reply["ok"])std::cerr<<"reconfigure save refused: "<<juce::JSON::toString(reply,true)<<'\n';
     loadCheck(reply["ok"],"reconfigure-during-capture save admitted");
     p->prepareToPlay(44100,block);
     state=waitSave(reply,"reconfigure-during-capture terminal");
