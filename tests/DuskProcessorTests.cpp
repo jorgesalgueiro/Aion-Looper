@@ -263,10 +263,44 @@ static void droneFxIndependenceTests(int block) {
         check(maxError < 1e-5, "Simultaneous drone buses keep independent FX state");
     }
 }
+// Exact-mode D capacity is prepare-time storage. A ring prepared for exact N
+// renders that mode audibly, and the message owner may only accept edits the
+// installed ring can render - never a mode/count the audio owner would bypass.
+static void droneDelayCapacityTest(int block) {
+    using namespace aion;
+    auto harness = std::make_unique<DroneBusHarness>(block);
+    auto processed = droneBusBase(0), reference = droneBusBase(0);
+    configureDroneStage(processed[0].fx, 'D', true);
+    configureDroneStage(reference[0].fx, 'D', false);
+    check(setDelayRepeats(processed[0].fx.delay, DelayRepeatMode::exact, 3), "Exact repeat scene is valid");
+    processed[0].fx.revision = reference[0].fx.revision = 1;
+    // Publish before prepare so the ring is sized for the exact count rendered.
+    harness->processed.publish(processed);
+    harness->reference.publish(reference);
+    harness->prepare(8000.0);
+    double difference = 0, energy = 0;
+    harness->measure(6, difference, energy);
+    std::cerr << "AUDIT drone D exact capacity block=" << block << " difference=" << difference
+              << " energy=" << energy << '\n';
+    check(difference > 1e-5 && energy > 1e-6, "Prepared exact-mode D audibly processes the bus instead of bypassing");
+    check(harness->processed.canRenderDelay(0, processed[0].fx.delay), "Prepared exact count is renderable");
+    auto larger = processed[0].fx.delay; larger.repeatCount = 4;
+    check(!harness->processed.canRenderDelay(0, larger), "Exact count beyond the prepared ring is refused");
+    auto feedback = processed[0].fx.delay; feedback.repeatMode = DelayRepeatMode::feedback;
+    check(!harness->processed.canRenderDelay(0, feedback), "Repeat-mode change is refused without a replacement ring");
+    auto smaller = processed[0].fx.delay; smaller.repeatCount = 2;
+    check(harness->processed.canRenderDelay(0, smaller), "Exact count within the prepared ring is accepted");
+    // Copy capacity: Processor.cpp's copy guard asks the destination ring to
+    // render the source's D settings. A feedback/1 target ring cannot take an
+    // exact/3 source, so the copy must be refused rather than silently bypass D.
+    check(harness->processed.canRenderDelay(1, aion::DelaySettings{}), "Default feedback target ring is renderable");
+    check(!harness->processed.canRenderDelay(1, processed[0].fx.delay), "Copying an exact/3 source into a feedback/1 target is refused");
+}
 static void droneFxBusTests(int block) {
     droneFxStageTests(block);
     droneFxIsolationTests(block);
     droneFxIndependenceTests(block);
+    droneDelayCapacityTest(block);
 }
 // D bypass: an enabled delay must audibly change the bus, and disabling it must
 // return exactly to the dry signal (the kernel resets its runtime on bypass).
@@ -550,10 +584,17 @@ static int droneProcessorTests(int block) {
     check(juce::String(delayPreset["repeatMode"].toString())=="feedback","Legacy D preset keeps feedback semantics");
     for(unsigned i=0;i<aion::delayPresetValues(2).size();++i)
         check(std::abs(double(delayPreset["values"][i])-aion::delayPresetValues(2)[i])<1e-9,"Drone D preset values exact");
+    // Exact mode after prepare: the installed D ring was built for feedback, so
+    // the mode change cannot be rendered in place. Reject atomically rather than
+    // accept state that claims exact while the audio owner silently bypasses D.
+    const auto beforeExact=droneState(1)["chain"]["delay"];
     reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatMode":"exact","repeatCount":3})");
-    check(static_cast<bool>(reply["ok"])&&int(droneState(1)["chain"]["delay"]["repeatCount"])==3,"Drone D repeat mode/count accepted");
+    check(!static_cast<bool>(reply["ok"]),"Drone D exact mode without a prepared replacement is rejected");
+    check(reply["error"].toString().containsIgnoreCase("prepare"),"Rejection explains the prepare-time storage requirement");
+    check(juce::JSON::toString(beforeExact,false)==juce::JSON::toString(droneState(1)["chain"]["delay"],false),"Rejected D exact edit leaves the published state unchanged");
+    check(static_cast<bool>(droneState(1)["chain"]["delay"]["enabled"]),"Rejected D exact edit keeps the rendered delay enabled");
     reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatCount":11})");
-    check(!static_cast<bool>(reply["ok"])&&int(droneState(1)["chain"]["delay"]["repeatCount"])==3,"Out-of-range D repeat count rejected without mutation");
+    check(!static_cast<bool>(reply["ok"])&&int(droneState(1)["chain"]["delay"]["repeatCount"])==1,"Out-of-range D repeat count rejected without mutation");
     // Audible native playback through the production Engine. The reference
     // transport arms a dynamically synced drone until the next master-grid
     // boundary, so prove armed silence first and audible playing after it.
@@ -636,6 +677,38 @@ static int droneProcessorTests(int block) {
     p->setStateInformation(malformedChainState.getData(),static_cast<int>(malformedChainState.getSize()));
     pump();
     check(juce::JSON::toString(beforeChainReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone chain preserves the previous bank");
+    // Restore policy: a saved D repeat mode/count this session's prepared ring
+    // cannot render must not be published. D alone is refused; all other
+    // restored drone state still roundtrips.
+    auto exactTree=tree.createCopy();
+    {
+        auto drone0=exactTree.getChildWithName("DroneState").getChild(0);
+        auto chain=drone0.getChildWithName("Chain");
+        chain.setProperty("order","QD",nullptr);
+        chain.setProperty("delayEnabled",true,nullptr);
+        chain.setProperty("delayPreset",0,nullptr);
+        chain.setProperty("delayRepeatMode","exact",nullptr);
+        chain.setProperty("delayRepeatCount",3,nullptr);
+    }
+    juce::MemoryBlock exactState;p->copyXmlToBinary(*exactTree.createXml(),exactState);
+    p->setStateInformation(exactState.getData(),static_cast<int>(exactState.getSize()));
+    pump();
+    const auto refusedChain=droneState(0)["chain"];
+    check(refusedChain["order"].toString()=="QD","Restored chain order still adopts the D position");
+    check(!static_cast<bool>(refusedChain["delay"]["enabled"]),"Unrenderable restored D is not published enabled");
+    check(juce::String(refusedChain["delay"]["repeatMode"].toString())=="feedback"
+        &&static_cast<int>(refusedChain["delay"]["repeatCount"])==1,
+        "Unrenderable restored D keeps the repeat mode the prepared ring renders");
+    check(static_cast<bool>(droneState(0)["delayRestoreRefused"]),"Refused D restore is reported in the drone status");
+    check(juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(afterLoad["drones"][0]["steps"],false),"Refused D restore still adopts notes");
+    check(juce::JSON::toString(refusedChain["equalizer"],false)==juce::JSON::toString(afterLoad["drones"][0]["chain"]["equalizer"],false),"Refused D restore keeps unrelated chain FX");
+    for(int id=1;id<10;++id)
+        check(juce::JSON::toString(droneState(id),false)==juce::JSON::toString(afterLoad["drones"][id],false),"Unaffected drones roundtrip exactly");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":0,"effect":"delay","enabled":true})");
+    check(static_cast<bool>(reply["ok"]),"The prepared D stays editable after the refused restore");
+    check(!static_cast<bool>(droneState(0)["delayRestoreRefused"]),"An accepted D edit retires the refused status");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":0,"effect":"delay","repeatMode":"exact","repeatCount":3})");
+    check(!static_cast<bool>(reply["ok"]),"Exact D still needs a prepared replacement after restore");
     droneFxBusTests(block);
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);

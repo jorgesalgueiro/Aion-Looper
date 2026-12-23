@@ -546,6 +546,30 @@ public:
     double sampleRate() const noexcept { return rate; }
     Settings& messageSettings() noexcept { return snapshot.write(); }
     void publishMessageSettings() noexcept { snapshot.publish(); }
+    // Message owner only. The D ring is prepared storage: Delay::set refuses a
+    // repeat-mode change or an exact count larger than the installed ring, and
+    // the audio owner cannot allocate a replacement on the callback. The
+    // command owner consults this mirror so an accepted edit can never leave the
+    // published drone state claiming a repeat mode the runtime silently bypasses.
+    bool canRenderDelay(unsigned drone, const DelaySettings& settings) const noexcept {
+        if (drone >= droneCapacity || !preparedDelayValid[drone]) return false;
+        const auto& preparedRing = preparedDelay[drone];
+        if (settings.repeatMode != preparedRing.repeatMode) return false;
+        return settings.repeatMode != DelayRepeatMode::exact || settings.repeatCount <= preparedRing.repeatCount;
+    }
+    // Message owner only. Distinguishes "no ring prepared yet" from "the ring
+    // cannot render this setting": a state restored before prepare must keep its
+    // saved D values, because prepare will size storage from the published state.
+    bool delayStorageReady(unsigned drone) const noexcept {
+        return drone < droneCapacity && preparedDelayValid[drone];
+    }
+    // Message owner only. The D settings of the ring installed by the last
+    // prepare; always renderable when delayStorageReady() is true.
+    bool preparedDelaySettings(unsigned drone, DelaySettings& out) const noexcept {
+        if (drone >= droneCapacity || !preparedDelayValid[drone]) return false;
+        out = preparedDelay[drone];
+        return true;
+    }
 
     struct Sample { float left = 0, right = 0; };
     Sample render(std::uint64_t frame) noexcept {
@@ -755,6 +779,11 @@ private:
             for (unsigned k = 0; k < 3; ++k)
                 runtime.drivesReady[k] = runtime.drives[k].prepare(rate, static_cast<DriveKind>(k), fx.drives[k]);
             runtime.delayReady = runtime.delay.prepare(rate, fx.delay, bpm);
+            // The message owner's mirror of the ring just installed. Kept in
+            // step with the actual prepare result so a failed preparation can
+            // never authorize a live edit either.
+            preparedDelay[d] = fx.delay;
+            preparedDelayValid[d] = runtime.delayReady;
             runtime.delayBpm = bpm;
             runtime.duskReady = runtime.dusk.prepare(rate, fx.dusk);
             runtime.zigZReady = runtime.zigZ.prepare(rate, fx.zigZ);
@@ -1093,6 +1122,10 @@ private:
     std::array<std::atomic<unsigned>, droneCapacity> stageAtomics{};
     std::array<double, droneCapacity> lastFrequency{};
     std::array<FxRuntime, droneCapacity> fxRuntimes{};
+    // Message-owner mirror of the D storage installed by the last prepare. Only
+    // the thread that runs prepare() writes it; the audio owner never touches it.
+    std::array<DelaySettings, droneCapacity> preparedDelay{};
+    std::array<bool, droneCapacity> preparedDelayValid{};
     DroneTripleBuffer<Settings> snapshot;
 };
 } // namespace aion

@@ -20678,3 +20678,46 @@ LOCAL EVIDENCE (each exited 0):
 - build\stack-repair-20261223\processor-project-save-64.log
 - build\stack-repair-20261223\processor-project-save-128.log
 REMAINING FOR DETERMINISTIC VALIDATION: the full configured matrix (Linux isolated project contracts, master-record 64/128, full-preset UI 64/128, Standalone), then a fresh independent HIGH review of the repaired stack usage and drone Delay audio/state ownership. Supervisor owns audit/acceptance and dispatch.
+AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: 96fed4aebce147f991620e18431ad522159e3598 plus the accepted drone D Delay slice.
+TASK TYPE: implementation
+FEATURE IDENTITY: drone D Delay exact-mode capacity is silently bypassed after prepare while the published state still reports enabled/exact.
+ACTIVE ASSIGNMENT: make the drone Delay capacity truthful. Either re-prepare the affected drone's Delay ring on the message thread (never the audio callback) when an accepted chain edit needs more storage, preserving current drone playback and ownership, or reject the edit atomically with a clear error so drone state can never claim a repeat mode the runtime cannot render. Keep the shared Delay kernel, the existing feedback-mode bus/preset/state paths and zero callback allocation; do not weaken the documented prepare-time storage policy for unrelated stages.
+ACCEPTANCE CHECKLIST:
+- one focused DroneBank/DuskProcessorTests case that sets exact repeat mode (and a larger exact count) after prepare through the real drone command path and proves either audible exact taps or an explicit rejection, never a silent dry bypass
+- state snapshot agrees with what the runtime renders
+- existing drone fx stage/independence/bypass/restore, project save/open, master record and 64/128 callback-allocation checks still pass
+- one writer and fresh independent HIGH review of the audio/state change before publish.
+AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: 96fed4aebce147f991620e18431ad522159e3598 plus the accepted drone D Delay slice; candidate on ffc6cc2.
+TASK TYPE: implementation
+FEATURE IDENTITY: drone D Delay exact-mode capacity silently bypassed after prepare while state reports enabled/exact.
+ACTIVE ASSIGNMENT: complete candidate, awaiting independent audit.
+
+DroneBank mirrors the prepared D ring and exposes canRenderDelay(). The drone command path (chainSet/chainPreset/chainReset/copy) rejects atomically with a clear prepare-time error when a repeat-mode change or larger exact count cannot be rendered, so state cannot claim a bypassed mode. Restore keeps a saved Delay preset.
+
+CHANGED: source/core/DroneBank.h, source/plugin/Processor.cpp, tests/DuskProcessorTests.cpp.
+
+COVERAGE: prepared exact 3 renders audibly at 64/128; exact 4 and feedback refused; exact 2 accepted; real command exact 3 rejected, state unchanged, delay still enabled.
+
+EVIDENCE: Release core --project-open and --project-save 128 PASS (build/rel-*.out); Debug --drone 64/128, --project-save 64, --reaper-export 64/128, --master-record 128 PASS. Debug --project-save 128 hits a pre-existing reconfigure-during-capture failure (reproduced on base); Release passes.
+
+REMAINING: independent HIGH review; coordinator Release 64/128 matrix.AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a.
+TASK TYPE: implementation
+FEATURE IDENTITY: drone D Delay exact-mode capacity is still silently bypassed after project/host state restore while the published drone chain reports enabled/exact.
+ACTIVE ASSIGNMENT: The live command guards at source/plugin/Processor.cpp:8913 and :8978 are correct, but the restore paths at :5438 (accepted project open) and :6617 (host setStateInformation) publish restored D mode/repeat settings without checking DroneBank::canRenderDelay against the ring installed by prepareToPlay. Reproduce it: prepare with D feedback/1, restore a DroneState whose D chain says exact/3, and observe the published chain enabled+exact while Delay::set fails and applyFxSettings (:793-804) disables D. Make every adopted D setting consistent with the prepared ring without allocating on the audio callback and without weakening saved-state validation: reconcile the restored D portion to something renderable with an explicit user-visible status, or refuse the unrenderable D portion while preserving the rest of the restored bank. Do not silently change unrelated restored FX. If the correct restore policy needs an owner choice, stop and report the options instead of choosing. Also review whether the whole-action guard should block unrelated chainSet/chainPreset edits once D is unrenderable.
+ACCEPTANCE CHECKLIST:
+- New processor regression: prepare with D feedback/1, restore a saved DroneState with D exact/3 (crafted from the existing tree in tests/DuskProcessorTests.cpp around :650-673), and assert the published chain and audible D agree (no enabled+exact state while the audio owner bypasses); the rest of the drone bank roundtrips exactly.
+- Cover the copy capacity rejection (copy exact/3 source into a feedback/1 target) and document why any chainPreset/chainReset guard is defensive rather than reachable.
+- Keep green: --drone 64/128, --project-save 64/128, --reaper-export 64/128, --master-record 64/128, Release core --project-open and --project-save 128, plus the canRenderDelay exact 3/4/2 and feedback checks.
+- Fresh independent HIGH audio/state review of the restore transaction; no protected-file changes.AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a plus the uncommitted drone D capacity and restore-repair slices.
+TASK TYPE: implementation
+FEATURE IDENTITY: drone D Delay exact-mode capacity silently bypassed after project/host restore while the chain reports enabled/exact.
+ACTIVE ASSIGNMENT: candidate complete; awaiting independent audit and deterministic validation.
+OUTCOME: Restore adoption refuses only an unrenderable saved D repeat mode/count, keeping the D settings the prepared ring already renders; notes/params/other FX/chain order still restore. Status is reported in the drone snapshot and project-open text. chainReset preserves the prepare-bound repeat mode, so chainPreset/chainReset guards are defensive. Copy guard checks the destination ring.
+CHANGED: source/core/DroneBank.h, source/plugin/Processor.h, source/plugin/Processor.cpp, tests/DuskProcessorTests.cpp.
+COVERAGE: Debug --drone 64/128 and --project-save 64 PASS: exact/3 restore refused, unrelated drones exact roundtrip, prepared D editable, exact/3 still rejected, copy exact/3→feedback/1 refused, canRenderDelay 3/4/2+feedback.
+EVIDENCE: build/drone-restore-logs/*.log.
+REMAINING: --project-save 128, --reaper-export 64/128, --master-record 64/128, Release core --project-open/--project-save 128, Linux isolation, fresh independent HIGH audio/state review. No protected-file changes.

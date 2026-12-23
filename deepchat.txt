@@ -1,10 +1,11 @@
-AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
-SOURCE CHECKPOINT: 96fed4aebce147f991620e18431ad522159e3598 plus the accepted drone D Delay slice.
+AUTHOR: audit a7dc39c16cdd4084becb6106c61eadb3, 23 December 2026.
+SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a plus the accepted drone D capacity/restore change.
 TASK TYPE: implementation
-FEATURE IDENTITY: drone D Delay exact-mode capacity is silently bypassed after prepare while the published state still reports enabled/exact.
-ACTIVE ASSIGNMENT: make the drone Delay capacity truthful. Either re-prepare the affected drone's Delay ring on the message thread (never the audio callback) when an accepted chain edit needs more storage, preserving current drone playback and ownership, or reject the edit atomically with a clear error so drone state can never claim a repeat mode the runtime cannot render. Keep the shared Delay kernel, the existing feedback-mode bus/preset/state paths and zero callback allocation; do not weaken the documented prepare-time storage policy for unrelated stages.
+FEATURE IDENTITY: a drone D repeat mode or exact-count change still needs a session reload; saved exact D is refused on restore instead of being adopted.
+ACTIVE ASSIGNMENT: implement a bounded off-audio prepared replacement for one drone's D ring. Build a candidate Delay for the requested mode/count on the message/worker owner, then swap it at a safe command boundary; never allocate, lock or free on the audio callback. Until the swap is proven, keep today's honest refusal instead of a silent D bypass.
 ACCEPTANCE CHECKLIST:
-- one focused DroneBank/DuskProcessorTests case that sets exact repeat mode (and a larger exact count) after prepare through the real drone command path and proves either audible exact taps or an explicit rejection, never a silent dry bypass
-- state snapshot agrees with what the runtime renders
-- existing drone fx stage/independence/bypass/restore, project save/open, master record and 64/128 callback-allocation checks still pass
-- one writer and fresh independent HIGH review of the audio/state change before publish.
+- exact -> feedback and feedback -> exact(N) are accepted after replacement for N up to delayMaximumRepeats; a rejected candidate leaves the old ring and published state byte-for-byte unchanged.
+- A restored exact/3 adopts the saved D after replacement; a load with no replacement available still refuses only D and keeps the status text.
+- Copy with an exact/3 source and feedback/1 target either prepares the target or refuses with no partial destination mutation.
+- Zero callback new/delete; the old ring is destroyed off audio; exact and feedback modes keep 64/128 stereo PCM and exact state roundtrip.
+- Windows --drone/--project-save 64/128 and the isolated Linux core gate pass; fresh independent HIGH audio/state review before any push.

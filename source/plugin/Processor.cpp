@@ -5435,6 +5435,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
         const auto droneChainRevision=droneSession.chainRevision;
+        droneDelayRestoreRefused=reconcileRestoredDroneDelays(staged.drone);
         droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
@@ -5808,6 +5809,8 @@ void AionProcessor::serviceProjectOpen(){
     auto& currentJob=projectOpenJob;
     projectOpenStatus="Project opened: "+juce::String(static_cast<int>(currentJob?currentJob->presentTracks:0))
         +" of "+juce::String(static_cast<int>(aion::LoopBank::trackCount))+" tracks";
+    if(droneDelayRestoreRefused)
+        projectOpenStatus+="; drone D kept its audio-prepared repeat mode where saved storage was unavailable";
     // Wait for one audio view carrying the adopted MIDI revision before
     // publishing the terminal state. This is the small, explicit message
     // acknowledgement window; it touches no PCM or effect resource.
@@ -6614,6 +6617,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
             const auto droneChainRevision=droneSession.chainRevision;
+            droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
@@ -8665,7 +8669,12 @@ bool droneReadChain(const juce::ValueTree& chain, aion::DroneFxSettings& fx) {
                 if (!droneInteger(countValue, number) || number < 1 || number > aion::delayMaximumRepeats) return false;
                 count = static_cast<unsigned>(number);
             }
+            const auto savedPreset = fx.delay.preset;
             if (!aion::setDelayRepeats(fx.delay, mode, count)) return false;
+            // setDelayRepeats is an edit helper that clears the preset; a restore
+            // must keep the saved preset identity. The final validator still
+            // rejects a preset that disagrees with these values.
+            fx.delay.preset = savedPreset;
         }
     }
     if (!values("zigZ", fx.zigZ.values) || !boolean("zigZEnabled", fx.zigZ.enabled) || !preset("zigZPreset", fx.zigZ.preset)) return false;
@@ -8746,6 +8755,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("signalChain",model.signalChain);
         entry->setProperty("fxMask",model.fxStateMask);
         entry->setProperty("chain",droneChainValue(settings.fx));
+        entry->setProperty("delayRestoreRefused",id<32&&((droneDelayRestoreRefused>>id)&1u)!=0);
         entry->setProperty("midiEnabled",model.midiEnabled);
         auto* params=new juce::DynamicObject();
         for(unsigned p=0;p<aion::droneParamCount;++p)
@@ -8791,6 +8801,11 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         auto next=settings.fx;
         if(action=="chainReset"){
             next=aion::DroneFxSettings{};
+            // Repeat mode/count select prepare-time D storage. Resetting them
+            // could demand a ring this session does not have, so preserve that
+            // pair and reset the rest of D with the chain.
+            next.delay.repeatMode=settings.fx.delay.repeatMode;
+            next.delay.repeatCount=settings.fx.delay.repeatCount;
         }else if(action=="chainSet"){
             const auto order=request.getProperty("order",{});
             if(!order.isVoid()){
@@ -8903,7 +8918,17 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             if(action=="chainPresetById"&&next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
         }
         if(!aion::validDroneFxSettings(next)){result.setProperty("error","Invalid drone chain settings");return false;}
+        // The D ring is prepare-time storage. Refuse an edit it cannot render
+        // instead of accepting state that the audio owner would silently bypass.
+        // Restore adoption refuses an unrenderable saved D, and chainReset keeps
+        // the prepare-bound repeat mode, so chainPreset/chainReset only reach
+        // this guard defensively; a D-targeted edit reaches it directly.
+        if(!engine.droneBank().canRenderDelay(id,next.delay)){
+            result.setProperty("error","Delay repeat mode needs a fresh audio prepare; reduce exact repeats or reload the session");
+            return false;
+        }
         next.revision=++droneSession.chainRevision;
+        droneDelayRestoreRefused&=~(1u<<id);
         settings.fx=next;
         model.signalChain=juce::String::fromUTF8(settings.fx.chain.codes.data(),static_cast<int>(settings.fx.chain.size));
         model.fxStateMask=static_cast<int>(droneFxMask(settings.fx));
@@ -8963,6 +8988,11 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         }
         const DroneModel source=model;
         auto& destination=droneSession.drones[static_cast<unsigned>(target)];
+        // The destination's own D ring must be able to render the copied delay.
+        if(!engine.droneBank().canRenderDelay(static_cast<unsigned>(target),source.render.fx.delay)){
+            result.setProperty("error","Copy needs a fresh audio prepare for the target delay; reload the session");
+            return false;
+        }
         // Complete copy of notes, synth parameters and FX/chain metadata. The
         // destination keeps its own name, MIDI enable and transport; a fresh
         // edit epoch releases voices that belonged to its old content.
@@ -8972,6 +9002,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         destination.activePresets=source.activePresets;
         destination.fxStateMask=source.fxStateMask;
         destination.render.fx.revision=++droneSession.chainRevision;
+        droneDelayRestoreRefused&=~(1u<<static_cast<unsigned>(target));
         publishDroneSettings();return true;
     }
     if(action=="generate"||action=="evolve"){
@@ -9115,6 +9146,31 @@ void AionProcessor::assignDroneFxRevisions(DroneSession& session,std::uint32_t b
     session.chainRevision=baseRevision;
     for(unsigned id=0;id<session.count;++id)
         session.drones[id].render.fx.revision=++session.chainRevision;
+}
+
+std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored) {
+    // Saved-state validation stays complete: readDrones() accepts every valid
+    // saved D setting. This is an adoption policy, not a parser relaxation.
+    // The D ring is prepare-time storage owned by the audio callback. A restore
+    // cannot resize it, so an unrenderable restored repeat mode/count would leave
+    // the published chain claiming a mode the audio owner bypasses.
+    std::uint32_t refused=0;
+    for(unsigned id=0;id<restored.count;++id){
+        auto& delay=restored.drones[id].render.fx.delay;
+        if(!engine.droneBank().delayStorageReady(id))continue; // prepare will size from published state.
+        if(engine.droneBank().canRenderDelay(id,delay))continue;
+        // Refuse only the unrenderable D portion: keep the D settings the audio
+        // owner is already rendering. Notes, parameters, other FX and the chain
+        // order of this drone are still adopted from the saved state.
+        bool kept=false;
+        if(id<droneSession.count&&engine.droneBank().canRenderDelay(id,droneSession.drones[id].render.fx.delay)){
+            delay=droneSession.drones[id].render.fx.delay;kept=true;
+        }else if(engine.droneBank().preparedDelaySettings(id,delay))kept=true;
+        // No valid ring at all: never publish an enabled D that cannot produce output.
+        if(!kept)delay.enabled=false;
+        refused|=1u<<id;
+    }
+    return refused;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AionProcessor(); }

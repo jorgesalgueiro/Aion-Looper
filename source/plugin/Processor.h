@@ -1411,6 +1411,9 @@ private:
     static bool readDrives(const juce::ValueTree&,DriveBanks&);
     // Native drone session (message-owned, guarded by midiSettingsMutex).
     DroneSession droneSession;
+    // Drones whose restored D repeat mode/count could not be rendered by this
+    // session's prepared ring and were refused. Bit id, message-owned, never saved.
+    std::uint32_t droneDelayRestoreRefused=0;
     std::uint64_t droneRandomSeed=0x2545f4914f6cdd1dull;
     void publishDroneSettings();
     void droneSnapshot(juce::DynamicObject&);
@@ -1418,5 +1421,6 @@ private:
     void saveDrones(juce::ValueTree&);
     static bool readDrones(const juce::ValueTree&,DroneSession&);
     static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
+    std::uint32_t reconcileRestoredDroneDelays(DroneSession&);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AionProcessor)
 };
