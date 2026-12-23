@@ -20595,4 +20595,32 @@ ACCEPTANCE CHECKLIST:
 - A second stop after the re-arm releases all voices at its own boundary; no voice remains active once the stage is stopped.
 - Hard stop/edit still invalidates a pending release; zero callback allocation preserved.
 - Rebuild aion_core_tests from the exact source and run --drone; retain logs under build/agent-automation/runs/.
-- No protected path, docs, deepchat or configuration change; fresh independent audio/state review before guarded commit/push.
+- No protected path, docs, deepchat or configuration change; fresh independent audio/state review before guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview delivery (Windows/Linux Standalone) with independently reviewed artifact publication.
+SOURCE CHECKPOINT: the accepted, guarded-pushed HEAD containing this drone stop/re-arm release fix; freeze that actual pushed revision, not the audit working tree.
+ACTIVE ASSIGNMENT: Guarded-push the accepted drone stop/re-arm fix, then deliver the owner-requested native drone preview following build/agent-automation/native-drone-preview-task.txt. Prepare a clean frozen accepted checkout, build Windows x64 and Linux x64 Standalone Release sequentially under the RAM guards, prove the real drone UI drives native play/stop, note generation/editing, CLR pitch retention, complete copy and supported FX with nonzero 64/128 PCM, package committed source and notices with per-file SHA256 manifests, and add only the smallest guarded post-source-push/before-ready-worker artifact publisher. A fresh independent reviewer must approve the exact artifact-manifest digest before upload, and the next app worker stays held until publication succeeds.
+ACCEPTANCE CHECKLIST:
+- Accepted fix is pushed through the guarded path; no manual commit or push of the working tree.
+- Real drone UI controls produce nonzero native 64/128 PCM in the release build; repair missing UI wiring through review/push before packaging.
+- Clean isolated Windows and Linux Standalone Release builds from the exact accepted source, one job at a time, project-local /MP1 and at least 4 GiB free RAM; never run Windows and Linux builds together.
+- Packages include committed source and notices, per-file SHA256 manifests and checksum sidecars; verify archive CRCs, source identity, binary formats, resolved Linux dependencies, and actual Windows WebView/CLI/project-save smoke plus drone controls/audio.
+- Exclude private/untracked research, voice.wav and derived audio; preserve all protected files and use committed packaging/licensing/build files.
+- Retain one bounded release manifest with the exact source commit and hashes of every asset/evidence file under build/agent-automation/native-drone-preview/; the independent report must approve that exact manifest digest.
+- The publisher verifies owner pause/stop, pushed accepted source, required CI, manifest/asset digests, independent approval and the exact release target; test refusal paths locally, keep retries idempotent, and never publish an unreviewed working-tree build.
+- Publish a distinctly tagged prerelease with Windows/Linux assets and checksums; verify remote target and asset sizes/digests; record the URL locally and in the handoff. Then assign one actual missing audible drone feature (real native UI/FX gaps first, then dedicated percussion).
+- No new visible controls/layout/labels, no private uploads, no global account/WSL changes, no paid fallback; exact Savant HIGH; state hardware/listening/Linux desktop limits honestly.AUTHOR: SubQ Savant 1.4 Free, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview at c4d55ab and the next audible drone FX gap.
+SOURCE CHECKPOINT: c4d55ab8269be616d34a84576c6b96b64febd52e (origin/main).
+CANDIDATE OUTCOME: Windows x64 and Linux x64 Standalone Release were built from clean isolated checkouts of c4d55ab, sequentially, one job at a time. The visible-window WebView2 drone smoke passed at negotiated 128- and 64-sample device buffers with nonzero master audio (0.0215 / 0.0181), covering play/stop, note generation, step gate edit, pitch-retaining CLR, complete GET copy and supported FX toggle. Both archives pass outer CRC, checksum sidecar, embedded MANIFEST identity, exact corresponding-source blob checks (690 entries) and payload-binary identity.
+RELEASE MANIFEST: build/agent-automation/native-drone-preview/release-manifest-c4d55ab.json, sha256 61167906b1aaead2f849ae29162e6ac12c2e735ffbbbe0f077a11a8fb8d987c8, tag v0.4.3-preview.20261223. Independent approval and guarded publication remain outstanding; previewPublisher stays disabled until a fresh reviewer approves that exact digest.
+EVIDENCE: build/agent-automation/native-drone-preview/release-evidence-c4d55ab/ (build, smoke, ldd, source-verification logs and summary). Publisher refusal-path suite: 22 tests OK, build/agent-automation/logs/preview-publisher-c4d55ab-20261223T002618750965Z-28b84f4c.log.
+ACTIVE ASSIGNMENT: After the prepared preview is published, integrate native drone D Delay into DroneBank's per-drone FX bus at its existing chain position using the shared loop Delay kernel, extending the drone CLI/state path and 64/128 PCM coverage.
+ACCEPTANCE CHECKLIST:
+- Dispatch stays held until independent approval and guarded publication of manifest 611679... succeed; never upload an unreviewed build.
+- Drone D Delay reuses the shared native Delay kernel at the existing drone FX chain position and IDs; no duplicated DSP.
+- GUI and CLI reach the same drone state/command path and saved project state round-trips.
+- Actual nonzero drone PCM at 64/128 with D enabled, plus bypass and preset/parameter coverage; keep any failed evidence.
+- Focused Windows/Linux regressions and a fresh independent audio/state review before guarded push.
+- Honest limits: listening, physical hardware, Linux desktop interaction and DAW formats remain unvalidated.
