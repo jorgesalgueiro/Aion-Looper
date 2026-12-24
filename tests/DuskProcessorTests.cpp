@@ -1040,7 +1040,285 @@ static int droneProcessorTests(int block) {
         juce::MemoryBlock customState;p->getStateInformation(customState);
         check(static_cast<bool>(setMaster(0.5)["ok"]),"MASTER reset accepted");
         p->setStateInformation(customState.getData(),static_cast<int>(customState.getSize()));pump();
-        check(std::abs(double(snap()["masterGain"])-0.37)<1e-6,"Saved non-default MASTER restores unchanged");
+        const auto savedMaster=p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        check(std::abs(double(savedMaster["masterGain"])-0.37)<1e-6,"Saved non-default MASTER restores unchanged");
+    }
+    // Factory drone synth presets: one shared native catalog, atomic
+    // revision/expiry-fenced recall, preserved notes/CLR/FX/transport, honest
+    // older/unknown state retention, copy and audible native PCM effect.
+    {
+        auto synthCatalog=[&](){return snap()["dronePresets"];};
+        auto catalogEntry=[&](const juce::String& name)->juce::var {
+            const auto catalog=synthCatalog();
+            for(int i=0;i<catalog.size();++i)
+                if(catalog[i]["name"].toString()==name)return catalog[i];
+            return {};
+        };
+        const auto catalog=synthCatalog();
+        check(catalog.size()==23,"Factory drone synth catalog exposes all 23 reference presets");
+        for(int i=0;i<catalog.size();++i){
+            check(static_cast<bool>(catalog[i]["available"]),"Every reference factory drone preset is applicable");
+            check(catalog[i]["name"].isString()&&catalog[i]["group"].isString()&&catalog[i]["params"].isObject(),
+                  "Catalog entry exposes name, group and exact reference params");
+        }
+        const auto initEntry=catalogEntry("Init");
+        const auto brokenEntry=catalogEntry("Broken Circuit");
+        const auto indusEntry=catalogEntry("Indus Cymbal");
+        check(initEntry["group"].toString()=="Ambient/Drone"
+              &&std::abs(double(initEntry["params"]["cutoff"])-1200.0)<1e-9
+              &&initEntry["params"]["filterType"].toString()=="lowpass"
+              &&initEntry["params"]["osc1Type"].toString()=="triangle"
+              &&initEntry["params"]["osc2Type"].toString()=="sawtooth",
+              "Catalog retains reference values and enum text");
+        check(std::abs(double(brokenEntry["params"]["envMod"])+1000.0)<1e-9
+              &&std::abs(double(brokenEntry["params"]["lfoRate"])-45.0)<1e-9
+              &&std::abs(double(indusEntry["params"]["fmAmt"])-4500.0)<1e-9,
+              "Catalog edge values (negative envMod, LFO 45, FM 4500) stay exact");
+        // Deterministic notes cleared to silent gates, unrelated parameters and
+        // an active EQ chain must survive synth preset recall untouched.
+        command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":21})");
+        command(R"({"operation":"drone","action":"clear","id":0})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":8})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":16})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"pan","value":0.4})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"vibratoRate","value":7})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"scale","value":3})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"drive","value":42})");
+        const auto beforeRecall=droneState(0);
+        const auto revisionBefore=static_cast<juce::int64>(snap()["droneParamRevisions"][0]);
+        auto recallSynth=[&](const juce::String& name){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action","synthPreset");edit->setProperty("id",0);
+            edit->setProperty("preset",name);
+            edit->setProperty("expectedRevision",static_cast<juce::int64>(snap()["droneParamRevisions"][0]));
+            edit->setProperty("generation",snap()["generation"]);
+            edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return p->request({juce::var(edit)});
+        };
+        auto reply=recallSynth("Broken Circuit");
+        check(static_cast<bool>(reply["ok"]),"Factory drone synth preset recall accepted");
+        const auto afterRecall=droneState(0);
+        check(afterRecall["synthPreset"].toString()=="Broken Circuit","Recall records the exact factory preset name");
+        const auto revisionAfter=static_cast<juce::int64>(reply["paramRevision"]);
+        check(revisionAfter>revisionBefore
+              &&static_cast<juce::int64>(snap()["droneParamRevisions"][0])==revisionAfter,
+              "Recall advances the drone parameter revision");
+        auto checkParam=[&](const char* key,double expected){
+            const double actual=double(declared(0,key));
+            check(std::abs(actual-expected)<1e-6,(juce::String("Preset parameter ")+key+" matches reference").toRawUTF8());
+        };
+        checkParam("volume",0.4);checkParam("detune",50);checkParam("unison",0.25);checkParam("subMix",0);
+        checkParam("noiseMix",0.25);checkParam("cutoff",1400);checkParam("res",22);checkParam("envMod",-1000);
+        checkParam("attack",0.01);checkParam("decay",0.15);checkParam("sustain",0.4);checkParam("release",0.15);
+        checkParam("punch",0);checkParam("fmAmt",1000);checkParam("lfoRate",45);checkParam("lfoDepth",1800);
+        checkParam("glide",0);checkParam("filterType",2);checkParam("osc1Type",3);checkParam("osc2Type",1);
+        // Params absent from this reference preset (drive/pan/vibrato/scale/
+        // stepsCount/rate) and the note grid/CLR gates stay exactly unchanged.
+        checkParam("drive",42);checkParam("pan",0.4);checkParam("vibratoRate",7);checkParam("scale",3);
+        checkParam("stepsCount",8);checkParam("rate",16);
+        for(const auto* key:{"steps","gates","vels","chain","signalChain","fxMask","name","muted","playing"})
+            check(juce::JSON::toString(beforeRecall[key],false)==juce::JSON::toString(afterRecall[key],false),
+                  (juce::String("Synth preset recall preserves drone ")+key).toRawUTF8());
+        const auto beforeAlloc=operations;
+        watching=true;pump();watching=false;
+        check(operations==beforeAlloc,"Zero callback allocation/free during drone synth preset recall");
+        // Unknown, malformed, expired, generation-mismatched and stale requests
+        // all reject without touching parameters, preset metadata or revision.
+        const auto rejectedBase=droneState(0);
+        const auto rejectedRevision=static_cast<juce::int64>(snap()["droneParamRevisions"][0]);
+        auto expectSynthReject=[&](const std::function<void(juce::DynamicObject&)>& mutate,const char* why){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action","synthPreset");edit->setProperty("id",0);
+            edit->setProperty("preset","Init");
+            edit->setProperty("expectedRevision",static_cast<juce::int64>(snap()["droneParamRevisions"][0]));
+            edit->setProperty("generation",snap()["generation"]);
+            edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            mutate(*edit);
+            const auto rejected=p->request({juce::var(edit)});
+            check(!static_cast<bool>(rejected["ok"])
+                  &&juce::JSON::toString(rejectedBase,false)==juce::JSON::toString(droneState(0),false)
+                  &&static_cast<juce::int64>(snap()["droneParamRevisions"][0])==rejectedRevision,why);
+        };
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("preset","Not A Factory Preset");},"Unknown factory drone preset rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("preset",123);},"Malformed factory preset name rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("preset","");},"Empty factory preset name rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("expectedRevision","bad");},"Malformed expected revision rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("expectedRevision",-1);},"Negative expected revision rejected atomically");
+        expectSynthReject([rejectedRevision](juce::DynamicObject& o){o.setProperty("expectedRevision",rejectedRevision-1);},"Stale parameter revision rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("generation",0);},"Invalid audio generation rejected atomically");
+        expectSynthReject([&](juce::DynamicObject& o){o.setProperty("generation",static_cast<int>(snap()["generation"])+1);},"Wrong audio generation rejected atomically");
+        expectSynthReject([](juce::DynamicObject& o){o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));},"Expired preset command rejected atomically");
+        expectSynthReject([&](juce::DynamicObject& o){o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+6001));},"Overlong preset command expiry rejected atomically");
+        {
+            auto* missing=new juce::DynamicObject;
+            missing->setProperty("operation","drone");missing->setProperty("action","synthPreset");missing->setProperty("id",0);
+            missing->setProperty("preset","Init");
+            missing->setProperty("generation",snap()["generation"]);
+            missing->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            check(!static_cast<bool>(p->request({juce::var(missing)})["ok"])
+                  &&juce::JSON::toString(rejectedBase,false)==juce::JSON::toString(droneState(0),false),
+                  "Missing parameter revision rejected atomically");
+        }
+        // A parameter edit advances the revision; an old revision cannot then
+        // overwrite the edit. Current-revision recall still uses the full range.
+        check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":4321})")["ok"]),
+              "Drone parameter edit before stale preset test accepted");
+        const auto editedRevision=static_cast<juce::int64>(snap()["droneParamRevisions"][0]);
+        check(editedRevision>rejectedRevision,"Parameter edit advances drone parameter revision");
+        auto* staleEdit=new juce::DynamicObject;
+        staleEdit->setProperty("operation","drone");staleEdit->setProperty("action","synthPreset");staleEdit->setProperty("id",0);
+        staleEdit->setProperty("preset","Init");staleEdit->setProperty("expectedRevision",rejectedRevision);
+        staleEdit->setProperty("generation",snap()["generation"]);
+        staleEdit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        check(!static_cast<bool>(p->request({juce::var(staleEdit)})["ok"]),"Stale preset after parameter edit rejected");
+        check(std::abs(double(declared(0,"cutoff"))-4321.0)<1e-9,"Rejected stale preset preserves newer parameter edit");
+        reply=recallSynth("Indus Cymbal");
+        check(static_cast<bool>(reply["ok"]),"Wide-range factory preset accepted");
+        checkParam("fmAmt",4500);checkParam("noiseMix",0.6);checkParam("cutoff",4000);checkParam("lfoRate",12);
+        checkParam("lfoDepth",500);checkParam("filterType",1);checkParam("osc1Type",3);checkParam("osc2Type",2);
+        checkParam("noiseType",0);checkParam("drive",42);
+        // Rapid ordering: each accepted recall's revision fences the next one.
+        reply=recallSynth("Cold Bass");
+        check(static_cast<bool>(reply["ok"]),"First rapid synth preset accepted");
+        const auto rapidRevision=static_cast<juce::int64>(reply["paramRevision"]);
+        auto* second=new juce::DynamicObject;
+        second->setProperty("operation","drone");second->setProperty("action","synthPreset");second->setProperty("id",0);
+        second->setProperty("preset","Goth Pad");second->setProperty("expectedRevision",rapidRevision);
+        second->setProperty("generation",snap()["generation"]);
+        second->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        reply=p->request({juce::var(second)});
+        check(static_cast<bool>(reply["ok"])&&static_cast<juce::int64>(reply["paramRevision"])>rapidRevision,
+              "Second ordered synth preset accepted with fresh revision");
+        checkParam("cutoff",700);checkParam("attack",1.5);checkParam("subMix",0.35);
+        check(droneState(0)["synthPreset"].toString()=="Goth Pad","Rapid ordering ends on the last accepted preset");
+        // Complete copy carries the recalled preset name and parameters.
+        reply=command(R"({"operation":"drone","action":"copy","id":0,"target":1})");
+        check(static_cast<bool>(reply["ok"]),"Complete copy of a recalled preset drone accepted");
+        check(droneState(1)["synthPreset"].toString()=="Goth Pad"
+              &&std::abs(double(declared(1,"cutoff"))-700.0)<1e-6
+              &&juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(droneState(1)["steps"],false)
+              &&juce::JSON::toString(droneState(0)["chain"],false)==juce::JSON::toString(droneState(1)["chain"],false),
+              "Copy transfers recalled synth params, preset metadata, notes and chain");
+        // Saved-state roundtrip retains the exact model and factory catalog;
+        // restore allocates fresh revisions so pre-restore requests cannot apply.
+        const auto beforeSynthSave=droneState(0);
+        const auto revisionsBeforeSave=snap()["droneParamRevisions"];
+        juce::MemoryBlock synthSaved;p->getStateInformation(synthSaved);
+        p->setStateInformation(synthSaved.getData(),static_cast<int>(synthSaved.getSize()));pump();
+        check(juce::JSON::toString(beforeSynthSave,false)==juce::JSON::toString(droneState(0),false),
+              "Recalled synth preset and chain/notes survive host reload exactly");
+        check(juce::JSON::toString(catalog,false)==juce::JSON::toString(synthCatalog(),false),
+              "Factory drone preset catalog is identical after reload");
+        check(static_cast<juce::int64>(snap()["droneParamRevisions"][0])>static_cast<juce::int64>(revisionsBeforeSave[0]),
+              "Reload allocates fresh drone parameter revisions");
+        auto* preReload=new juce::DynamicObject;
+        preReload->setProperty("operation","drone");preReload->setProperty("action","synthPreset");preReload->setProperty("id",0);
+        preReload->setProperty("preset","Init");preReload->setProperty("expectedRevision",static_cast<juce::int64>(revisionsBeforeSave[0]));
+        preReload->setProperty("generation",snap()["generation"]);
+        preReload->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        check(!static_cast<bool>(p->request({juce::var(preReload)})["ok"])
+              &&juce::JSON::toString(beforeSynthSave,false)==juce::JSON::toString(droneState(0),false),
+              "Pre-reload preset revision cannot apply after restore");
+        auto xml=p->getXmlFromBinary(synthSaved.getData(),static_cast<int>(synthSaved.getSize()));
+        check(xml!=nullptr,"Synth preset state is XML");
+        auto tree=juce::ValueTree::fromXml(*xml);
+        check(tree.isValid(),"Synth preset state tree");
+        auto olderTree=tree.createCopy();
+        olderTree.getChildWithName("DroneState").getChild(0).removeProperty("synthPreset",nullptr);
+        juce::MemoryBlock olderState;p->copyXmlToBinary(*olderTree.createXml(),olderState);
+        p->setStateInformation(olderState.getData(),static_cast<int>(olderState.getSize()));pump();
+        check(droneState(0)["synthPreset"].toString().isEmpty()
+              &&std::abs(double(declared(0,"cutoff"))-700.0)<1e-6
+              &&juce::JSON::toString(droneState(0)["chain"],false)==juce::JSON::toString(beforeSynthSave["chain"],false),
+              "Older saved state without synthPreset defaults empty and keeps its parameters/FX");
+        auto unknownTree=tree.createCopy();
+        unknownTree.getChildWithName("DroneState").getChild(0).setProperty("synthPreset","Future User Preset",nullptr);
+        juce::MemoryBlock unknownState;p->copyXmlToBinary(*unknownTree.createXml(),unknownState);
+        p->setStateInformation(unknownState.getData(),static_cast<int>(unknownState.getSize()));pump();
+        check(droneState(0)["synthPreset"].toString()=="Future User Preset"
+              &&std::abs(double(declared(0,"cutoff"))-700.0)<1e-6,
+              "Unknown saved preset name is retained honestly with its parameters");
+        reply=recallSynth("Init");
+        check(static_cast<bool>(reply["ok"])&&droneState(0)["synthPreset"].toString()=="Init",
+              "Unknown saved preset name can be replaced by a factory recall");
+        auto clearSynth=[&](const juce::String& action,juce::int64 expected){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action",action);edit->setProperty("id",0);
+            edit->setProperty("expectedRevision",expected);
+            edit->setProperty("generation",snap()["generation"]);
+            edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return p->request({juce::var(edit)});
+        };
+        const auto beforeClearPreset=droneState(0);
+        const auto clearRevision=static_cast<juce::int64>(snap()["droneParamRevisions"][0]);
+        check(!static_cast<bool>(clearSynth("synthPresetClear",clearRevision-1)["ok"])
+              &&juce::JSON::toString(beforeClearPreset,false)==juce::JSON::toString(droneState(0),false),
+              "Stale preset-label clear rejected without mutation");
+        reply=clearSynth("synthPresetClear",clearRevision);
+        check(static_cast<bool>(reply["ok"])&&droneState(0)["synthPreset"].toString().isEmpty()
+              &&std::abs(double(declared(0,"cutoff"))-1200.0)<1e-6
+              &&juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(beforeClearPreset["steps"],false),
+              "Placeholder/clear action clears only the remembered preset label");
+        // Deterministic production PCM: identical saved starting state, fresh
+        // processor/restore per factory preset; the recalled synth parameters
+        // must produce audible, distinct stereo output through the real Engine.
+        command(R"({"operation":"drone","action":"stop","id":0})");
+        command(R"({"operation":"drone","action":"mute","id":0,"value":false})");
+        command(R"({"operation":"drone","action":"chainReset","id":0})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.01})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})");
+        command(R"({"operation":"setParameter","id":"syncMode","value":0})");
+        command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+        juce::MemoryBlock pcmState;p->getStateInformation(pcmState);
+        auto renderSynthPcm=[&](const char* presetName){
+            const auto dir=recoveryDirectory.getChildFile("drone-synth-preset-pcm-"+juce::Uuid().toString());
+            auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},dir);
+            q->setPlayConfigDetails(2,2,8000,block);
+            q->prepareToPlay(8000,block);
+            q->setStateInformation(pcmState.getData(),static_cast<int>(pcmState.getSize()));
+            juce::AudioBuffer<float> qAudio(2,block);juce::MidiBuffer qMidi;
+            auto qPump=[&]{qAudio.clear();q->processBlock(qAudio,qMidi);qMidi.clear();};
+            qPump();
+            auto qSnap=q->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            auto qRequest=[&](juce::var r){
+                r.getDynamicObject()->setProperty("generation",qSnap["generation"]);
+                r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                return q->request({r});
+            };
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action","synthPreset");edit->setProperty("id",0);
+            edit->setProperty("preset",juce::String(presetName));
+            edit->setProperty("expectedRevision",static_cast<juce::int64>(qSnap["droneParamRevisions"][0]));
+            check(static_cast<bool>(qRequest(juce::var(edit))["ok"]),"Fresh processor accepts factory synth preset for PCM");
+            auto* play=new juce::DynamicObject;
+            play->setProperty("operation","drone");play->setProperty("action","play");play->setProperty("id",0);
+            check(static_cast<bool>(qRequest(juce::var(play))["ok"]),"Fresh processor plays factory synth preset");
+            for(int n=0;n<8;++n)qPump();
+            std::vector<float> samples;samples.reserve(static_cast<std::size_t>(block)*2*12);
+            for(int n=0;n<12;++n){
+                qPump();
+                for(int channel=0;channel<2;++channel)
+                    for(int i=0;i<block;++i)samples.push_back(qAudio.getSample(channel,i));
+            }
+            q.reset();dir.deleteRecursively();
+            return samples;
+        };
+        const auto initPcm=renderSynthPcm("Init");
+        const auto brokenPcm=renderSynthPcm("Broken Circuit");
+        double initEnergy=0,brokenEnergy=0,maxPresetDifference=0;
+        for(const float value:initPcm)initEnergy+=std::abs(static_cast<double>(value));
+        for(const float value:brokenPcm)brokenEnergy+=std::abs(static_cast<double>(value));
+        if(initPcm.size()==brokenPcm.size())
+            for(std::size_t i=0;i<initPcm.size();++i)
+                maxPresetDifference=std::max(maxPresetDifference,std::abs(static_cast<double>(initPcm[i])-brokenPcm[i]));
+        check(initEnergy>1e-6&&brokenEnergy>1e-6,"Factory synth presets produce audible native stereo PCM");
+        check(maxPresetDifference>1e-4,"Recalled factory synth parameters distinctly change audible PCM");
+        std::cerr<<"AUDIT drone synth presets init="<<initEnergy<<" broken="<<brokenEnergy
+                 <<" maxDifference="<<maxPresetDifference<<'\n';
     }
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;

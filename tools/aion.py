@@ -964,6 +964,14 @@ def main(argv=None):
     full_preset.add_argument('track', type=track)
     full_preset.add_argument('action', choices=('list', 'apply', 'get'))
     full_preset.add_argument('--name', help='Factory full preset name, e.g. "Voice (Lead)"')
+    drone = commands.add_parser('drone', help='Native drone session: factory synth presets, parameters and get')
+    drone_commands = drone.add_subparsers(dest='drone_action', required=True)
+    drone_get = drone_commands.add_parser('get', help='Report native drones, factory preset catalog and parameter revisions')
+    drone_get.add_argument('id', nargs='?', type=int)
+    drone_commands.add_parser('presets', help='List the factory drone synth preset catalog')
+    drone_preset = drone_commands.add_parser('preset', help='Recall one factory drone synth preset atomically')
+    drone_preset.add_argument('id', type=int)
+    drone_preset.add_argument('name')
     input_audio = commands.add_parser('input', help='InputId 0 strip, input FX chain and input FX preset library')
     input_commands = input_audio.add_subparsers(dest='input_action', required=True)
     def input_parser(name, help_text, input_id=True):
@@ -1275,6 +1283,37 @@ def main(argv=None):
                 return status
             request = {'operation': 'fullPreset', 'action': 'apply', 'track': args.track,
                        'name': args.name, 'generation': status['generation']}
+    elif args.command == 'drone':
+        status = invoke(endpoint, {'operation': 'snapshot'})
+        if not status.get('ok'):
+            return status
+        if args.drone_action == 'get':
+            result = {'ok': True, 'command': 'drone get',
+                      'generation': status.get('generation'),
+                      'droneCount': status.get('droneCount'),
+                      'drones': status.get('drones', []),
+                      'dronePresets': status.get('dronePresets', []),
+                      'droneParamRevisions': status.get('droneParamRevisions', [])}
+            if args.id is not None:
+                if args.id < 0 or args.id >= len(result['drones']):
+                    return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                result['drone'] = result['drones'][args.id]
+            return result
+        if args.drone_action == 'presets':
+            return {'ok': True, 'command': 'drone presets',
+                    'generation': status.get('generation'),
+                    'presets': status.get('dronePresets', [])}
+        drones = status.get('drones') or []
+        revisions = status.get('droneParamRevisions') or []
+        if args.id < 0 or args.id >= len(drones):
+            return {'ok': False, 'error': 'Drone id outside the current inventory'}
+        revision = revisions[args.id] if args.id < len(revisions) else None
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+            return {'ok': False, 'error': 'Drone parameter revision unavailable; refresh state'}
+        request = {'operation': 'drone', 'action': 'synthPreset', 'id': args.id,
+                   'preset': args.name, 'expectedRevision': revision,
+                   'generation': status['generation'],
+                   'expiresAt': int(time.time() * 1000) + 4000}
     elif args.command == 'input':
         if args.input_action == 'get':
             request = {'operation': 'snapshot'}

@@ -193,7 +193,7 @@ module.exports=(async()=>{
  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
  const begin=text.indexOf('            // Drone targets provision'),end=text.indexOf('            const slider =',begin);
  assert(begin>=0&&end>begin);
- vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter};',context);
+ vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions};',context);
  const api=context.presetFx;
  const catalog=api.droneChainPresetCatalog(snapshot);
  const byValue=Object.fromEntries(catalog.map(entry=>[entry.value,entry]));
@@ -281,4 +281,118 @@ module.exports=(async()=>{
  const unknownReply=await api.applyDroneChainPreset(0,'bogus');
  assert.equal(unknownReply.ok,false);assert.equal(requests.length,beforeNoop,'unknown preset sends no command');
  console.log('PASS: drone card FX CHAIN preset selector shares factory/user catalog with honest disabled applicability, stable user IDs, placeholder reset, ordered revision-fenced factory/user recall, stale/rejection rollback and reload persistence');
+
+ // Factory drone synth preset selector: single shared catalog snapshot, honest
+ // older/unknown state, exact expiry/revision-fenced requests, rapid ordering,
+ // fail-closed rejection and placeholder preservation.
+ const synthCatalogFixture=[
+  {name:'Init',group:'Ambient/Drone',params:{cutoff:1200,filterType:'lowpass'},available:true},
+  {name:'Cold Bass',group:'Bass/Lead',params:{volume:.5,fmAmt:0},available:true},
+  {name:'Broken Circuit',group:'FX/Other',params:{envMod:-1000,lfoRate:45},available:true},
+  {name:'Future Unsupported',group:'FX/Other',params:{cutoff:20},available:false,reason:'Unsupported factory preset parameter cutoff'},
+  {name:'Init',group:'Ambient/Drone',params:{cutoff:1},available:true},
+  {name:'Broken Entry',params:null,available:true}
+ ];
+ const synthSnapshot=(selected={})=>({generation:7,audioReady:true,
+  drones:[{id:0,name:'Night',synthPreset:selected.preset??'',chain:chain(),params:{cutoff:1200}}],
+  dronePresets:synthCatalogFixture,droneParamRevisions:[4]});
+ snapshot=synthSnapshot();
+ const synthEntries=api.droneSynthPresetCatalog(snapshot);
+ assert.equal(synthEntries.length,4,'duplicate/malformed catalog entries are ignored');
+ assert.equal(JSON.stringify(synthEntries.map(entry=>entry.name)),JSON.stringify(['Init','Cold Bass','Broken Circuit','Future Unsupported']));
+ assert.equal(synthEntries.find(entry=>entry.value==='Future Unsupported').available,false);
+ assert(synthEntries.find(entry=>entry.value==='Future Unsupported').title.includes('Unsupported factory preset parameter cutoff'));
+ assert.equal(synthEntries.find(entry=>entry.value==='Init').available,true);
+ const presetSelect=makeOption('select');
+ assert.equal(api.syncDroneSynthPresetOptions(presetSelect,synthEntries,''),true);
+ assert.equal(presetSelect.disabled,false);
+ assert.equal(presetSelect.title,'Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)');
+ assert.equal(presetSelect.children.length,synthEntries.length+1);
+ assert.equal(presetSelect.children[0].textContent,'-- PRESET --');assert.equal(presetSelect.children[0].value,'');assert.equal(presetSelect.children[0].disabled,false);
+ assert.equal(presetSelect.children.find(option=>option.value==='Future Unsupported').disabled,true);
+ assert.equal(presetSelect.value,'');
+ api.syncDroneSynthPresetOptions(presetSelect,synthEntries,'');
+ assert.equal(presetSelect.children.length,synthEntries.length+1,'unchanged catalog keeps the same options');
+ const unknownSelect=makeOption('select');
+ api.syncDroneSynthPresetOptions(unknownSelect,synthEntries,'Future User Preset');
+ const savedOption=unknownSelect.children.find(option=>option.value==='Future User Preset');
+ assert(savedOption&&savedOption.disabled&&savedOption.textContent==='[SAVED] Future User Preset','unknown saved preset name is shown honestly');
+ assert.equal(unknownSelect.value,'Future User Preset');
+ const legacySelect=makeOption('select');
+ assert.equal(api.droneSynthPresetCatalog({generation:7}).length,0,'missing catalog stays honestly unavailable');
+ api.syncDroneSynthPresetOptions(legacySelect,[],'');
+ assert.equal(legacySelect.disabled,true);assert(legacySelect.title.includes('unavailable'));
+ requests.length=0;errors.length=0;
+ let pendingSynth=[];
+ rpcHandler=request=>new Promise((resolve,reject)=>pendingSynth.push({request,resolve,reject}));
+ const waitSynth=async label=>{
+  for(let n=0;n<20&&!pendingSynth.length;++n)await Promise.resolve();
+  assert(pendingSynth.length,'pending '+label);
+  return pendingSynth.shift();
+ };
+ const applyFirst=api.applyDroneSynthPreset(0,'Cold Bass');
+ const firstItem=await waitSynth('synthPreset');
+ assert.equal(firstItem.request.operation,'drone');
+ assert.equal(firstItem.request.action,'synthPreset');
+ assert.equal(firstItem.request.id,0);
+ assert.equal(firstItem.request.preset,'Cold Bass');
+ assert.equal(firstItem.request.expectedRevision,4);
+ assert.equal(firstItem.request.generation,7);
+ assert(Number.isInteger(firstItem.request.expiresAt)&&firstItem.request.expiresAt>Date.now()-50&&firstItem.request.expiresAt<=Date.now()+3000,'synth preset request carries a bounded expiry');
+ const applySecond=api.applyDroneSynthPreset(0,'Broken Circuit');
+ assert.equal(requests.length,1,'second rapid choice waits for the first serialized synth preset');
+ firstItem.resolve({ok:true,preset:'Cold Bass',paramRevision:5});
+ assert.equal((await applyFirst).ok,true);
+ const secondItem=await waitSynth('second synthPreset');
+ assert.equal(secondItem.request.preset,'Broken Circuit');
+ assert.equal(secondItem.request.expectedRevision,5,'rapid next choice uses the updated parameter revision');
+ secondItem.resolve({ok:true,preset:'Broken Circuit',paramRevision:6});
+ assert.equal((await applySecond).ok,true);
+ assert.deepEqual(requests.map(request=>request.action),['synthPreset','synthPreset'],'rapid choices dispatch exactly two ordered preset edits');
+ assert.equal(api.currentParamRevision(0),6);
+ const staleApply=api.applyDroneSynthPreset(0,'Init');
+ const staleItem=await waitSynth('stale synthPreset');
+ assert.equal(staleItem.request.expectedRevision,6);
+ staleItem.resolve({ok:false,error:'Drone parameters changed; refresh state before retrying'});
+ const staleSynthReply=await staleApply;
+ assert.equal(staleSynthReply.ok,false);assert.equal(staleSynthReply.error,'Drone parameters changed; refresh state before retrying');
+ assert(errors.at(-1).includes('Drone parameters changed'),'stale native rejection surfaces status feedback');
+ assert.equal(api.currentParamRevision(0),6,'rejected write leaves the last accepted revision');
+ const malformedApply=api.applyDroneSynthPreset(0,'Init');
+ const malformedItem=await waitSynth('malformed synth reply');
+ malformedItem.resolve({ok:true,preset:'Init'});
+ const malformedSynthReply=await malformedApply;
+ assert.equal(malformedSynthReply.ok,false);assert(malformedSynthReply.error.includes('revision'));
+ assert.equal(api.currentParamRevision(0),6);
+ const clearApply=api.clearDroneSynthPreset(0);
+ const clearItem=await waitSynth('clear synth preset');
+ assert.equal(clearItem.request.operation,'drone');
+ assert.equal(clearItem.request.action,'synthPresetClear');
+ assert.equal(clearItem.request.id,0);
+ assert.equal(clearItem.request.expectedRevision,6);
+ assert.equal(clearItem.request.generation,7);
+ assert(Number.isInteger(clearItem.request.expiresAt));
+ clearItem.resolve({ok:true,preset:'',paramRevision:6});
+ assert.equal((await clearApply).ok,true);
+ assert.equal(api.currentParamRevision(0),6);
+ const beforeSynthNoop=requests.length;
+ const disabledSynth=await api.applyDroneSynthPreset(0,'Future Unsupported');
+ assert.equal(disabledSynth.ok,false);assert(disabledSynth.error.includes('Unsupported factory preset parameter cutoff'));
+ const unknownSynth=await api.applyDroneSynthPreset(0,'Not A Preset');
+ assert.equal(unknownSynth.ok,false);assert.equal(unknownSynth.error,'Unknown factory drone preset');
+ assert.equal(requests.length,beforeSynthNoop,'unknown/disabled synth presets send no command');
+ assert(errors.at(-1).includes('Unknown factory drone preset'));
+ snapshot={generation:7,drones:[{id:0,name:'Night',params:{cutoff:1200}}],dronePresets:synthCatalogFixture};
+ api.paramRevisions.clear();
+ const missingRevision=await api.applyDroneSynthPreset(0,'Init');
+ assert.equal(missingRevision.ok,false);assert(missingRevision.error.includes('revision unavailable'));
+ assert.equal(requests.length,beforeSynthNoop,'missing revision fails before sending a command');
+ snapshot=synthSnapshot();
+ api.paramRevisions.clear();
+ const changedGeneration=api.applyDroneSynthPreset(0,'Init');
+ snapshot={...synthSnapshot(),generation:8};
+ const changedReply=await changedGeneration;
+ assert.equal(changedReply.ok,false);assert(changedReply.error.includes('Drone session changed'));
+ assert.equal(requests.length,beforeSynthNoop,'generation change before dispatch sends no preset command');
+ console.log('PASS: drone card PRST selector uses the shared snapshot catalog, keeps placeholder/unknown saved state honest and dispatches ordered expiry/revision-fenced recall with fail-closed status feedback');
 }).catch(error=>{console.error(error);process.exitCode=1;});

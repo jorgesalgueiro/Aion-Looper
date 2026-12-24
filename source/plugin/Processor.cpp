@@ -1,5 +1,6 @@
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"
+#include "core/DroneFactoryPresets.h"
 #include "core/FullPresetCatalog.h"
 #include "core/DeviceCallbackScope.h"
 #include "core/ReaperProject.h"
@@ -5502,9 +5503,10 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
         const auto droneChainRevision=droneSession.chainRevision;
+        const auto droneParamRevision=droneSession.paramRevision;
         discardDroneDelayReplacements();
         droneDelayRestoreRefused=reconcileRestoredDroneDelays(staged.drone);
-        droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
+        droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
         // Install the immutable PCM before publishing the restored model. A
         // failed install leaves the previous sampler session intact.
         juce::String samplerError;
@@ -6819,9 +6821,10 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
             const auto droneChainRevision=droneSession.chainRevision;
+            const auto droneParamRevision=droneSession.paramRevision;
             discardDroneDelayReplacements();
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
-            droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
+            droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
             samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
@@ -8671,15 +8674,15 @@ bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,c
         case aion::DroneParam::unison:return droneSetFloat(settings.unison,number,0,1);
         case aion::DroneParam::cutoff:return droneSetFloat(settings.cutoff,number,20,20000);
         case aion::DroneParam::resonance:return droneSetFloat(settings.resonance,number,0,30);
-        case aion::DroneParam::envMod:return droneSetFloat(settings.envMod,number,0,10000);
+        case aion::DroneParam::envMod:return droneSetFloat(settings.envMod,number,-5000,10000);
         case aion::DroneParam::drive:return droneSetFloat(settings.drive,number,0,100);
         case aion::DroneParam::attack:return droneSetFloat(settings.attack,number,0.001,10);
         case aion::DroneParam::decay:return droneSetFloat(settings.decay,number,0.001,10);
         case aion::DroneParam::sustain:return droneSetFloat(settings.sustain,number,0,1);
         case aion::DroneParam::release:return droneSetFloat(settings.release,number,0.001,10);
         case aion::DroneParam::punch:return droneSetFloat(settings.punch,number,0,2000);
-        case aion::DroneParam::fmAmount:return droneSetFloat(settings.fmAmount,number,0,1000);
-        case aion::DroneParam::lfoRate:return droneSetFloat(settings.lfoRate,number,0.01f,30);
+        case aion::DroneParam::fmAmount:return droneSetFloat(settings.fmAmount,number,0,5000);
+        case aion::DroneParam::lfoRate:return droneSetFloat(settings.lfoRate,number,0,50);
         case aion::DroneParam::lfoDepth:return droneSetFloat(settings.lfoDepth,number,0,5000);
         case aion::DroneParam::vibratoRate:return droneSetFloat(settings.vibratoRate,number,0.1f,20);
         case aion::DroneParam::vibratoDepth:return droneSetFloat(settings.vibratoDepth,number,0,100);
@@ -8695,6 +8698,50 @@ bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,c
         case aion::DroneParam::scale:return droneSetUnsigned(settings.scale,number,aion::droneScaleTableCount-1);
         default:return false;
     }
+}
+bool droneApplyFactoryPresetParams(aion::DroneRenderSettings& target,const aion::DroneFactoryPreset& preset) {
+    // Callers pass a scratch copy: a failure on any later key must not
+    // partially mutate the live drone settings.
+    for(std::size_t i=0;i<preset.count;++i){
+        const auto& param=preset.params[i];
+        if(!param.key||!droneSetParam(target,juce::String(param.key),juce::var(param.number)))return false;
+    }
+    return true;
+}
+juce::String droneFactoryPresetUnavailableReason(const aion::DroneFactoryPreset& preset) {
+    aion::DroneRenderSettings scratch;
+    for(std::size_t i=0;i<preset.count;++i){
+        const auto& param=preset.params[i];
+        if(param.key&&droneSetParam(scratch,juce::String(param.key),juce::var(param.number)))continue;
+        return juce::String("Unsupported factory preset parameter ")+(param.key?juce::String(param.key):juce::String("?"));
+    }
+    return {};
+}
+juce::var droneFactoryPresetCatalogValue() {
+    // The catalog is immutable reference data: build its JUCE projection once,
+    // then reuse it across every snapshot poll (message thread only).
+    static const juce::var catalog=[]{
+        juce::Array<juce::var> list;
+        for(std::size_t i=0;i<aion::droneFactoryPresetCount;++i){
+            const auto& preset=aion::droneFactoryPresets[i];
+            auto* entry=new juce::DynamicObject();
+            entry->setProperty("name",juce::String::fromUTF8(preset.name));
+            entry->setProperty("group",juce::String::fromUTF8(preset.group));
+            auto* params=new juce::DynamicObject();
+            for(std::size_t p=0;p<preset.count;++p){
+                const auto& param=preset.params[p];
+                if(param.text)params->setProperty(juce::String(param.key),juce::String::fromUTF8(param.text));
+                else params->setProperty(juce::String(param.key),param.number);
+            }
+            entry->setProperty("params",juce::var(params));
+            const auto reason=droneFactoryPresetUnavailableReason(preset);
+            entry->setProperty("available",reason.isEmpty());
+            if(reason.isNotEmpty())entry->setProperty("reason",reason);
+            list.add(juce::var(entry));
+        }
+        return juce::var(list);
+    }();
+    return catalog;
 }
 juce::var droneParamValue(const aion::DroneRenderSettings& settings,unsigned index) {
     switch(static_cast<aion::DroneParam>(index)){
@@ -9016,13 +9063,17 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
     serviceDroneDelayReplacements();
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
+    result.setProperty("dronePresets",droneFactoryPresetCatalogValue());
+    juce::Array<juce::var> paramRevisions;
     juce::Array<juce::var> list;
     for(unsigned id=0;id<droneSession.count;++id){
         const auto& model=droneSession.drones[id];
         const auto& settings=model.render;
+        paramRevisions.add(static_cast<juce::int64>(model.paramRevision));
         auto* entry=new juce::DynamicObject();
         entry->setProperty("id",static_cast<int>(id));
         entry->setProperty("name",model.name);
+        entry->setProperty("synthPreset",model.synthPreset);
         entry->setProperty("playing",settings.playing);
         static const char* const stageNames[]={"stopped","armed","playing","stopping"};
         const unsigned stage=engine.droneBank().stage(id);
@@ -9049,6 +9100,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         list.add(juce::var(entry));
     }
     result.setProperty("drones",list);
+    result.setProperty("droneParamRevisions",paramRevisions);
 }
 
 bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& result) {
@@ -9080,6 +9132,21 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     const auto id=static_cast<unsigned>(requestedId);
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
+    if(action=="synthPreset"||action=="synthPresetClear"){
+        const auto generation=request.getProperty("generation",{});
+        if(!(generation.isInt()||generation.isInt64())
+            ||static_cast<juce::int64>(generation)!=static_cast<juce::int64>(engine.generation())
+            ||engine.generation()==0){
+            result.setProperty("error","Audio generation changed; refresh state before retrying");return false;
+        }
+        const auto expiration=request.getProperty("expiresAt",{});
+        const auto now=static_cast<double>(juce::Time::currentTimeMillis());
+        if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())
+            ||!std::isfinite(static_cast<double>(expiration))
+            ||static_cast<double>(expiration)<now||static_cast<double>(expiration)>now+5000.0){
+            result.setProperty("error","Command expired; refresh state before retrying");return false;
+        }
+    }
     if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
         if(action=="chainGet"){result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));return true;}
         const auto expected=request.getProperty("expectedRevision",{});
@@ -9245,11 +9312,55 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));
         return true;
     }
+    if(action=="synthPreset"){
+        const auto expected=request.getProperty("expectedRevision",{});
+        if(expected.isVoid()||!(expected.isInt()||expected.isInt64())
+            ||static_cast<juce::int64>(expected)<0){
+            result.setProperty("error","Expected drone parameter revision");return false;
+        }
+        if(static_cast<juce::int64>(expected)!=static_cast<juce::int64>(model.paramRevision)){
+            result.setProperty("error","Drone parameters changed; refresh state before retrying");return false;
+        }
+        const auto presetValue=request.getProperty("preset",{});
+        if(!presetValue.isString()){result.setProperty("error","Expected factory drone preset name");return false;}
+        const auto name=presetValue.toString();
+        if(name.isEmpty()||name.getNumBytesAsUTF8()>128){
+            result.setProperty("error","Invalid factory drone preset name");return false;
+        }
+        const auto* preset=aion::findDroneFactoryPreset(name.toStdString());
+        if(!preset){result.setProperty("error","Unknown factory drone preset");return false;}
+        auto next=settings;
+        if(!droneApplyFactoryPresetParams(next,*preset)){
+            result.setProperty("error","Factory drone preset is not supported by this build");return false;
+        }
+        settings=next;
+        model.synthPreset=name;
+        model.paramRevision=++droneSession.paramRevision;
+        publishDroneSettings();
+        result.setProperty("preset",name);
+        result.setProperty("paramRevision",static_cast<juce::int64>(model.paramRevision));
+        return true;
+    }
+    if(action=="synthPresetClear"){
+        const auto expected=request.getProperty("expectedRevision",{});
+        if(expected.isVoid()||!(expected.isInt()||expected.isInt64())
+            ||static_cast<juce::int64>(expected)<0){
+            result.setProperty("error","Expected drone parameter revision");return false;
+        }
+        if(static_cast<juce::int64>(expected)!=static_cast<juce::int64>(model.paramRevision)){
+            result.setProperty("error","Drone parameters changed; refresh state before retrying");return false;
+        }
+        model.synthPreset.clear();
+        result.setProperty("preset",juce::String());
+        result.setProperty("paramRevision",static_cast<juce::int64>(model.paramRevision));
+        return true;
+    }
     if(action=="param"){
         const auto key=request.getProperty("key",{}).toString();
         if(!droneSetParam(settings,key,request.getProperty("value",{}))){
             result.setProperty("error","Invalid drone parameter or value");return false;
         }
+        model.paramRevision=++droneSession.paramRevision;
         publishDroneSettings();return true;
     }
     if(action=="step"){
@@ -9313,6 +9424,8 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         // destination keeps its own name, MIDI enable and transport; a fresh
         // edit epoch releases voices that belonged to its old content.
         aion::droneCopyRender(destination.render,source.render,++droneSession.editEpoch);
+        destination.synthPreset=source.synthPreset;
+        destination.paramRevision=++droneSession.paramRevision;
         destination.signalChain=source.signalChain;
         destination.fxParams=source.fxParams;
         destination.activePresets=source.activePresets;
@@ -9359,6 +9472,7 @@ void AionProcessor::saveDrones(juce::ValueTree& state) {
         juce::ValueTree drone("Drone");
         drone.setProperty("id",static_cast<int>(id),nullptr);
         drone.setProperty("name",model.name,nullptr);
+        if(model.synthPreset.isNotEmpty())drone.setProperty("synthPreset",model.synthPreset,nullptr);
         drone.setProperty("playing",settings.playing,nullptr);
         drone.setProperty("muted",settings.muted,nullptr);
         for(unsigned p=0;p<aion::droneParamCount;++p)
@@ -9407,6 +9521,11 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
         const auto nameValue=drone.getProperty("name");
         if(!nameValue.isVoid()&&(!nameValue.isString()||nameValue.toString().getNumBytesAsUTF8()>256))return false;
         model.name=nameValue.toString();
+        // Optional presentation metadata (older states omit it). Unknown/saved
+        // preset names stay verbatim instead of being reinterpreted or erased.
+        const auto presetValue=drone.getProperty("synthPreset");
+        if(!presetValue.isVoid()&&(!presetValue.isString()||presetValue.toString().getNumBytesAsUTF8()>128))return false;
+        model.synthPreset=presetValue.toString();
         // Transport is intentionally restored stopped; the reference does the same.
         settings.playing=false;
         bool muted=false;
@@ -9463,6 +9582,14 @@ void AionProcessor::assignDroneFxRevisions(DroneSession& session,std::uint32_t b
     session.chainRevision=baseRevision;
     for(unsigned id=0;id<session.count;++id)
         session.drones[id].render.fx.revision=++session.chainRevision;
+}
+
+void AionProcessor::assignDroneParamRevisions(DroneSession& session,std::uint32_t baseRevision) {
+    // Restored synth parameter revisions are freshly allocated above every live
+    // value so an in-flight pre-restore preset/preset-revision request rejects.
+    session.paramRevision=baseRevision;
+    for(unsigned id=0;id<session.count;++id)
+        session.drones[id].paramRevision=++session.paramRevision;
 }
 
 std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored) {

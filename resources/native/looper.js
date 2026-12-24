@@ -2224,6 +2224,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
             const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
             const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
+            const droneSynthPresetQueues = new Map(), paramRevisions = new Map();
             const sameDroneChain = (left,right) => JSON.stringify(left??null) === JSON.stringify(right??null);
             const droneFxChain = id => {
                 const snap=current(id)?.chain??null,reply=fxReplies.get(id);
@@ -2384,6 +2385,123 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 fxQueues.set(id,pending);
                 return pending;
             };
+            // Factory synth presets are exposed once by the native snapshot.
+            // Recall changes only the reference preset's synth parameters; the
+            // notes, effect chain/settings and transport stay untouched. The
+            // request carries the audio generation, expiry and parameter revision.
+            const noteParamRevision=(id,generation,revision)=>{
+                if(!Number.isSafeInteger(revision)||revision<0)return false;
+                const prior=paramRevisions.get(id);
+                if(prior&&prior.generation===generation&&prior.revision>revision)return true;
+                paramRevisions.set(id,{generation,revision});
+                return true;
+            };
+            const currentParamRevision=id=>{
+                const generation=snapshot?.generation;
+                const snapValue=snapshot?.droneParamRevisions?.[id];
+                if(typeof snapValue==='number'&&Number.isSafeInteger(snapValue)&&snapValue>=0)
+                    noteParamRevision(id,generation,snapValue);
+                const known=paramRevisions.get(id);
+                return known&&known.generation===generation?known.revision:undefined;
+            };
+            const currentPresetName=id=>{
+                const value=current(id)?.synthPreset;
+                return typeof value==='string'?value:'';
+            };
+            const droneSynthPresetCatalog=source=>{
+                const entries=[],seen=new Set();
+                const list=Array.isArray(source?.dronePresets)?source.dronePresets:[];
+                for(const preset of list){
+                    if(!preset||typeof preset.name!=='string'||!preset.name||seen.has(preset.name))continue;
+                    if(!preset.params||typeof preset.params!=='object'||Array.isArray(preset.params))continue;
+                    seen.add(preset.name);
+                    const available=preset.available!==false;
+                    const reason=typeof preset.reason==='string'?preset.reason:'';
+                    entries.push({value:preset.name,name:preset.name,group:typeof preset.group==='string'?preset.group:'',
+                        available,label:preset.name,
+                        title:available?(typeof preset.group==='string'&&preset.group?`${preset.group} factory preset`:'Factory drone preset'):
+                            `Unavailable: ${reason||'unsupported parameters'}`});
+                }
+                return entries;
+            };
+            const syncDroneSynthPresetOptions=(select,entries,selected,catalogPart)=>{
+                const saved=typeof selected==='string'?selected:'';
+                const known=entries.some(entry=>entry.value===saved);
+                const unknown=saved&&!known?saved:'';
+                const key=(catalogPart??JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title,entry.available])))+(unknown?'|'+unknown:'');
+                if(select.dataset.catalogKey!==key){
+                    select.dataset.catalogKey=key;
+                    const placeholder=document.createElement('option');
+                    placeholder.value='';placeholder.textContent='-- PRESET --';
+                    select.replaceChildren(placeholder);
+                    for(const entry of entries){
+                        const option=document.createElement('option');
+                        option.value=entry.value;option.textContent=entry.label;
+                        option.title=entry.title;option.disabled=!entry.available;
+                        select.append(option);
+                    }
+                    if(unknown){
+                        const option=document.createElement('option');
+                        option.value=unknown;option.textContent='[SAVED] '+unknown;
+                        option.title='Saved preset name is not in this factory catalog; choose a factory preset';
+                        option.disabled=true;
+                        select.append(option);
+                    }
+                }
+                select.disabled=entries.length===0;
+                const title=entries.length
+                    ?'Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)'
+                    :'Factory drone synth presets are unavailable in this snapshot';
+                if(select.title!==title)select.title=title;
+                if(document.activeElement!==select){
+                    if(saved&&(known||unknown))select.value=saved;
+                    else select.value='';
+                }
+                return true;
+            };
+            const applyDroneSynthPreset=(id,value)=>{
+                const choice=droneSynthPresetCatalog(snapshot).find(entry=>entry.value===value);
+                if(!choice){const error='Unknown factory drone preset';notify(error);return Promise.resolve({ok:false,error});}
+                if(!choice.available){notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
+                const generation=snapshot?.generation;
+                const pending=(droneSynthPresetQueues.get(id)||Promise.resolve()).then(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=currentParamRevision(id);
+                    if(!Number.isSafeInteger(expected)||expected<0)
+                        throw Error('Drone parameter revision unavailable; refresh state');
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request={operation:'drone',action:'synthPreset',id,preset:choice.name,
+                        expectedRevision:expected,generation,expiresAt:Date.now()+3000};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone preset rejected');
+                    if(!Number.isSafeInteger(Number(reply.paramRevision))||Number(reply.paramRevision)<0)
+                        throw Error('Drone preset revision unavailable; refresh state');
+                    noteParamRevision(id,generation,Number(reply.paramRevision));
+                    return reply;
+                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
+                droneSynthPresetQueues.set(id,pending);
+                return pending;
+            };
+            const clearDroneSynthPreset=id=>{
+                const generation=snapshot?.generation;
+                const pending=(droneSynthPresetQueues.get(id)||Promise.resolve()).then(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=currentParamRevision(id);
+                    if(!Number.isSafeInteger(expected)||expected<0)
+                        throw Error('Drone parameter revision unavailable; refresh state');
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request={operation:'drone',action:'synthPresetClear',id,
+                        expectedRevision:expected,generation,expiresAt:Date.now()+3000};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone preset clear rejected');
+                    if(!Number.isSafeInteger(Number(reply.paramRevision))||Number(reply.paramRevision)<0)
+                        throw Error('Drone preset revision unavailable; refresh state');
+                    noteParamRevision(id,generation,Number(reply.paramRevision));
+                    return reply;
+                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
+                droneSynthPresetQueues.set(id,pending);
+                return pending;
+            };
             const droneFxTarget=(id,meta,mount)=>({
                 kind:'drone',key:meta.key,document,mount,id:name=>`native-drone-${id}-${meta.letter}-${name}`,
                 variant:{name:{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter],code:meta.letter,color:meta.color},
@@ -2533,7 +2651,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;background:#000500;padding:4px 8px;border-bottom:1px solid #222;">
                         <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                             <span style="font-size:9px;color:#888;font-weight:bold;">PRST:</span>
-                            <select data-drone-unavailable="preset" style="width:85px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" disabled title="Factory presets are not available in the native build" aria-label="Drone Preset"><option>-- PRESET --</option></select>
+                            <select data-drone-preset style="width:85px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" title="Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)" aria-label="Drone Preset"><option value="">-- PRESET --</option></select>
                             ${unavailable('WAV', 'Dry/wet export', 'style="width:40px;height:20px;padding:0;"')}
                             ${unavailable('SAVE', 'Preset save', 'style="width:40px;height:20px;padding:0;"')}
                             ${unavailable('LOAD', 'Preset load', 'style="width:40px;height:20px;padding:0;"')}
@@ -2567,18 +2685,18 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                             ${slider('detune', 'Detune', 0, 50, 1, p.detune)}
                             ${slider('unison', 'Unisn', 0, 1, 0.01, p.unison)}
                             ${slider('subMix', 'Sub Osc', 0, 1, 0.01, p.subMix)}
-                            ${slider('fmAmt', 'FM', 0, 1000, 10, p.fmAmt)}
+                            ${slider('fmAmt', 'FM', 0, 5000, 10, p.fmAmt)}
                         </div>
                         <div class="knob-group"><h5>VCF</h5>
                             ${select('filterType', 'Type', model.filterNames, model.filterLabels, d.params.filterType)}
                             ${slider('drive', 'Drive', 0, 100, 1, p.drive)}
                             ${slider('cutoff', 'Cutoff', 20, 20000, 10, p.cutoff)}
                             ${slider('res', 'Res', 0, 30, 1, p.res)}
-                            ${slider('envMod', 'Env Mod', 0, 10000, 10, p.envMod)}
+                            ${slider('envMod', 'Env Mod', -5000, 10000, 10, p.envMod)}
                             ${slider('punch', 'Punch', 0, 1000, 10, p.punch)}
                         </div>
                         <div class="knob-group"><h5>LFO / MOD</h5>
-                            ${slider('lfoRate', 'LFO Rate', 0.01, 30, 0.01, p.lfoRate)}
+                            ${slider('lfoRate', 'LFO Rate', 0, 50, 0.01, p.lfoRate)}
                             ${slider('lfoDepth', 'LFO Dpth', 0, 5000, 10, p.lfoDepth)}
                             ${slider('vibratoRate', 'Vib Rate', 0.1, 20, 0.1, p.vibratoRate)}
                             ${slider('vibratoDepth', 'Vib Dpth', 0, 100, 1, p.vibratoDepth)}
@@ -2654,6 +2772,24 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     const value = select.value;
                     select.value = '';
                     if (value) applyDroneChainPreset(id, value);
+                });
+                const preset = root.querySelector('[data-drone-preset]');
+                preset.addEventListener('change', event => {
+                    const select = event.target;
+                    const value = select.value;
+                    if (!value) {
+                        if (currentPresetName(id)) {
+                            const result = clearDroneSynthPreset(id);
+                            result.then(reply => {
+                                if (!reply?.ok && select.value === '') select.value = currentPresetName(id);
+                            });
+                        } else select.value = '';
+                        return;
+                    }
+                    const result = applyDroneSynthPreset(id, value);
+                    result.then(reply => {
+                        if (!reply?.ok && select.value === value) select.value = currentPresetName(id);
+                    });
                 });
                 const steps = root.querySelector('[data-drone-steps]');
                 const drag = { active: null };
@@ -2740,7 +2876,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
                     else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
                 });
-                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, steps, drag, stepCount: d.stepsCount };
+                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, preset, steps, drag, stepCount: d.stepsCount };
             };
             const rebuild = list => {
                 container.innerHTML = ''; entries.length = 0;
@@ -2759,8 +2895,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 }
                 if (list.length !== builtCount) rebuild(list);
                 const presetCatalog = droneChainPresetCatalog(snapshot);
+                const synthPresetCatalog = droneSynthPresetCatalog(snapshot);
+                const synthPresetCatalogKey = JSON.stringify(synthPresetCatalog.map(entry=>[entry.value,entry.label,entry.title,entry.available]));
                 list.forEach((d, i) => {
                     const entry = entries[i]; if (!entry || entry.id !== d.id) return;
+                    const snapshotRevision=snapshot?.droneParamRevisions?.[d.id];
+                    if(typeof snapshotRevision==='number')noteParamRevision(d.id,snapshot?.generation,snapshotRevision);
+                    entry.root.dataset.droneParamRevision=typeof snapshotRevision==='number'?String(snapshotRevision):'';
                     const p = d.params;
                     if (document.activeElement !== entry.name) entry.name.value = d.name;
                     const info = model.stateInfo(d.state);
@@ -2786,6 +2927,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     });
                     if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
                     syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);
+                    syncDroneSynthPresetOptions(entry.preset, synthPresetCatalog, d.synthPreset, synthPresetCatalogKey);
                     renderDroneFx(d);renderDroneLinks(d,entry.root);
                     if (entry.stepCount !== d.stepsCount) {
                         entry.steps.innerHTML = Array.from({ length: d.stepsCount }, (_, n) => stepHtml(d, n)).join('');

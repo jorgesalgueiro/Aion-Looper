@@ -1409,6 +1409,11 @@ public:
     struct DroneModel {
         aion::DroneRenderSettings render{};
         juce::String name, signalChain{"QCATFODBVKZG"};
+        // Last recalled factory preset name (or an older/unknown saved name kept
+        // verbatim); empty means no preset label. Never used as DSP authority.
+        juce::String synthPreset;
+        // Monotonic message-owned revision fencing synth parameter/preset edits.
+        std::uint32_t paramRevision=0;
         juce::var fxParams, activePresets;
         int fxStateMask=0;
         bool midiEnabled=false;
@@ -1420,6 +1425,9 @@ public:
         // Monotonic FX revision; every chain edit publishes a fresh value so the
         // audio owner applies the complete new settings exactly once.
         std::uint32_t chainRevision=0;
+        // Monotonic synth-parameter/preset revision base (never saved; restores
+        // allocate fresh values so stale pre-restore requests cannot apply).
+        std::uint32_t paramRevision=0;
     };
     // Message-owned sampler model. Stable IDs 0..9 match the preserved reference
     // inventory; audio PCM lives in the audio-owned SamplerBank clip pool.
@@ -1506,6 +1514,7 @@ private:
     void saveDrones(juce::ValueTree&);
     static bool readDrones(const juce::ValueTree&,DroneSession&);
     static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
+    static void assignDroneParamRevisions(DroneSession&,std::uint32_t baseRevision);
     std::uint32_t reconcileRestoredDroneDelays(DroneSession&);
     // Native sampler foundation (message-owned, guarded by midiSettingsMutex).
     SamplerSession samplerSession;
