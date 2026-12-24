@@ -849,6 +849,182 @@ static int droneProcessorTests(int block) {
     droneFxBusTests(block);
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
+    // Shared chain-preset recall through the production drone command path:
+    // factory names, stable user IDs, revision fences, unsupported positions,
+    // saved-state persistence and unchanged order-only audio.
+    {
+        auto setLoopChain=[&](int track,const char* order){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","signalChain");edit->setProperty("action","set");
+            edit->setProperty("track",track);edit->setProperty("order",juce::String(order));
+            return req(juce::var(edit));
+        };
+        auto mixerChainPreset=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","mixer");edit->setProperty("action",juce::String(action));
+            build(*edit);
+            return req(juce::var(edit));
+        };
+        auto dronePreset=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action",juce::String(action));edit->setProperty("id",0);
+            build(*edit);
+            return req(juce::var(edit));
+        };
+        auto orderOf=[&](int id){return droneState(id)["chain"]["order"].toString();};
+        auto effectSettings=[&](int id){
+            const auto chain=droneState(id)["chain"];
+            const char* keys[]={"equalizer","compressor","delay","drives","dusk","zigZ","griz"};
+            juce::Array<juce::var> values;
+            for(const char* key:keys)values.add(chain[key]);
+            return juce::JSON::toString(juce::var(values),false);
+        };
+        auto revisionOf=[&](){
+            return static_cast<juce::int64>(dronePreset("chainGet",[](juce::DynamicObject&) {})["chainRevision"]);
+        };
+        check(static_cast<bool>(setLoopChain(0,"QCG")["ok"]),"User chain preset fixture loop 0");
+        check(static_cast<bool>(setLoopChain(1,"BQ")["ok"]),"User chain preset fixture loop 1");
+        const auto savedSame=mixerChainPreset("saveChainPreset",[](juce::DynamicObject& o){
+            o.setProperty("target","loop");o.setProperty("track",0);o.setProperty("name","Drone Preset QCG");
+        });
+        check(static_cast<bool>(savedSame["ok"])&&savedSame["chainPreset"]["order"].toString()=="QCG",
+              "Saved user chain preset QCG with stable ID");
+        const auto samePresetId=static_cast<int>(savedSame["chainPreset"]["id"]);
+        const auto savedUnsupported=mixerChainPreset("saveChainPreset",[](juce::DynamicObject& o){
+            o.setProperty("target","loop");o.setProperty("track",1);o.setProperty("name","Drone Preset BQ");
+        });
+        check(static_cast<bool>(savedUnsupported["ok"])&&savedUnsupported["chainPreset"]["order"].toString()=="BQ",
+              "Saved user chain preset BQ with stable ID");
+        const auto unsupportedPresetId=static_cast<int>(savedUnsupported["chainPreset"]["id"]);
+        check(static_cast<bool>(strongEqEdit(0)),"Drone EQ fixture for chain preset recall");
+        const auto baselineSettings=effectSettings(0);
+        auto presetReply=dronePreset("chainPreset",[](juce::DynamicObject& o){o.setProperty("preset","Master Glue");});
+        check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="QCG","Factory drone chain preset maps name to exact order");
+        check(effectSettings(0)==baselineSettings,"Factory drone chain preset preserves all effect settings");
+        presetReply=dronePreset("chainPreset",[](juce::DynamicObject& o){o.setProperty("preset","Vocal Air");});
+        check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="CQATFODBVKZG",
+              "Factory drone chain preset preserves unsupported A/B/V positions");
+        check(effectSettings(0)==baselineSettings,"Factory preset with unsupported letters keeps effect settings");
+        presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",samePresetId);});
+        check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="QCG","User chain preset recalls by stable ID");
+        check(effectSettings(0)==baselineSettings,"User stable-ID recall preserves all effect settings");
+        presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",unsupportedPresetId);});
+        check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="BQ",
+              "User chain preset preserves unsupported B position");
+        check(effectSettings(0)==baselineSettings,"User preset with unsupported position keeps effect settings");
+        const auto beforePresetReject=droneState(0);
+        const auto currentRevision=revisionOf();
+        auto rejected=dronePreset("chainPreset",[](juce::DynamicObject& o){o.setProperty("preset","Unknown Preset");});
+        check(!static_cast<bool>(rejected["ok"])
+              &&juce::JSON::toString(beforePresetReject,false)==juce::JSON::toString(droneState(0),false),
+              "Unknown factory drone chain preset is rejected atomically");
+        rejected=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",999999);});
+        check(!static_cast<bool>(rejected["ok"])
+              &&juce::JSON::toString(beforePresetReject,false)==juce::JSON::toString(droneState(0),false),
+              "Unknown user drone chain preset ID is rejected atomically");
+        rejected=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId","bad");});
+        check(!static_cast<bool>(rejected["ok"])
+              &&juce::JSON::toString(beforePresetReject,false)==juce::JSON::toString(droneState(0),false),
+              "Non-numeric user drone chain preset ID is rejected atomically");
+        rejected=dronePreset("chainPreset",[&](juce::DynamicObject& o){
+            o.setProperty("preset","Master Glue");o.setProperty("expectedRevision",currentRevision-1);
+        });
+        check(!static_cast<bool>(rejected["ok"])
+              &&juce::JSON::toString(beforePresetReject,false)==juce::JSON::toString(droneState(0),false),
+              "Stale factory drone chain preset revision is rejected atomically");
+        rejected=dronePreset("chainPresetById",[&](juce::DynamicObject& o){
+            o.setProperty("presetId",samePresetId);o.setProperty("expectedRevision",currentRevision-1);
+        });
+        check(!static_cast<bool>(rejected["ok"])
+              &&juce::JSON::toString(beforePresetReject,false)==juce::JSON::toString(droneState(0),false),
+              "Stale user drone chain preset revision is rejected atomically");
+        const auto revisionBeforeOrder=revisionOf();
+        check(static_cast<bool>(dronePreset("chainPreset",[](juce::DynamicObject& o){o.setProperty("preset","Master Glue");})["ok"])
+              &&orderOf(0)=="QCG","First rapid drone chain preset accepted");
+        const auto revisionAfterFirst=revisionOf();
+        check(revisionAfterFirst>revisionBeforeOrder,"Rapid drone chain preset advances revision in order");
+        check(static_cast<bool>(dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",unsupportedPresetId);})["ok"])
+              &&orderOf(0)=="BQ"&&revisionOf()>revisionAfterFirst,
+              "Second rapid drone chain preset wins in request order");
+        const auto presetsBeforeSave=snap()["mixer"]["chainPresets"];
+        const auto droneBeforeReload=droneState(0);
+        juce::MemoryBlock presetState;p->getStateInformation(presetState);
+        p->setStateInformation(presetState.getData(),static_cast<int>(presetState.getSize()));
+        pump();
+        check(juce::JSON::toString(droneBeforeReload,false)==juce::JSON::toString(droneState(0),false),
+              "Recalled drone preset state survives host reload exactly");
+        check(juce::JSON::toString(presetsBeforeSave,false)==juce::JSON::toString(snap()["mixer"]["chainPresets"],false),
+              "User chain preset catalog survives host reload exactly");
+        check(orderOf(0)=="BQ"&&effectSettings(0)==baselineSettings,
+              "Reload keeps unsupported chain positions and unchanged effect settings");
+        presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",unsupportedPresetId);});
+        check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="BQ",
+              "Reloaded user chain preset still recalls by stable ID");
+        // Compare real 64/128-sample production output across a baseline chain,
+        // factory recall, and user ID recall that adds only an unsupported B
+        // metadata position. All three use the same EQ route and must be exact.
+        command(R"({"operation":"drone","action":"chainReset","id":0})");
+        check(static_cast<bool>(strongEqEdit(0)),"Drone audio baseline EQ after chain preset reset");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.01})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})");
+        command(R"({"operation":"setParameter","id":"syncMode","value":0})");
+        command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+        command(R"({"operation":"drone","action":"stop","id":0})");
+        juce::MemoryBlock pcmState;p->getStateInformation(pcmState);
+        auto renderPresetCase=[&](const char* action,const char* name,int presetId){
+            const auto dir=recoveryDirectory.getChildFile("drone-preset-pcm-"+juce::Uuid().toString());
+            auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},dir);
+            q->setPlayConfigDetails(2,2,8000,block);
+            q->prepareToPlay(8000,block);
+            q->setStateInformation(pcmState.getData(),static_cast<int>(pcmState.getSize()));
+            juce::AudioBuffer<float> qAudio(2,block);juce::MidiBuffer qMidi;
+            auto qPump=[&]{qAudio.clear();q->processBlock(qAudio,qMidi);qMidi.clear();};
+            qPump();
+            auto sQ=q->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            auto qRequest=[&](juce::var r){
+                r.getDynamicObject()->setProperty("generation",sQ["generation"]);
+                r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                return q->request({r});
+            };
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action",juce::String(action));edit->setProperty("id",0);
+            if(juce::String(action)=="chainSet")edit->setProperty("order","Q");
+            else if(juce::String(action)=="chainPreset")edit->setProperty("preset",juce::String(name));
+            else if(juce::String(action)=="chainPresetById")edit->setProperty("presetId",presetId);
+            check(static_cast<bool>(qRequest(juce::var(edit))["ok"]),"Fresh drone preset PCM setup accepted");
+            auto* play=new juce::DynamicObject;
+            play->setProperty("operation","drone");play->setProperty("action","play");play->setProperty("id",0);
+            check(static_cast<bool>(qRequest(juce::var(play))["ok"]),"Fresh drone preset PCM play accepted");
+            for(int n=0;n<8;++n)qPump();
+            std::vector<float> samples;
+            samples.reserve(static_cast<std::size_t>(block)*2*12);
+            for(int n=0;n<12;++n){
+                qPump();
+                for(int channel=0;channel<2;++channel)
+                    for(int i=0;i<block;++i)samples.push_back(qAudio.getSample(channel,i));
+            }
+            q.reset();dir.deleteRecursively();
+            return samples;
+        };
+        const auto basePcm=renderPresetCase("chainSet","",0);
+        const auto factoryPcm=renderPresetCase("chainPreset","Master Glue",0);
+        const auto userPcm=renderPresetCase("chainPresetById","",unsupportedPresetId);
+        auto samePcm=[&](const std::vector<float>& left,const std::vector<float>& right){
+            if(left.empty()||left.size()!=right.size())return false;
+            double difference=0;
+            for(std::size_t i=0;i<left.size();++i)
+                difference=std::max(difference,std::abs(static_cast<double>(left[i])-right[i]));
+            return difference<=1e-9;
+        };
+        double pcmEnergy=0;for(const float value:basePcm)pcmEnergy+=std::abs(static_cast<double>(value));
+        check(pcmEnergy>1e-6,"Drone chain preset PCM fixture is audible");
+        check(samePcm(basePcm,factoryPcm),"Factory drone chain preset keeps order-only PCM unchanged");
+        check(samePcm(basePcm,userPcm),"User drone chain preset preserves unsupported position with unchanged PCM");
+    }
     // Explicit saved master values survive a reload; only the fresh default moved.
     {
         auto setMaster=[&](double value){

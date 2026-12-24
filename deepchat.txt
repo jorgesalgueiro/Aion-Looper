@@ -1,10 +1,10 @@
 AUTHOR: independent audit (24 December 2026)
 TASK TYPE: implementation
-FEATURE IDENTITY: Drone FX CHAIN preset recall through the existing disabled drone card selector and shared chain-preset catalog
-SOURCE CHECKPOINT: main HEAD 4739a3817614df8ca61af15b7cf7442ef395a1e0 plus the accepted chain-letter FX navigation change
-ACTIVE ASSIGNMENT: Implement the next focused product slice by wiring the existing disabled drone card FX CHAIN selector to the already documented native drone actions chainPreset and chainPresetById. Reuse the existing shared factory/user chain preset catalog and revision-fenced drone command path; keep the current card layout and existing controls, mark inapplicable factory presets honestly, route saved user presets by stable ID, preserve unknown or unsupported chain positions and saved-state compatibility, and keep fail-closed error/status feedback without changing DSP or creating another audio engine.
+FEATURE IDENTITY: Drone card PRST factory synth preset recall through the existing disabled drone preset selector and shared native drone command/state
+SOURCE CHECKPOINT: accepted chain-preset candidate on main after guarded push
+ACTIVE ASSIGNMENT: Implement the next focused product slice by wiring the existing disabled drone card PRST selector (data-drone-unavailable="preset") to the shared native drone snapshot/GUI/CLI/state path using the reference DRONE_PRESETS catalog. Preserve the current card layout, placeholder and all existing controls; recall must update native drone parameters atomically through revision/expiry-fenced requests, preserve stable IDs and saved-state compatibility, retain unknown/older state honestly, and fail closed with status feedback for malformed or unknown selections. Do not add new visible controls or implement unrelated export, MIDI or hosting features.
 ACCEPTANCE CHECKLIST:
-- Preserve loop/input chain navigation, drone individual effect panels, native chainSet/revision fences, exact DSP/PCM and saved state.
-- Add focused production-slice UI and native drone processor 64/128 coverage for factory recall, id-based user recall, placeholder/disabled applicability, rejection/stale rollback, rapid selection ordering, reload persistence and unchanged chain positions/audio.
-- Run affected frontend, native UI smoke and Windows/Linux project/processor checks; retain honest failures.
-- Fresh independent HIGH audit and guarded publish that stages only the reviewed task files; no package and no protected-file changes.
+- Expose the factory drone synth preset catalog once through the shared snapshot/CLI/GUI path without inventing presets or changing existing parameter/state IDs; apply/recall updates the native drone model atomically and survives project/per-processor reload.
+- Preserve note generation, CLR retaining pitches, complete copy, FX chain/settings, transport state and saved-state versioning; reject unknown/malformed presets or stale revisions without partial mutation.
+- Add focused production processor 64/128 coverage for preset recall, parameter/audible PCM effect, rejection/rollback, rapid ordering and saved-state roundtrip, plus real WebView2 selector interaction; reuse unchanged passing evidence and report hardware/listening limits honestly.
+- Preserve protected files, UI freeze, stable IDs, one writer and exact Go role policy; run affected frontend/native/Windows/Linux project checks and obtain fresh independent audio/state/concurrency review before guarded commit/push. No package or version bump.

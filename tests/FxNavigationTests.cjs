@@ -153,4 +153,132 @@ module.exports=(async()=>{
   assert.equal(loopSource.revealed,true,'active-workspace source still scrolls into view');
   console.log('PASS: shared return navigation switches exact workspace, offsets sticky header, reveals source, stays idempotent and tracks renamed labels');
  }
+}).then(async()=>{
+ const root=path.resolve(__dirname,'..');
+ const text=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ assert(text.includes('<select data-drone-chain-preset style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset" title="Load chain order only; keep current effect settings"><option value="">-- CHAIN --</option></select>'),'drone card selector is enabled with its existing placeholder and order-only title');
+ assert(!text.includes('FX chain presets are not available in the native build'),'drone selector no longer advertises chain presets unavailable');
+ assert(text.includes("const chainPreset = root.querySelector('[data-drone-chain-preset]');"),'drone cards bind the production chain preset selector');
+ assert(text.includes("select.value = '';")&&text.includes('applyDroneChainPreset(id, value);'),'drone chain preset choice resets to placeholder and dispatches through the production preset path');
+ assert(text.includes('syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);'),'drone refresh populates the shared catalog');
+ const makeOption=tag=>({tag,children:[],dataset:{},style:{},listeners:{},textContent:'',value:'',title:'',disabled:false,
+  append(...nodes){for(const node of nodes){this.children.push(node);node.parent=this;}},
+  replaceChildren(...nodes){this.children=[];for(const node of nodes){this.children.push(node);node.parent=this;}},
+  addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);},
+  setAttribute(name,value){this[name]=String(value);},getAttribute(name){return this[name]??null;},
+  closest(){return null;},querySelector(){return null;},querySelectorAll(){return [];}});
+ const document={activeElement:null,createElement:makeOption,getElementById:()=>null,querySelector:()=>null};
+ const chain=()=>({order:'',equalizer:{enabled:false,preset:0,values:Array(24).fill(0)},compressor:{enabled:false,preset:0,values:Array(7).fill(0)},delay:{enabled:false,preset:0,values:[.3,4,3000,.4,0,.8,0],repeatMode:'feedback',repeatCount:1},drives:[{enabled:false,preset:0,values:[8,0,6000,.9,1]},{enabled:false,preset:0,values:[8,0,6000,.9,1]},{enabled:false,preset:0,values:[8,0,6000,.9,1]}],dusk:{enabled:false,preset:0,values:Array(8).fill(0)},zigZ:{enabled:false,preset:0,values:Array(3).fill(0)},griz:{enabled:false,preset:0,values:Array(9).fill(0)}});
+ const presetSnapshot=renamed=>({generation:7,audioReady:true,drones:[{id:0,name:'Night',signalChain:'',chain:chain()}],
+  chainPresets:[
+   {kind:'factory',name:'Master Glue',order:'QCG'},
+   {kind:'factory',name:'Vocal Air',order:'CQATFODBVKZG'},
+   {kind:'factory',name:'Future Repeat',order:'QCGQ'},
+   {kind:'factory',name:'Future Unknown',order:'QX'},
+   {kind:'user',id:9,name:renamed?'Renamed User':'User Supported',order:'QC'}],
+  mixer:{chainPresets:[
+   {id:9,name:renamed?'Renamed User':'User Supported',order:'QC'},
+   {id:10,name:'User Unsupported Position',order:'BQ'},
+   {id:11,name:'User Repeated',order:'QQ'},
+   {id:12,name:'User Custom',order:'QX'}]}});
+ let snapshot=presetSnapshot(false);
+ let rpcHandler=async request=>({ok:false,error:'unexpected '+request.action});
+ const requests=[],errors=[];
+ const context={window:{},document,console,Promise,Map,Set,Number,JSON,Array,Object,String,Math,
+  get snapshot(){return snapshot;},alive:true,
+  current:id=>snapshot.drones[id],notify:message=>errors.push(String(message)),
+  equalizer:{registerScope(){},selectScope(){return true;}},
+  rpc:request=>{requests.push(JSON.parse(JSON.stringify(request)));return rpcHandler(request);}};
+ vm.createContext(context);
+ vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
+ const begin=text.indexOf('            // Drone targets provision'),end=text.indexOf('            const slider =',begin);
+ assert(begin>=0&&end>begin);
+ vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter};',context);
+ const api=context.presetFx;
+ const catalog=api.droneChainPresetCatalog(snapshot);
+ const byValue=Object.fromEntries(catalog.map(entry=>[entry.value,entry]));
+ assert.equal(catalog.filter(entry=>entry.value==='user:9').length,1,'shared mixer/top-level user entry appears once');
+ assert.equal(byValue['factory:Master Glue'].disabled,false,'supported factory preset stays applicable');
+ assert.equal(byValue['factory:Vocal Air'].disabled,true,'factory preset with unsupported A/B/V is disabled honestly');
+ assert(byValue['factory:Vocal Air'].title.includes('A/B/V'),'inapplicable factory title names unsupported letters');
+ assert.equal(byValue['factory:Future Repeat'].disabled,true,'malformed repeated factory order is disabled');
+ assert.equal(byValue['factory:Future Unknown'].disabled,true,'malformed unknown factory order is disabled');
+ assert.equal(byValue['user:9'].disabled,false,'supported user preset stays applicable');
+ assert.equal(byValue['user:10'].disabled,false,'user preset preserving unsupported built-in B remains native-applicable');
+ assert(byValue['user:10'].title.includes('User chain preset'));
+ assert.equal(byValue['user:11'].disabled,true,'repeated user order is disabled');
+ assert.equal(byValue['user:12'].disabled,true,'custom-letter user order is disabled');
+ const select=makeOption('select');
+ assert.equal(api.syncDroneChainPresetOptions(select,catalog),true);
+ assert.equal(select.children[0].textContent,'-- CHAIN --');assert.equal(select.children[0].value,'');assert.equal(select.children[0].disabled,false);
+ assert.equal(select.children.length,catalog.length+1);
+ assert.equal(select.children.find(o=>o.value==='factory:Vocal Air').disabled,true);
+ assert.equal(api.syncDroneChainPresetOptions(select,catalog),false,'unchanged catalog leaves options in place');
+ snapshot=presetSnapshot(true);
+ const renamed=api.droneChainPresetCatalog(snapshot);
+ assert.equal(api.syncDroneChainPresetOptions(select,renamed),true,'renamed catalog refreshes labels');
+ assert.equal(select.children.find(o=>o.value==='user:9').textContent,'[CHAIN] Renamed User');
+ const reloadedSelect=makeOption('select');
+ assert.equal(api.syncDroneChainPresetOptions(reloadedSelect,renamed),true);
+ assert.deepEqual(reloadedSelect.children.map(o=>[o.value,o.disabled]),select.children.map(o=>[o.value,o.disabled]),'editor reload rebuilds the same stable user IDs and applicability');
+ let pending=[];
+ rpcHandler=request=>new Promise((resolve,reject)=>pending.push({request,resolve,reject}));
+ const waitPending=async action=>{
+  for(let n=0;n<20&&!pending.length;++n)await Promise.resolve();
+  assert(pending.length,'pending '+action+' request');
+  const item=pending.shift();
+  assert.equal(item.request.action,action);
+  return item;
+ };
+ requests.length=0;errors.length=0;
+ const nativeReply=(order,revision)=>({ok:true,chain:{...chain(),order},chainRevision:revision});
+ const first=api.applyDroneChainPreset(0,'factory:Master Glue');
+ const second=api.applyDroneChainPreset(0,'user:10');
+ let item=await waitPending('chainGet');
+ assert.equal(requests.length,1,'second rapid choice waits for the first serialized read');
+ item.resolve({ok:true,chain:chain(),chainRevision:1});
+ item=await waitPending('chainPreset');
+ assert.deepEqual(JSON.parse(JSON.stringify(item.request)),{operation:'drone',action:'chainPreset',id:0,preset:'Master Glue',expectedRevision:1});
+ item.resolve(nativeReply('QCG',2));
+ await first;
+ item=await waitPending('chainGet');
+ item.resolve({ok:true,chain:{...chain(),order:'QCG'},chainRevision:2});
+ item=await waitPending('chainPresetById');
+ assert.deepEqual(JSON.parse(JSON.stringify(item.request)),{operation:'drone',action:'chainPresetById',id:0,presetId:10,expectedRevision:2});
+ item.resolve(nativeReply('BQ',3));
+ const secondReply=await second;
+ assert.equal(secondReply.ok,true);
+ assert.deepEqual(requests.map(r=>r.action),['chainGet','chainPreset','chainGet','chainPresetById'],'rapid choices dispatch exactly two ordered read/edit pairs');
+ const stale=api.applyDroneChainPreset(0,'user:10');
+ item=await waitPending('chainGet');
+ item.resolve({ok:true,chain:{...chain(),order:'BQ'},chainRevision:4});
+ const staleReply=await stale;
+ assert.equal(staleReply.ok,false);
+ assert(staleReply.error.includes('Drone FX changed'));
+ assert.equal(requests.length,5,'stale revision rejects before sending a chain preset command');
+ assert.equal(requests.at(-1).action,'chainGet');
+ assert(errors.at(-1).includes('Drone FX changed'),'stale owner mismatch surfaces status feedback');
+ const recovery=api.applyDroneChainPreset(0,'user:10');
+ item=await waitPending('chainGet');
+ item.resolve({ok:true,chain:{...chain(),order:'BQ'},chainRevision:4});
+ item=await waitPending('chainPresetById');
+ assert.equal(item.request.expectedRevision,4,'fresh recovery reads the external revision');
+ item.resolve(nativeReply('BQ',5));
+ assert.equal((await recovery).ok,true,'stale cache clears and next selection recovers');
+ const rejected=api.applyDroneChainPreset(0,'user:10');
+ item=await waitPending('chainGet');item.resolve({ok:true,chain:{...chain(),order:'BQ'},chainRevision:5});
+ item=await waitPending('chainPresetById');item.resolve({ok:false,error:'Unknown chain preset'});
+ const rejectedReply=await rejected;
+ assert.equal(rejectedReply.ok,false);assert.equal(rejectedReply.error,'Unknown chain preset');
+ assert(errors.at(-1).includes('Unknown chain preset'),'native rejection surfaces status feedback');
+ assert.equal(snapshot.drones[0].signalChain,'','rejected recall leaves authoritative chain display unchanged');
+ assert.equal(snapshot.drones[0].chain.order,'','rejected recall leaves snapshot chain untouched');
+ const beforeNoop=requests.length;
+ const disabledReply=await api.applyDroneChainPreset(0,'factory:Vocal Air');
+ assert.equal(disabledReply.ok,false);assert(disabledReply.error.includes('A/B/V'));
+ assert.equal(requests.length,beforeNoop,'disabled factory preset sends no command');
+ assert(errors.at(-1).includes('A/B/V'),'disabled preset rejection surfaces its honest reason');
+ const unknownReply=await api.applyDroneChainPreset(0,'bogus');
+ assert.equal(unknownReply.ok,false);assert.equal(requests.length,beforeNoop,'unknown preset sends no command');
+ console.log('PASS: drone card FX CHAIN preset selector shares factory/user catalog with honest disabled applicability, stable user IDs, placeholder reset, ordered revision-fenced factory/user recall, stale/rejection rollback and reload persistence');
 }).catch(error=>{console.error(error);process.exitCode=1;});

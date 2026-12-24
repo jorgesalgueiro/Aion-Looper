@@ -2236,6 +2236,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(sameDroneChain(snap,reply.base))return {...reply.chain,revision:reply.revision};
                 fxReplies.delete(id);return snap;
             };
+            const cacheDroneFxReply=(id,generation,reply)=>{
+                if(reply?.chain&&Number.isSafeInteger(reply.chainRevision)){
+                    const prior=fxReplies.get(id),snap=current(id)?.chain??null;
+                    const base=prior&&prior.generation===generation&&sameDroneChain(snap,prior.base)?prior.base:snap;
+                    fxReplies.set(id,{generation,chain:reply.chain,revision:reply.chainRevision,base});
+                }
+            };
             const droneFxEntry = (chain,meta) => 'TOF'.includes(meta.letter)
                 ? chain?.drives?.[{T:0,O:1,F:2}[meta.letter]] : chain?.[meta.key === 'eq' ? 'equalizer' : meta.key];
             const droneFxSchema = meta => window.AionEffectUiSchemas?.[{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter] || meta.key];
@@ -2291,11 +2298,87 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
                     const reply=await rpc(request);
                     if(!reply?.ok)throw Error(reply?.error||'Drone effect edit failed');
-                    if(reply.chain&&Number.isSafeInteger(reply.chainRevision)){
-                        const prior=fxReplies.get(id),snap=current(id)?.chain??null;
-                        const base=prior&&prior.generation===generation&&sameDroneChain(snap,prior.base)?prior.base:snap;
-                        fxReplies.set(id,{generation,chain:reply.chain,revision:reply.chainRevision,base});
+                    cacheDroneFxReply(id,generation,reply);
+                    return reply;
+                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
+                fxQueues.set(id,pending);
+                return pending;
+            };
+            // Shared order-only factory/user chain presets for the drone card.
+            // Factory orders the drone cannot render are listed but honestly
+            // marked unavailable; saved user presets route by stable ID and keep
+            // native-exact chain positions, including unsupported metadata letters.
+            const droneChainCodes='BVDTFOCKQAZGH';
+            const droneCanonicalPresetOrder=order=>{
+                const text=String(order??'').toUpperCase();
+                if(!text||text.length>16)return false;
+                for(const letter of text)if(!droneChainCodes.includes(letter))return false;
+                return new Set(text).size===text.length;
+            };
+            const droneChainPresetCatalog=snapshot=>{
+                const entries=[],seen=new Set();
+                const source=Array.isArray(snapshot?.chainPresets)?snapshot.chainPresets:[];
+                for(const preset of source){
+                    if(!preset||preset.kind==='user'||preset.id!=null)continue;
+                    const name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
+                    if(!name)continue;
+                    const canonical=droneCanonicalPresetOrder(order);
+                    const unsupported=[...new Set([...order].filter(letter=>!droneFxByLetter.has(letter)&&droneChainCodes.includes(letter)))];
+                    const reason=!canonical?'unsupported chain order':(unsupported.length?`unsupported effects ${unsupported.join('/')}`:'');
+                    entries.push({kind:'factory',value:'factory:'+name,name,order,label:'[CHAIN] '+name,disabled:!!reason,
+                        title:reason?`Unavailable on drones: ${reason}`:`Chain order only: ${order}; keep current effect settings`});
+                }
+                const userSources=[];
+                if(Array.isArray(snapshot?.mixer?.chainPresets))userSources.push(...snapshot.mixer.chainPresets);
+                for(const preset of source)if(preset&&(preset.kind==='user'||(preset.kind!=='factory'&&preset.id!=null)))userSources.push(preset);
+                for(const preset of userSources){
+                    if(!preset)continue;
+                    const id=Number(preset.id),name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
+                    if(!name||!Number.isInteger(id)||id<1||id>0xfffffffe||seen.has(id))continue;
+                    seen.add(id);
+                    const canonical=droneCanonicalPresetOrder(order);
+                    const reason=canonical?'':'chain needs repeated or unsupported letters';
+                    entries.push({kind:'user',value:'user:'+String(id),id,name,order,label:'[CHAIN] '+name,disabled:!canonical,
+                        title:reason?`Unavailable on drones: ${reason}`:`User chain preset: order only, keep effect settings (${order})`});
+                }
+                return entries;
+            };
+            const syncDroneChainPresetOptions=(select,entries)=>{
+                const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title,entry.disabled]));
+                if(select.dataset.catalogKey===key)return false;
+                select.dataset.catalogKey=key;
+                const placeholder=document.createElement('option');
+                placeholder.value='';placeholder.textContent='-- CHAIN --';
+                select.replaceChildren(placeholder);
+                for(const entry of entries){
+                    const option=document.createElement('option');
+                    option.value=entry.value;option.textContent=entry.label;
+                    option.title=entry.title;option.disabled=entry.disabled;
+                    select.append(option);
+                }
+                return true;
+            };
+            const applyDroneChainPreset=(id,value)=>{
+                const choice=droneChainPresetCatalog(snapshot).find(entry=>entry.value===value);
+                if(!choice){const error='Unknown drone chain preset';notify(error);return Promise.resolve({ok:false,error});}
+                if(choice.disabled){notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
+                const generation=snapshot?.generation;
+                const pending=(fxQueues.get(id)||Promise.resolve()).then(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=droneFxChain(id)?.revision;
+                    const read=await rpc({operation:'drone',action:'chainGet',id});
+                    if(!read?.ok||!Number.isSafeInteger(read.chainRevision)
+                        ||(expected!==undefined&&read.chainRevision!==expected)){
+                        if(expected!==undefined)fxReplies.delete(id);
+                        throw Error(read?.error||'Drone FX changed; retry the edit');
                     }
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request=choice.kind==='factory'
+                        ?{operation:'drone',action:'chainPreset',id,preset:choice.name,expectedRevision:read.chainRevision}
+                        :{operation:'drone',action:'chainPresetById',id,presetId:choice.id,expectedRevision:read.chainRevision};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone chain preset rejected');
+                    cacheDroneFxReply(id,generation,reply);
                     return reply;
                 }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
                 fxQueues.set(id,pending);
@@ -2513,7 +2596,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
                         <button type="button" data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Go to FX Controls">FX CHAIN:</button>
-                        <select disabled title="FX chain presets are not available in the native build" style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset"><option>-- CHAIN --</option></select>
+                        <select data-drone-chain-preset style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset" title="Load chain order only; keep current effect settings"><option value="">-- CHAIN --</option></select>
                         <input type="text" data-drone-chain value="${escapeAttr(d.signalChain)}" style="width:110px;font-size:10px;font-family:monospace;background:#000;color:#0ff;border:1px solid #044;" aria-label="Manual FX Chain">
                         <div data-drone-fx-links style="display:flex;flex-wrap:wrap;gap:5px;flex-basis:100%"></div>
                     </div>
@@ -2565,6 +2648,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     event.target.value = '';
                 });
                 root.querySelector('[data-drone-chain]').addEventListener('change', event => send({ action: 'chainSet', id, order: event.target.value.toUpperCase() }));
+                const chainPreset = root.querySelector('[data-drone-chain-preset]');
+                chainPreset.addEventListener('change', event => {
+                    const select = event.target;
+                    const value = select.value;
+                    select.value = '';
+                    if (value) applyDroneChainPreset(id, value);
+                });
                 const steps = root.querySelector('[data-drone-steps]');
                 const drag = { active: null };
                 steps.addEventListener('pointerdown', event => {
@@ -2650,7 +2740,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
                     else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
                 });
-                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), steps, drag, stepCount: d.stepsCount };
+                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, steps, drag, stepCount: d.stepsCount };
             };
             const rebuild = list => {
                 container.innerHTML = ''; entries.length = 0;
@@ -2668,6 +2758,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);equalizer.unregisterScope(`drone-${id}`);
                 }
                 if (list.length !== builtCount) rebuild(list);
+                const presetCatalog = droneChainPresetCatalog(snapshot);
                 list.forEach((d, i) => {
                     const entry = entries[i]; if (!entry || entry.id !== d.id) return;
                     const p = d.params;
@@ -2694,6 +2785,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         else control.value = p[key];
                     });
                     if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
+                    syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);
                     renderDroneFx(d);renderDroneLinks(d,entry.root);
                     if (entry.stepCount !== d.stepsCount) {
                         entry.steps.innerHTML = Array.from({ length: d.stepsCount }, (_, n) => stepHtml(d, n)).join('');

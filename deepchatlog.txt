@@ -21264,3 +21264,29 @@ ACTIVE ASSIGNMENT: Completed staging-only repair of the deterministic validation
 OUTCOME: Only staged tests/FxNavigationTests.cjs (git diff --cached --name-only = tests/FxNavigationTests.cjs); protected owner/Harmony files untouched and unstaged. No other source/test/DSP/UI edits made.
 VERIFICATION: Coordinator validation status=passed, 28 checks exitCode 0, notRun=[], sourceDrift/inputDrift/runnerDrift all false. Fresh previously blocked checks passed: linux-isolated-project-contracts (604s), processor-sampler-64/128, incremental-full-preset-build, mouse-sampler-64/128, master-record-64/128, master-record-ui, full-preset-ui-64/128, full-preset-standalone. Unchanged exact-snapshot passes reused (cached): frontend-logic, native-ui-smoke, reaper-export-cli/64/128, native-syntax, whitespace, incremental builds, arp contracts, core-project-open, processor-project-64/128. Direct focused run tests/FxNavigationTests.cjs passed (build/validation-repair/fx-navigation-focus-20261224T144359680792Z-c11c7bc3.log).
 REMAINING: Fresh independent HIGH audit of actual diff/audio-state-concurrency risk and guarded commit/push. No package needed.
+AUTHOR: independent audit (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone FX CHAIN preset recall through the existing disabled drone card selector and shared chain-preset catalog
+SOURCE CHECKPOINT: main HEAD 4739a3817614df8ca61af15b7cf7442ef395a1e0 plus the accepted chain-letter FX navigation change
+ACTIVE ASSIGNMENT: Implement the next focused product slice by wiring the existing disabled drone card FX CHAIN selector to the already documented native drone actions chainPreset and chainPresetById. Reuse the existing shared factory/user chain preset catalog and revision-fenced drone command path; keep the current card layout and existing controls, mark inapplicable factory presets honestly, route saved user presets by stable ID, preserve unknown or unsupported chain positions and saved-state compatibility, and keep fail-closed error/status feedback without changing DSP or creating another audio engine.
+ACCEPTANCE CHECKLIST:
+- Preserve loop/input chain navigation, drone individual effect panels, native chainSet/revision fences, exact DSP/PCM and saved state.
+- Add focused production-slice UI and native drone processor 64/128 coverage for factory recall, id-based user recall, placeholder/disabled applicability, rejection/stale rollback, rapid selection ordering, reload persistence and unchanged chain positions/audio.
+- Run affected frontend, native UI smoke and Windows/Linux project/processor checks; retain honest failures.
+- Fresh independent HIGH audit and guarded publish that stages only the reviewed task files; no package and no protected-file changes.
+AUTHOR: implementation candidate (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone FX CHAIN preset recall through the existing disabled drone card selector and shared chain-preset catalog
+SOURCE CHECKPOINT: main HEAD 55f38be plus uncommitted five-file candidate (owner-protected/unrelated working-tree files untouched)
+ACTIVE ASSIGNMENT: COMPLETE as candidate; deterministic validation and fresh independent audit pending.
+OUTCOME:
+- resources/native/looper.js: existing drone card selector now enabled with unchanged layout/placeholder (`-- CHAIN --`). It lists shared factory/user catalog once, disables unsupported/malformed factory orders with honest reasons, routes saved user presets by stable `user:<id>`, clears to placeholder, and sends `chainGet` then revision-fenced `chainPreset`/`chainPresetById` through the shared per-drone FIFO. Rejections/stale revisions fail closed with notify and leave snapshot/chain display unchanged; unsupported metadata positions remain represented by existing links.
+- source/plugin/Processor.cpp: factory `chainPreset` now enforces the same exact canonical order check as `chainPresetById`; no DSP/state schema change.
+- tests/DuskProcessorTests.cpp, tests/FxNavigationTests.cjs, tests/NativeUiSmoke.cjs: focused coverage for factory recall, stable-ID user recall, honest option disabling/placeholder, stale/rejection rollback, rapid ordering, reload persistence, unsupported positions, exact order-only PCM/state, and actual WebView2 interaction.
+CHANGED TASK FILES: resources/native/looper.js; source/plugin/Processor.cpp; tests/DuskProcessorTests.cpp; tests/FxNavigationTests.cjs; tests/NativeUiSmoke.cjs.
+LOCAL EVIDENCE (build/agent-automation/direct-checks/drone-chain-presets-2391ca19/):
+- FrontendTests PASS: frontend-20261224T153638110965Z-d7b6d384.log
+- Native UI smoke actual WebView2 PASS incl. new drone selector assertions and child InputFxLayoutUi: native-ui-smoke-20261224T153653442745Z-2a6c4c42.log
+- Rebuilt aion_dusk_processor_tests + AionLooper_Standalone PASS: build-final-targets-20261224T153204106920Z-eb6c5161.log
+- Direct `--drone 64` / `--drone 128` PASS: drone-final-64-20261224T153909824456Z-daedd251.log; drone-final-128-20261224T153909824856Z-e51061e0.log
+REMAINING: coordinator deterministic mapped validation (project-save 64/128, Linux isolated project contracts, other affected profiles), fresh independent HIGH audit, guarded commit/push. No package/version bump; no Linux or physical hardware/listening claims.

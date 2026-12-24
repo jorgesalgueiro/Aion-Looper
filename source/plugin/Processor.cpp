@@ -9215,7 +9215,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                 order=preset->order;
             }
             next.chain=aion::normalizedSignalChain(order);
-            if(action=="chainPresetById"&&next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
+            if(next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
         }
         if(!aion::validDroneFxSettings(next)){result.setProperty("error","Invalid drone chain settings");return false;}
         // The D ring is prepare-time storage. If the installed ring cannot
