@@ -3,6 +3,7 @@
 (()=>{
  const fields=[['rate','Rate (Beats)',.05,32,.05,4],['depth','Depth',0,1,.01,.7],['phase','Phase',0,1,.01,0]];
  const presets=['default','slow-pan','fast-chop','offset-mid','subtle-sway','tremolo-pulse','wide-drift'];
+ (window.AionEffectUiSchemas ||= {}).zigZ={names:fields.map(field=>field[0]),presets};
  // Regular zigZ panel reused by loop tracks and input FX placements. The
  // target adapter owns the command/state path; this file only presents it.
  window.AionZigZPanel=({target,current})=>{

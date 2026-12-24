@@ -29,7 +29,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
   await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'letter links');
   assert.deepEqual(JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('#native-input-fx-links button')].map(e=>[e.dataset.letter,e.textContent]))`)),
-   [['Q','eQ'],['C','Comp'],['T','disTr'],['F','Fuzz'],['D','Dlay'],['B','revB'],['K','dusK'],['Z','zigZ'],['G','Griz']],'input effect row keeps every regular loop-track label/toggle in regular order, independent of the placed chain');
+   [['Q','eQ'],['C','Comp'],['D','Dlay'],['T','disTr']],'input effect row owns only chain members in chain order with regular labels/toggles');
   assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),4,'placed effects mark exactly their own row toggles');
   assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').maxLength`),256,'input chain field matches loop-track bounded text input');
   assert(await evaluate(`[...document.getElementById('native-input-chain-preset').options].some(o=>o.value==='factory:Vocal Air'&&o.textContent==='[CHAIN] Vocal Air')`),'unsupported factory chain presets are shown honestly, not silently filtered');
@@ -65,20 +65,16 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.deepEqual(nestedA11y.controls.map(item=>item.header),['FX 1 · EQ (Q)','FX 2 · Compressor (C)','FX 3 · Delay (D)','FX 4 · Distortion (T)'],'visible placement headers remain unchanged');
   assert.equal(nestedA11y.eqFirstOption,'Load Preset...','visible EQ preset option text is unchanged');
   assert.deepEqual(nestedA11y.loopTrack,{enabled:null,preset:'EQ Preset',reset:null},'shared loop-track panel markup and existing aria-labels are unchanged');
-  // The regular row is always complete. Toggling an effect that is not in the
-  // chain admits it through the existing four-slot path; a full chain rejects
-  // visibly without evicting an existing placement.
+  // The chain owns membership/order: an omitted effect has no link or toggle,
+  // and only chain members render in numbered slots.
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'Q'})).ok);
-  await wait(`document.getElementById('native-input-fx-chain').value==='Q'`,'single placement before row add');
-  await evaluate(`(()=>{const t=document.querySelector('#native-input-fx-links input[data-placed="false"][data-backend="native:compressor"]');t.checked=true;t.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await wait(`document.getElementById('native-input-fx-chain').value==='QC'`,'row toggle adds an unplaced effect through four-slot admission');
-  assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),2,'added effect becomes a placed row toggle');
+  await wait(`document.getElementById('native-input-fx-chain').value==='Q'&&document.querySelectorAll('#native-input-fx-links .effect-link').length===1&&document.querySelector('#native-input-fx-links button[data-backend="native:eq"]')?.textContent==='eQ'`,'single chain member keeps only its own link');
+  assert.equal(await evaluate(`!!document.querySelector('#native-input-fx-links input[data-backend="native:compressor"]')`),false,'omitted compressor has no link or checkbox');
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
-  await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'full chain before capacity rejection');
-  await evaluate(`(()=>{const t=document.querySelector('#native-input-fx-links input[data-placed="false"][data-backend="native:reverb"]');t.checked=true;t.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await wait(`document.getElementById('native-status')?.textContent.includes('full')`,'capacity rejection is visible');
-  assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').value`),'QCDT','capacity rejection evicts no existing placement');
-  assert.equal(await evaluate(`document.querySelector('#native-input-fx-links input[data-backend="native:reverb"]').checked`),false,'rejected row toggle returns to its native state');
+  await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'full chain before input placement checks');
+  await edit('#native-input-fx-chain','QCDTQ');
+  assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').value`),'QCDT','over-capacity input chain is rejected without truncating existing placements');
+  assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),4,'rejected over-capacity chain keeps exactly its existing toggles');
   // Regular input controls target only their explicit input placement.
   const beforeComp=await evaluate(`AionNative.request({operation:'snapshot'})`);
   const beforeEq=JSON.stringify(beforeComp.mixer.inputs[0].fxSlots.find(fx=>fx.slot===0));
@@ -137,7 +133,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   // Repeated chain rebuilds destroy detached panels and their global window
   // blur/pagehide/slider listeners instead of accumulating them.
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===9&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'empty input FX layout keeps the full regular row');
+  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===0`,'empty input FX layout has no links without chain members');
   await evaluate(`(()=>{const tracked=new Set(['blur','pagehide','pointerup','pointercancel','keyup']);const add=window.addEventListener,remove=window.removeEventListener;const audit=window.__fxListenerAudit={adds:0,removes:0};window.addEventListener=function(type,fn,options){if(tracked.has(type))++audit.adds;return add.call(this,type,fn,options);};window.removeEventListener=function(type,fn,options){if(tracked.has(type))++audit.removes;return remove.call(this,type,fn,options);};window.__fxRestoreListeners=()=>{window.addEventListener=add;window.removeEventListener=remove;};})()`);
   try{
    for(let cycle=0;cycle<4;++cycle){
@@ -153,7 +149,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const beforeClear=await evaluate(`window.__fxListenerAudit.adds-window.__fxListenerAudit.removes`);
     assert(beforeClear>0,'rebuilt panels register global listeners');
     assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===9&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'cleared input FX layout keeps the full regular row');
+    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===0`,'cleared input FX layout has no links without chain members');
     const afterClear=await evaluate(`(()=>{const delta=window.__fxListenerAudit.adds-window.__fxListenerAudit.removes;window.dispatchEvent(new Event('blur'));return {delta,detachedBlur:window.__detachedBlur||0};})()`);
     assert.equal(afterClear.delta,0,'destroyed input panels leave no global window listeners behind');
     assert.equal(afterClear.detachedBlur,0,'detached input panel controls receive no blur work');
@@ -261,7 +257,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.deepEqual(duplicateEqA11y.headers,['FX 1 · EQ (Q)','FX 2 · EQ (Q)'],'duplicate EQ visible headers remain unchanged');
   assert.equal(duplicateEqA11y.visibleLabel,'eQ','duplicate EQ visible toggle label remains unchanged');
   await evaluate(`(()=>{for(const slot of [0,1]){const e=document.querySelector('#native-input-0-fx-'+slot+'-native-eq-enabled');if(!e.checked){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}}})()`);
-  await wait(`document.querySelectorAll('#native-input-fx-links input[data-backend="native:eq"]').length===1&&document.querySelector('#native-input-fx-links input[data-backend="native:eq"]')?.checked===true&&(async()=>{const s=await AionNative.request({operation:'snapshot'});const eq=s.mixer.inputs[0].fxSlots.filter(fx=>fx.backend==='native:eq');return eq.length===2&&eq.every(fx=>fx.enabled);})()`,'duplicate EQ placements enabled');
+  await wait(`document.querySelectorAll('#native-input-fx-links input[data-backend="native:eq"]').length===2&&[...document.querySelectorAll('#native-input-fx-links input[data-backend="native:eq"]')].every(t=>t.checked===true)&&(async()=>{const s=await AionNative.request({operation:'snapshot'});const eq=s.mixer.inputs[0].fxSlots.filter(fx=>fx.backend==='native:eq');return eq.length===2&&eq.every(fx=>fx.enabled);})()`,'duplicate EQ placements enabled');
   await edit('#native-input-0-fx-0-sel_eq','Drums');
   await edit('#native-input-0-fx-1-sel_eq','Bass');
   await wait(`document.querySelector('#native-input-0-fx-0-state')?.textContent==='ACTIVE · Drums'&&document.querySelector('#native-input-0-fx-1-state')?.textContent==='ACTIVE · Bass'&&document.querySelector('#native-input-0-fx-0-state')?.getAttribute('aria-label')==='Input 0 FX placement 1 ACTIVE · Drums'&&document.querySelector('#native-input-0-fx-1-state')?.getAttribute('aria-label')==='Input 0 FX placement 2 ACTIVE · Bass'&&document.getElementById('native-input-fx-scope-active-count')?.title.includes('FX 1 Q: Drums')&&document.getElementById('native-input-fx-scope-active-count')?.title.includes('FX 2 Q: Bass')&&document.getElementById('native-input-fx-scope-active-count')?.getAttribute('aria-label')===document.getElementById('native-input-fx-scope-active-count')?.title&&document.getElementById('native-input-fx-scope-active-count')?.title===document.getElementById('native-input-fx-scope-active-count')?.title&&document.getElementById('native-input-fx-scope-active-count')?.getAttribute('aria-label')===document.getElementById('native-input-fx-scope-active-count')?.title`,'duplicate EQ stored presets shown independently in headers, tooltips and accessible names');

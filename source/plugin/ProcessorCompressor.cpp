@@ -74,9 +74,19 @@ void AionProcessor::compressorSnapshot(juce::DynamicObject& object,unsigned trac
 bool AionProcessor::compressorRequest(const juce::var& request,juce::DynamicObject& result){
     const auto fail=[&](const char* why){result.setProperty("error",why);return false;};
     std::lock_guard guard(midiSettingsMutex);
-    const auto id=request.getProperty("track",{});if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(compressorSettings.size()))return fail("Invalid Compressor track");
-    const auto track=static_cast<unsigned>(static_cast<int>(id));auto next=compressorSettings[track];
     const auto action=request.getProperty("action","get").toString();
+    const auto droneId=request.getProperty("droneId",{});
+    unsigned track=0;
+    auto next=compressorSettings[0];
+    if(!droneId.isVoid()){
+        if(!droneId.isInt()||static_cast<int>(droneId)<0||static_cast<unsigned>(static_cast<int>(droneId))>=droneSession.count
+            ||(action!="get"&&action!="curve"))return fail("Invalid drone Compressor read target");
+        next=droneSession.drones[static_cast<unsigned>(static_cast<int>(droneId))].render.fx.compressor;
+    }else{
+        const auto id=request.getProperty("track",{});
+        if(!id.isInt()||static_cast<int>(id)<0||static_cast<unsigned>(static_cast<int>(id))>=compressorSettings.size())return fail("Invalid Compressor track");
+        track=static_cast<unsigned>(static_cast<int>(id));next=compressorSettings[track];
+    }
     if(action=="get"){result.setProperty("compressor",settingsValue(next));return true;}
     if(action=="curve"){
         juce::Array<juce::var> points;points.ensureStorageAllocated(321);

@@ -3,16 +3,17 @@
 (()=>{
  const fields=[['time','Time',.01,4,.01],['repetitions','Reps',0,10,1],['damp','Damp',200,20000,100],['mix','Mix',0,1,.01],['panSpeed','Pan Spd',0,5,.1],['panDepth','Pan Dpt',0,1,.1]];
  const presets=['default','slapback','dotted8th','dub','infinite','ping-pong','short-ambience','tape-echo','rhythmic'];
+ (window.AionEffectUiSchemas ||= {}).delay={names:[...fields.map(field=>field[0]),'sync'],presets};
  // Focus alone never owns a selector. Protect only the newest queued/in-flight
  // local repeat gesture; native commands keep their existing bounded lifetime.
  window.AionDelayRepeatIntent=class {
   constructor({now=Date.now}={}){this.now=now;this.intent=null;}
-  choose(track,snapshot,request){this.intent={track,request,generation:snapshot.generation,epoch:snapshot.tracks[track].clearEpoch,deadline:this.now()+3000,started:false};}
+  choose(track,snapshot,request,epoch=snapshot.tracks[track].clearEpoch){this.intent={track,request,generation:snapshot.generation,epoch,deadline:this.now()+3000,started:false};}
   start(request){if(this.intent?.request===request)this.intent.started=true;}
   settle(request){if(this.intent?.request===request)this.clear();}
   clear(){this.intent=null;}
-  owns(track,snapshot){const p=this.intent;if(!p)return false;
-   if(p.track!==track||p.generation!==snapshot.generation||p.epoch!==snapshot.tracks[track].clearEpoch||(!p.started&&this.now()>p.deadline)){this.clear();return false;}
+  owns(track,snapshot,epoch=snapshot.tracks[track].clearEpoch){const p=this.intent;if(!p)return false;
+   if(p.track!==track||p.generation!==snapshot.generation||p.epoch!==epoch||(!p.started&&this.now()>p.deadline)){this.clear();return false;}
    return true;
   }
  };
@@ -50,7 +51,7 @@
    const snapshot=current(),owner=target.repeatOwner?.(snapshot);if(!owner)return;
    const request={action:'repeats',repeatMode:mode.value,repeatCount:Number(count.value)};
    if(target.onEdit)target.onEdit();
-   repeatIntent.choose(owner.track,snapshot,request);
+   repeatIntent.choose(owner.track,snapshot,request,owner.epoch);
    target.dispatchCommand(request,'delay:repeats');
   };
   mode.addEventListener('change',repeats);count.addEventListener('change',repeats);
@@ -67,14 +68,14 @@
    const owner=target.identity(s),ownerChanged=owner!==lastOwner;
    if(ownerChanged){lastOwner=owner;presetRejected=null;}
    const exactRepeats=target.capabilities?.exactRepeats!==false;
-   const track=target.loopTrack?target.loopTrack():null;
+   const repeatOwner=target.repeatOwner?.(s)||null,track=repeatOwner?repeatOwner.track:null;
    const forcePreset=presetRejected===owner,ready=target.ready(s),disabled=target.kind==='input'&&!ready;
    titleEl.textContent=target.label(s);
    enabled.checked=!!settings.enabled;enabled.disabled=disabled;
    preset.disabled=disabled;
    if(target.syncField?target.syncField(preset,ownerChanged,forcePreset):true)preset.value=settings.preset??'';
    if(exactRepeats){
-    if(track!==null&&!repeatIntent.owns(track,s)){mode.value=settings.repeatMode??'feedback';count.value=String(settings.repeatCount??1);}
+    if(track!==null&&!repeatIntent.owns(track,s,repeatOwner?.epoch)){mode.value=settings.repeatMode??'feedback';count.value=String(settings.repeatCount??1);}
     else if(track===null){mode.value=settings.repeatMode??'feedback';count.value=String(settings.repeatCount??1);}
     count.disabled=mode.value!=='exact';
    }else{

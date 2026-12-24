@@ -64,7 +64,8 @@ bool AionProcessor::driveRequest(const juce::var& request,juce::DynamicObject& r
  if(action=="get"){
   result.setProperty("drive",value(kind,s));result.setProperty("schema",1);
   juce::Array<juce::var> controls,presets;
-  for(const auto& c:aion::driveControls(kind))if(!c.name.empty()){auto* item=new juce::DynamicObject;item->setProperty("name",text(c.name));item->setProperty("initial",c.initial);item->setProperty("min",c.minimum);item->setProperty("max",c.maximum);item->setProperty("step",c.step);controls.add(juce::var(item));}
+  const auto controlsForKind=aion::driveControls(kind);
+  for(unsigned p=0;p<controlsForKind.size();++p){const auto& c=controlsForKind[p];if(c.name.empty())continue;auto* item=new juce::DynamicObject;item->setProperty("name",text(c.name));item->setProperty("index",static_cast<int>(p));item->setProperty("initial",c.initial);item->setProperty("min",c.minimum);item->setProperty("max",c.maximum);item->setProperty("step",c.step);controls.add(juce::var(item));}
   for(const auto& p:aion::drivePresets(kind))presets.add(text(p.name));
   result.setProperty("controls",controls);result.setProperty("presets",presets);return true;
  }

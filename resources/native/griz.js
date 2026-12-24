@@ -3,6 +3,7 @@
 (()=>{
  const fields=[['rate','Rate',.1,20,.1,4],['wave','Wave',0,3,1,1],['depth','Depth',0,1,.01,.8],['bias','Bias',0,1,.01,.5],['drive','Drive',1,50,.1,10],['vcfMode','Mode',0,2,1,0],['makeup','Makeup',0,4,.1,1],['slewLimit','Slew',0,1,.01,0],['mix','Mix',0,1,.01,1]];
  const presets=['default','slow-grind','fast-chop','bandpass-sweep','stutter','vinyl-crackle'];
+ (window.AionEffectUiSchemas ||= {}).griz={names:fields.map(field=>field[0]),presets};
  window.AionGrizPanel=({target,current})=>{
   const doc=target.document||document;
   const id=name=>target.id?target.id(name):name;

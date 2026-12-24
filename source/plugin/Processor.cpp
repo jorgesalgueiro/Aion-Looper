@@ -9081,7 +9081,12 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
     if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
-        if(action=="chainGet"){result.setProperty("chain",droneChainValue(settings.fx));return true;}
+        if(action=="chainGet"){result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));return true;}
+        const auto expected=request.getProperty("expectedRevision",{});
+        if(!expected.isVoid()&&(!(expected.isInt()||expected.isInt64())||static_cast<juce::int64>(expected)<0
+            ||static_cast<juce::int64>(expected)!=static_cast<juce::int64>(settings.fx.revision))){
+            result.setProperty("error","Drone FX changed; retry the edit");return false;
+        }
         if(pendingDroneDelay[id].active){result.setProperty("error","Wait for the drone delay replacement");return false;}
         auto next=settings.fx;
         if(action=="chainReset"){
@@ -9128,12 +9133,17 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                     }
                     return true;
                 };
+                const auto resetValue=request.getProperty("reset",false);
+                if(!resetValue.isBool()){result.setProperty("error","Expected effect reset boolean");return false;}
+                const bool reset=static_cast<bool>(resetValue);
                 int preset=0;
                 if(effect=="equalizer"||effect=="eq"){
+                    if(reset){next.equalizer.values=aion::eqDefaults();next.equalizer.preset=0;}
                     if(!enabled(next.equalizer.enabled)||!presetId(preset)||!values(next.equalizer.values)){result.setProperty("error","Invalid equalizer edit");return false;}
                     if(preset){if(preset>static_cast<int>(aion::eqPresetNames.size())){result.setProperty("error","Unknown equalizer preset");return false;}next.equalizer.values=aion::eqPresetValues(static_cast<unsigned>(preset));next.equalizer.preset=static_cast<std::uint8_t>(preset);}
                     else if(!request.getProperty("values",{}).isVoid())next.equalizer.preset=0;
                 }else if(effect=="compressor"||effect=="comp"){
+                    if(reset){next.compressor.values=aion::compressorDefaults();next.compressor.preset=0;}
                     if(!enabled(next.compressor.enabled)||!presetId(preset)||!values(next.compressor.values)){result.setProperty("error","Invalid compressor edit");return false;}
                     if(preset){if(!aion::compressorPreset(static_cast<unsigned>(preset),next.compressor.values)){result.setProperty("error","Unknown compressor preset");return false;}next.compressor.preset=static_cast<std::uint8_t>(preset);}
                     else if(!request.getProperty("values",{}).isVoid())next.compressor.preset=0;
@@ -9146,22 +9156,27 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                         index=static_cast<unsigned>(static_cast<int>(indexValue));
                     }
                     auto& drive=next.drives[index];
+                    if(reset){drive.values=aion::driveDefaults(static_cast<aion::DriveKind>(index)).values;drive.preset=0;}
                     if(!enabled(drive.enabled)||!presetId(preset)||!values(drive.values)){result.setProperty("error","Invalid drive edit");return false;}
                     if(preset){if(!aion::applyDrivePreset(static_cast<aion::DriveKind>(index),drive,static_cast<unsigned>(preset))){result.setProperty("error","Unknown drive preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())drive.preset=0;
                 }else if(effect=="dusk"){
+                    if(reset){next.dusk.values=aion::duskDefaults();next.dusk.preset=0;}
                     if(!enabled(next.dusk.enabled)||!presetId(preset)||!values(next.dusk.values)){result.setProperty("error","Invalid dusk edit");return false;}
                     if(preset){if(!aion::applyDuskPreset(next.dusk,static_cast<unsigned>(preset))){result.setProperty("error","Unknown dusk preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())next.dusk.preset=0;
                 }else if(effect=="zigZ"){
+                    if(reset){next.zigZ.values=aion::zigZDefaults();next.zigZ.preset=0;}
                     if(!enabled(next.zigZ.enabled)||!presetId(preset)||!values(next.zigZ.values)){result.setProperty("error","Invalid zigZ edit");return false;}
                     if(preset){if(!aion::applyZigZPreset(next.zigZ,static_cast<unsigned>(preset))){result.setProperty("error","Unknown zigZ preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())next.zigZ.preset=0;
                 }else if(effect=="griz"){
+                    if(reset){next.griz.values=aion::grizDefaults();next.griz.preset=0;}
                     if(!enabled(next.griz.enabled)||!presetId(preset)||!values(next.griz.values)){result.setProperty("error","Invalid griz edit");return false;}
                     if(preset){if(!aion::applyGrizPreset(next.griz,static_cast<unsigned>(preset))){result.setProperty("error","Unknown griz preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())next.griz.preset=0;
                 }else if(effect=="delay"){
+                    if(reset){next.delay.values=aion::delayDefaults();next.delay.preset=0;}
                     if(!enabled(next.delay.enabled)||!presetId(preset)||!values(next.delay.values)){result.setProperty("error","Invalid delay edit");return false;}
                     if(preset){if(!aion::applyDelayPreset(next.delay,static_cast<unsigned>(preset))){result.setProperty("error","Unknown delay preset");return false;}}
                     else if(!request.getProperty("values",{}).isVoid())next.delay.preset=0;
@@ -9217,7 +9232,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             deferredDroneDelay[id].active=false; // This edit supersedes a saved restore.
             droneDelayServicePending.store(true,std::memory_order_release);
             result.setProperty("queued",true);
-            result.setProperty("chain",droneChainValue(settings.fx));
+            result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));
             return true;
         }
         next.revision=++droneSession.chainRevision;
@@ -9227,7 +9242,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         model.signalChain=juce::String::fromUTF8(settings.fx.chain.codes.data(),static_cast<int>(settings.fx.chain.size));
         model.fxStateMask=static_cast<int>(droneFxMask(settings.fx));
         publishDroneSettings();
-        result.setProperty("chain",droneChainValue(settings.fx));
+        result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));
         return true;
     }
     if(action=="param"){

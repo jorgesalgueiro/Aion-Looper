@@ -43,6 +43,7 @@
   module.addEventListener('keydown',e=>e.stopPropagation());
   rpc({operation:'drive',track:0,effect:name,action:'get'}).then(reply=>{
    if(!alive)return;if(!reply.ok||reply.schema!==1||!Array.isArray(reply.controls)||reply.controls.length>5||!Array.isArray(reply.presets)||reply.presets.length>17)throw Error(reply.error||'Invalid drive control schema');
+   (window.AionEffectUiSchemas ||= {})[name]={names:reply.controls.map(c=>c.name),indices:reply.controls.map((c,position)=>Number.isInteger(c.index)&&c.index>=0&&c.index<5?c.index:position),presets:reply.presets,defaults:reply.controls.map(c=>c.initial)};
    for(const title of reply.presets)preset.add(new Option(title,title));
    for(const control of reply.controls){
     const p=control.name;if(typeof p!=='string'||!['initial','min','max','step'].every(k=>Number.isFinite(control[k])))throw Error('Invalid drive control');

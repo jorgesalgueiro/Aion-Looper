@@ -83,11 +83,28 @@ void AionProcessor::equalizerSnapshot(juce::DynamicObject& object,unsigned track
 bool AionProcessor::equalizerRequest(const juce::var& request,juce::DynamicObject& result){
     const auto fail=[&](const char* why){result.setProperty("error",why);return false;};
     std::lock_guard guard(midiSettingsMutex);
-    const auto id=request.getProperty("track",{});if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(eqSettings.size()))return fail("Invalid EQ track");
-    const auto track=static_cast<unsigned>(static_cast<int>(id));auto next=eqSettings[track];
     const auto action=request.getProperty("action","get").toString();
+    const auto droneId=request.getProperty("droneId",{});
+    unsigned track=0;
+    auto next=eqSettings[0];
+    if(!droneId.isVoid()){
+        if(!droneId.isInt()||static_cast<int>(droneId)<0||static_cast<unsigned>(static_cast<int>(droneId))>=droneSession.count
+            ||(action!="get"&&action!="curve"))return fail("Invalid drone EQ read target");
+        next=droneSession.drones[static_cast<unsigned>(static_cast<int>(droneId))].render.fx.equalizer;
+    }else{
+        const auto id=request.getProperty("track",{});
+        if(!id.isInt()||static_cast<int>(id)<0||static_cast<unsigned>(static_cast<int>(id))>=eqSettings.size())return fail("Invalid EQ track");
+        track=static_cast<unsigned>(static_cast<int>(id));next=eqSettings[track];
+    }
     if(action=="get"){result.setProperty("equalizer",settingsValue(next));return true;}
     if(action=="curve"){
+        if(!request.getProperty("band",{}).isVoid()||!request.getProperty("edge",{}).isVoid()){
+            const auto band=request.getProperty("band",{});double edge=0;float q=0;
+            if(!band.isInt()||static_cast<int>(band)<1||static_cast<int>(band)>6||!numeric(request.getProperty("edge",{}),edge)
+                ||!aion::eqPeakQ(next.values[3+3*static_cast<unsigned>(static_cast<int>(band)-1)],edge,latest.sampleRate,q))
+                return fail("Invalid EQ bandwidth edge");
+            result.setProperty("bandwidthQ",q);
+        }
         aion::Equalizer curve;if(!curve.prepare(latest.sampleRate,next.values))return fail("EQ curve unavailable");
         constexpr unsigned count=256;const double maximum=std::min(22000.0,latest.sampleRate*.5*(1-1e-6));
         juce::Array<juce::var> points,ranges;points.ensureStorageAllocated(count);

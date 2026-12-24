@@ -3,6 +3,7 @@
 (()=>{
  const fields=[['time','Time',10,5000,10,1500],['grainMix','Grain',0,1,.01,.2],['grainSize','Size',.01,1,.01,.5],['haunt','Haunt',0,880,1,0],['shimmer','Shimmer',0,1,.01,0],['verbMix','Verb',0,1,.01,.4],['panSpeed','Pan Hz',0,5,.1,0],['panDepth','Pan Depth',0,1,.1,.8]];
  const presets=['default','shimmer-pad','ghost-choir','horror-drone','glitch-verb','deep-space','eerie-whisper','frozen-texture'];
+ (window.AionEffectUiSchemas ||= {}).dusk={names:fields.map(field=>field[0]),presets};
  window.AionDuskPanel=({target,current})=>{
   const doc=target.document||document;
   const id=name=>target.id?target.id(name):name;

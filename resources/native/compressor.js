@@ -6,6 +6,7 @@
  const fields=[['Thr',-100,0,1],['Rat',1,20,.1],['Knee',0,40,1],['Att',0,1,.001],['Rel',.01,1,.01],['Gain',0,20,.1],['Mix',0,1,.01]];
  const defaults=[-16,4,10,.01,.15,2,1];
  const presets=['default','modern','drums','guitar','vocals','soft','hard','sustain','parallel-crush','gentle-glide','snap'];
+ (window.AionEffectUiSchemas ||= {}).compressor={names,presets,defaults};
  window.AionCompressorPanel=({target,rpc,current,notify})=>{
   const doc=target.document||document;
   const id=name=>target.id?target.id(name):name;

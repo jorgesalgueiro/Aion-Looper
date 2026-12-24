@@ -74,9 +74,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         inputFxPanel.dataset.fxScope='input';
         inputFxPanel.dataset.inputId='0';
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
-        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span><button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button></div>
+        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS</span><span style="font-size:10px"></span><button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button></div>
             <div class="module-content">
-            <div class="mixer-label">INPUT 0 · SHARED REGULAR EFFECT CONTROLS (USE THE INPUT STRIP CHAIN, LINKS AND PRESETS)</div>
+            <div class="mixer-label"></div>
             <label class="input-fx-scope-chain-preset">CHAIN PRESET <select id="native-input-fx-scope-chain-preset" aria-label="Input 0 FX scope chain preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select></label>
             <div id="native-input-fx-panels" class="input-fx-panels"></div>
             <details class="input-fx-library" open>
@@ -1185,6 +1185,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             wrapper.append(header,mount);
             const target=createInputFxTarget(meta,slot);target.mount=mount;
             const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
+            window.AionFxNavigation?.addReturn(panel.module,()=>input,'Return to Input 0');
             labelInputFxPlacementControls(wrapper,meta,slot);
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
@@ -1366,22 +1367,33 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 :inputFxChainTitle(inputFxCatalog);
             if(inputFxChain.title!==chainTitle)inputFxChain.title=chainTitle;
             if(inputFxMixinLink){const mixin=`mixin time: ${fxMixTimeSel?.value||'2s'}`;if(inputFxMixinLink.textContent!==mixin)inputFxMixinLink.textContent=mixin;}
-            const key=JSON.stringify(unknown.map(item=>[item.fx.slot,item.fx.backend]));
+            const key=JSON.stringify(list.map(fx=>[fx.slot,fx.backend]));
             if(key!==inputFxLinkKey){
                 inputFxLinkKey=key;inputFxLinks.replaceChildren();
-                // Same regular toggle/link row for every catalog effect, present
-                // regardless of what the chain currently holds. The regular
-                // Reverse toggle remains loop-only.
-                for(const meta of inputFxOrderedCatalog){
-                    const toggleMeta=inputFxToggleMeta(meta);
+                // The chain owns membership/order; bypass never removes a link.
+                // Unknown native placements stay in their exact slot position.
+                for(const fx of list){
+                    const meta=inputFxMetaByBackend[fx.backend];
                     const holder=document.createElement('span');holder.className='input-fx-link';
-                    holder.style.color=toggleMeta.color;holder.dataset.effectKey=meta.key;
+                    if(!meta){
+                        holder.style.color='#f66';holder.dataset.unavailable='true';holder.dataset.slot=String(fx.slot);
+                        const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;toggle.dataset.backend=fx.backend;
+                        toggle.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
+                        toggle.title=`Unknown effect ${fx.backend}; preserved`;
+                        const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent='?';link.disabled=true;
+                        link.dataset.backend=fx.backend;link.dataset.letter='';link.dataset.unavailable='true';
+                        link.title=`Unknown effect backend ${fx.backend}; preserved`;
+                        link.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
+                        holder.append(toggle,link);inputFxLinks.append(holder);continue;
+                    }
+                    const toggleMeta=inputFxToggleMeta(meta);
+                    holder.style.color=toggleMeta.color;holder.dataset.effectKey=meta.key;holder.dataset.slot=String(fx.slot);
                     const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.backend=meta.backend;
                     const link=document.createElement('button');link.type='button';link.className='effect-link';
                     link.textContent=toggleMeta.label;link.dataset.backend=meta.backend;link.dataset.letter=String(meta.letter);
                     toggle.addEventListener('change',async()=>{
                         if(!inputFxActive||!enabled()){syncInputFxStrip(inputFxActive);return;}
-                        const placed=inputFxPlacement(meta.backend);
+                        const placed=inputFxEntry(fx.slot,meta.backend);
                         if(placed)await setInputFxEnabled(placed.slot,meta.backend,toggle.checked);
                         else if(toggle.checked){
                             inputFxAddIntents.set(meta.backend,true);
@@ -1392,36 +1404,23 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         document.getElementById('native-fx-tab-input-0')?.click();
                     });
                     link.addEventListener('click',()=>{
-                        const placed=inputFxPlacement(meta.backend);
+                        const placed=inputFxEntry(fx.slot,meta.backend);
                         if(placed)openInputFxTarget(inputFxPanelsBySlot.get(placed.slot));
                     });
-                    holder.append(toggle,link);inputFxLinks.append(holder);
-                }
-                // Unknown native placements keep an honest, non-navigable entry.
-                for(const {fx} of unknown){
-                    const holder=document.createElement('span');holder.className='input-fx-link';
-                    holder.style.color='#f66';holder.dataset.unavailable='true';
-                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;toggle.dataset.backend=fx.backend;
-                    toggle.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
-                    toggle.title=`Unknown effect ${fx.backend}; preserved`;
-                    const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent='?';link.disabled=true;
-                    link.dataset.backend=fx.backend;link.dataset.letter='';link.dataset.unavailable='true';
-                    link.title=`Unknown effect backend ${fx.backend}; preserved`;
-                    link.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
                     holder.append(toggle,link);inputFxLinks.append(holder);
                 }
             }
             for(const holder of inputFxLinks.children){
                 const toggle=holder.children[0],link=holder.children[1];
                 if(holder.dataset.unavailable==='true'){
-                    const fx=list.find(item=>item.backend===toggle.dataset.backend);
+                    const fx=list.find(item=>item.slot===Number(holder.dataset.slot)&&item.backend===toggle.dataset.backend);
                     holder.dataset.placed=fx?'unknown':'false';
                     toggle.dataset.placed=holder.dataset.placed;link.dataset.placed=holder.dataset.placed;
                     if(fx)toggle.checked=!!fx.enabled;
                     continue;
                 }
                 const meta=inputFxMetaByBackend[toggle.dataset.backend];
-                const placed=inputFxPlacement(meta.backend);
+                const placed=inputFxEntry(Number(holder.dataset.slot),meta.backend);
                 if(placed)inputFxAddIntents.delete(meta.backend);
                 holder.dataset.placed=placed?'true':'false';
                 const checked=placed?inputFxEffectiveEnabled(placed.slot,meta.backend,!!placed.enabled):!!inputFxAddIntents.get(meta.backend);
@@ -2169,7 +2168,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             // Chain letters are the native routing codes: Dusk is K, not D.
             const fxTarget = letter => {
-                const named = { Q: 'equalizer', C: 'compressor', K: 'dusk', Z: 'zigZ', G: 'griz' }[letter];
+                const named = { Q: 'equalizer', C: 'compressor', D: 'delay', K: 'dusk', Z: 'zigZ', G: 'griz' }[letter];
                 if (named) return { effect: named };
                 const index = { T: 0, O: 1, F: 2 }[letter];
                 return index === undefined ? null : { effect: 'drive', index };
@@ -2180,7 +2179,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const entry = target.index === undefined ? chain?.[target.effect] : chain?.drives?.[target.index];
                 return !!entry?.enabled;
             };
-            const defaultRouting = 'QCATFODBVKZG';
             // One exact chain-toggle request per supported drone effect letter. The
             // displayed order travels with the toggle so the effect is actually
             // routed, and enabling appends a missing letter within the 16-slot bound.
@@ -2192,7 +2190,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if (target.index !== undefined) request.index = target.index;
                 let routing = String(order || '');
                 if (enabled) {
-                    if (!routing) routing = defaultRouting;
                     if (!routing.includes(letter) && routing.length < 16) routing += letter;
                 }
                 if (routing) request.order = routing;
@@ -2222,6 +2219,206 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const send = request => rpc({ operation: 'drone', ...request })
                 .then(reply => { if (!reply.ok) throw Error(reply.error || 'Drone command failed'); return reply; })
                 .catch(e => notify(e.message));
+            // Drone targets provision the SAME regular panels as loop/input FX.
+            const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFKZG'.includes(meta.letter))
+                .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
+            const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
+            const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
+            const sameDroneChain = (left,right) => JSON.stringify(left??null) === JSON.stringify(right??null);
+            const droneFxChain = id => {
+                const snap=current(id)?.chain??null,reply=fxReplies.get(id);
+                if(!reply)return snap;
+                if(reply.generation!==snapshot?.generation){fxReplies.delete(id);return snap;}
+                // Once the polled snapshot reflects the accepted reply, stop
+                // caching it. A reply still newer than its base snapshot is used
+                // until then; any other snapshot is an external owner change.
+                if(sameDroneChain(snap,reply.chain)){fxReplies.delete(id);return snap;}
+                if(sameDroneChain(snap,reply.base))return {...reply.chain,revision:reply.revision};
+                fxReplies.delete(id);return snap;
+            };
+            const droneFxEntry = (chain,meta) => 'TOF'.includes(meta.letter)
+                ? chain?.drives?.[{T:0,O:1,F:2}[meta.letter]] : chain?.[meta.key === 'eq' ? 'equalizer' : meta.key];
+            const droneFxSchema = meta => window.AionEffectUiSchemas?.[{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter] || meta.key];
+            const droneFxIndex=(schema,position,length)=>{
+                if(!schema||!Array.isArray(schema.names)||position<0||position>=schema.names.length)return -1;
+                const index=Array.isArray(schema.indices)?schema.indices[position]:position;
+                return Number.isInteger(index)&&index>=0&&index<length?index:-1;
+            };
+            const droneFxRequest = (id,meta,action,data={}) => {
+                const generation=snapshot?.generation;
+                const pending=(fxQueues.get(id)||Promise.resolve()).then(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=droneFxChain(id)?.revision;
+                    const read=await rpc({operation:'drone',action:'chainGet',id});
+                    if(read?.chain)read.chain={...read.chain,revision:read.chainRevision};
+                    if(!read?.ok||!Number.isSafeInteger(read.chain?.revision)
+                        ||(expected!==undefined&&read.chain.revision!==expected)){
+                        if(expected!==undefined)fxReplies.delete(id);
+                        throw Error(read?.error||'Drone FX changed; retry the edit');
+                    }
+                    const settings=droneFxEntry(read.chain,meta),schema=droneFxSchema(meta);
+                    if(!settings)throw Error('Drone effect controls are not ready');
+                    const request={operation:'drone',action:'chainSet',id,expectedRevision:read.chain.revision,
+                        effect:meta.key==='eq'?'equalizer':meta.key};
+                    if('TOF'.includes(meta.letter)){request.effect='drive';request.index={T:0,O:1,F:2}[meta.letter];}
+                    if(action==='toggle')request.enabled=!settings.enabled;
+                    else if(action==='enable')request.enabled=!!data.enabled;
+                    else if(action==='reset')request.reset=true;
+                    else if(action==='preset'){
+                        if(!schema||!Array.isArray(schema.presets))throw Error('Drone effect controls are not ready');
+                        const index=schema.presets.indexOf(data.preset);
+                        if(index<0)throw Error('Unknown drone effect preset');
+                        request.preset=index+1;
+                    }else if(action==='repeats'){
+                        request.repeatMode=data.repeatMode;request.repeatCount=data.repeatCount;
+                    }else{
+                        if(!schema||!Array.isArray(schema.names))throw Error('Drone effect controls are not ready');
+                        let patch=data.values || (data.parameter!==undefined?{[data.parameter]:Number(data.value)}:{});
+                        if(action==='width'){
+                            const curve=await rpc({operation:'equalizer',action:'curve',droneId:id,band:data.band,edge:data.edge});
+                            if(!curve?.ok||!Number.isFinite(curve.bandwidthQ))throw Error(curve?.error||'EQ bandwidth unavailable');
+                            patch={[`p${data.band}Q`]:curve.bandwidthQ};
+                        }else if(action!=='set')throw Error('Unknown drone effect action');
+                        if(!Array.isArray(settings.values))throw Error('Invalid drone effect values');
+                        const values=[...settings.values];
+                        for(const [key,value]of Object.entries(patch)){
+                            const index=droneFxIndex(schema,schema.names.indexOf(key),values.length);
+                            if(index<0||!Number.isFinite(Number(value)))throw Error('Invalid drone effect parameter');
+                            values[index]=Number(value);
+                        }
+                        request.values=values;
+                    }
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone effect edit failed');
+                    if(reply.chain&&Number.isSafeInteger(reply.chainRevision)){
+                        const prior=fxReplies.get(id),snap=current(id)?.chain??null;
+                        const base=prior&&prior.generation===generation&&sameDroneChain(snap,prior.base)?prior.base:snap;
+                        fxReplies.set(id,{generation,chain:reply.chain,revision:reply.chainRevision,base});
+                    }
+                    return reply;
+                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
+                fxQueues.set(id,pending);
+                return pending;
+            };
+            const droneFxTarget=(id,meta,mount)=>({
+                kind:'drone',key:meta.key,document,mount,id:name=>`native-drone-${id}-${meta.letter}-${name}`,
+                variant:{name:{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter],code:meta.letter,color:meta.color},
+                capabilities:{presets:true,exactRepeats:true},
+                identity:s=>`${s?.generation}:${id}`,
+                label:()=>`${current(id)?.name||`Drone ${id+1}`} — ${meta.name} (${meta.letter})`,
+                state:()=>{
+                    const entry=droneFxEntry(droneFxChain(id),meta),schema=droneFxSchema(meta);
+                    if(!entry||!schema||!Array.isArray(schema.names)||!Array.isArray(entry.values))return null;
+                    const values=Object.fromEntries(schema.names.map((name,position)=>{
+                        const index=droneFxIndex(schema,position,entry.values.length);
+                        return [name,index<0?0:entry.values[index]];
+                    }));
+                    return {...entry,preset:Array.isArray(schema.presets)?schema.presets[entry.preset-1]||'':'',values};
+                },
+                ready:s=>!!s?.audioReady,
+                dispatch:(action,data)=>droneFxRequest(id,meta,action,data),
+                dispatchCommand:request=>droneFxRequest(id,meta,'repeats',request),
+                repeatOwner:s=>{
+                    if(!s?.audioReady)return null;
+                    const chain=current(id)?.chain;
+                    return chain?{track:id,epoch:JSON.stringify(chain)}:null;
+                },
+                toggle:element=>droneFxRequest(id,meta,'enable',{enabled:element.checked}),
+                curve:meta.key==='eq'||meta.key==='compressor'?()=>rpc({operation:meta.key==='eq'?'equalizer':'compressor',action:'curve',droneId:id}):undefined,
+                midiBound:()=>false,
+                syncField:()=>true
+            });
+            const renderDroneFx=d=>{
+                let scope=fxScopes.get(d.id);
+                if(!scope){
+                    const mount=document.createElement('div');mount.className='effects-grid';mount.style.cssText='grid-column:1 / -1;display:none';
+                    mount.dataset.fxScope='drone';mount.dataset.droneId=String(d.id);
+                    document.getElementById('fx-controls-container').append(mount);
+                    const empty=document.createElement('p');empty.textContent='No effects in chain';mount.append(empty);
+                    scope={mount,empty,panels:new Map(),renderedOrder:null};fxScopes.set(d.id,scope);
+                }
+                equalizer.registerScope(`drone-${d.id}`,d.name||`Drone ${d.id+1}`,scope.mount);
+                const order=String(d.signalChain??d.chain?.order??'');
+                const letters=[...new Set(order)].filter(letter=>droneFxByLetter.has(letter));
+                const emptyText=order&&!letters.length?'No supported effects in this chain; chain positions are preserved':'No effects in chain';
+                if(scope.empty.textContent!==emptyText)scope.empty.textContent=emptyText;
+                let changed=false;
+                for(const [letter,panel]of [...scope.panels])if(!letters.includes(letter)){
+                    panel.destroy?.();panel.module?.remove?.();scope.panels.delete(letter);changed=true;
+                }
+                for(const letter of letters){
+                    const meta=droneFxByLetter.get(letter);
+                    let panel=scope.panels.get(letter);
+                    if(!panel){
+                        const target=droneFxTarget(d.id,meta,scope.mount);
+                        panel=window.AionCreateEffectPanel({key:meta.panelKey||meta.key,target,rpc,current:()=>snapshot,notify});
+                        if(panel.commandStarted||panel.commandSettled){
+                            target.dispatchCommand=request=>{
+                                panel.commandStarted?.(request);
+                                return Promise.resolve(droneFxRequest(d.id,meta,'repeats',request)).finally(()=>panel.commandSettled?.(request));
+                            };
+                        }
+                        scope.panels.set(letter,panel);changed=true;
+                    }
+                    window.AionFxNavigation?.addReturn(panel.module,()=>entries.find(entry=>entry.id===d.id)?.root,`Return to ${d.name||`Drone ${d.id+1}`}`);
+                }
+                const renderedOrder=letters.join('');
+                if(changed||scope.renderedOrder!==renderedOrder){
+                    for(const letter of letters)scope.mount.append(scope.panels.get(letter).module);
+                    scope.renderedOrder=renderedOrder;
+                }
+                for(const letter of letters)scope.panels.get(letter).update();
+                if(scope.empty.hidden!==(scope.panels.size>0))scope.empty.hidden=scope.panels.size>0;
+                return scope;
+            };
+            const openDroneFx=(id,letter)=>{
+                const d=current(id);if(!d)return;
+                const scope=renderDroneFx(d);if(!equalizer.selectScope(`drone-${id}`))return;
+                window.AionFxNavigation.reveal(scope.panels.get(letter)?.module||scope.mount);
+            };
+            const renderDroneLinks=(d,root)=>{
+                const links=root.querySelector('[data-drone-fx-links]');
+                const order=String(d.signalChain??d.chain?.order??'');
+                const name=d.name||`Drone ${d.id+1}`;
+                if(links.dataset.order!==order){
+                    links.dataset.order=order;links.replaceChildren();
+                    for(const letter of new Set(order)){
+                        const meta=droneFxByLetter.get(letter);
+                        const holder=document.createElement('span');
+                        if(!meta){
+                            holder.style.cssText='color:#f66;white-space:nowrap;margin-right:8px';
+                            holder.dataset.droneFxUnavailable=letter;
+                            const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;
+                            toggle.setAttribute('aria-label',`${letter} is not available on drones`);
+                            const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=letter;
+                            link.disabled=true;link.style.cssText='color:inherit;text-decoration:none;border:0;background:transparent;padding:0;cursor:not-allowed;font:inherit';
+                            link.title=`${letter} is not available for drone FX; its chain position is preserved`;
+                            holder.append(toggle,link);links.append(holder);continue;
+                        }
+                        holder.style.cssText=`color:${meta.color};white-space:nowrap;margin-right:8px`;
+                        const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.droneFx=letter;
+                        toggle.addEventListener('change',()=>droneFxRequest(d.id,meta,'enable',{enabled:toggle.checked}));
+                        const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.toggle;
+                        link.style.cssText='color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
+                        link.dataset.droneFxLink=letter;link.title=`Open ${meta.name} controls for ${name}`;
+                        link.addEventListener('click',()=>openDroneFx(d.id,letter));
+                        holder.append(toggle,link);links.append(holder);
+                    }
+                }
+                for(const toggle of links.querySelectorAll('[data-drone-fx]')){
+                    const meta=droneFxByLetter.get(toggle.dataset.droneFx);if(!meta)continue;
+                    toggle.checked=!!droneFxEntry(droneFxChain(d.id),meta)?.enabled;
+                    const label=`Toggle ${meta.name} for ${name}`;
+                    if(toggle.getAttribute?.('aria-label')!==label)toggle.setAttribute('aria-label',label);
+                }
+                for(const link of links.querySelectorAll('[data-drone-fx-link]')){
+                    const meta=droneFxByLetter.get(link.dataset.droneFxLink);if(!meta)continue;
+                    const label=`Go to ${meta.name} controls for ${name}`;
+                    if(link.getAttribute?.('aria-label')!==label)link.setAttribute('aria-label',label);
+                    if(link.title!==`Open ${meta.name} controls for ${name}`)link.title=`Open ${meta.name} controls for ${name}`;
+                }
+            };
             const slider = (key, label, minimum, maximum, step, value) =>
                 `<div class="control-group"><label>${label} <span data-drone-value="${key}">${format(value)}</span></label><input type="range" data-drone-param="${key}" min="${minimum}" max="${maximum}" step="${step}" value="${value}" aria-label="${label}"></div>`;
             const select = (key, label, names, labels, value) =>
@@ -2237,7 +2434,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const p = d.params;
                 const info = model.stateInfo(d.state);
                 const rateOptions = [[1, '1/1'], [2, '1/2'], [3, '1/3 (T)'], [4, '1/4'], [6, '1/6 (T)'], [8, '1/8'], [12, '1/12 (T)'], [16, '1/16'], [24, '1/24 (T)'], [32, '1/32']];
-                const effectLetters = ['Q', 'C', 'T', 'O', 'F', 'K', 'Z', 'G'];
                 const chain = d.chain || {};
                 const copyOptions = snapshot.drones.filter(o => o.id !== d.id).map(o => `<option value="${o.id}">D${o.id + 1}</option>`).join('');
                 const unavailable = (label, what, extra = '') => `<button type="button" class="std-btn small" disabled title="${what} is not available in the native build" ${extra}>${label}</button>`;
@@ -2316,11 +2512,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     </div>
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
-                        <span data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Scroll to the FX controls">FX CHAIN:</span>
+                        <button type="button" data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Go to FX Controls">FX CHAIN:</button>
                         <select disabled title="FX chain presets are not available in the native build" style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset"><option>-- CHAIN --</option></select>
                         <input type="text" data-drone-chain value="${escapeAttr(d.signalChain)}" style="width:110px;font-size:10px;font-family:monospace;background:#000;color:#0ff;border:1px solid #044;" aria-label="Manual FX Chain">
-                        ${effectLetters.map(letter => `<button type="button" class="std-btn small ${model.fxEnabled(letter, chain) ? 'btn-green' : ''}" data-drone-fx="${letter}" title="Toggle ${letter} for this drone" aria-pressed="${model.fxEnabled(letter, chain) ? 'true' : 'false'}">${letter}</button>`).join('')}
-                        <span style="font-size:9px;color:#888;">supported: Q C T O F K Z G</span>
+                        <div data-drone-fx-links style="display:flex;flex-wrap:wrap;gap:5px;flex-basis:100%"></div>
                     </div>
                 </div>`;
             };
@@ -2343,7 +2538,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 name.addEventListener('keydown', event => { if (event.key === 'Enter') name.blur(); event.stopPropagation(); });
                 name.addEventListener('change', () => send({ action: 'name', id, value: name.value }));
                 root.querySelector('[data-drone-fx-link]').addEventListener('click', () => {
-                    root.querySelector('[data-drone-fx]')?.scrollIntoView?.({ block: 'nearest' });
+                    openDroneFx(id);
                 });
                 root.querySelectorAll('[data-drone-param]').forEach(input => {
                     input.addEventListener('input', () => {
@@ -2370,12 +2565,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     event.target.value = '';
                 });
                 root.querySelector('[data-drone-chain]').addEventListener('change', event => send({ action: 'chainSet', id, order: event.target.value.toUpperCase() }));
-                root.querySelectorAll('[data-drone-fx]').forEach(button => {
-                    button.addEventListener('click', () => {
-                        const target = current(id), request = model.fxToggle(button.dataset.droneFx, target?.chain, target?.signalChain);
-                        if (request) send({ ...request, id });
-                    });
-                });
                 const steps = root.querySelector('[data-drone-steps]');
                 const drag = { active: null };
                 steps.addEventListener('pointerdown', event => {
@@ -2474,6 +2663,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             const refresh = () => {
                 const list = snapshot?.drones; if (!list) return;
+                for(const [id,scope]of fxScopes)if(!list.some(d=>d.id===id)){
+                    for(const panel of scope.panels.values())panel.destroy?.();
+                    scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);equalizer.unregisterScope(`drone-${id}`);
+                }
                 if (list.length !== builtCount) rebuild(list);
                 list.forEach((d, i) => {
                     const entry = entries[i]; if (!entry || entry.id !== d.id) return;
@@ -2501,10 +2694,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         else control.value = p[key];
                     });
                     if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
-                    entry.root.querySelectorAll('[data-drone-fx]').forEach(button => {
-                        const on = model.fxEnabled(button.dataset.droneFx, d.chain);
-                        button.classList.toggle('btn-green', on); button.setAttribute('aria-pressed', String(on));
-                    });
+                    renderDroneFx(d);renderDroneLinks(d,entry.root);
                     if (entry.stepCount !== d.stepsCount) {
                         entry.steps.innerHTML = Array.from({ length: d.stepsCount }, (_, n) => stepHtml(d, n)).join('');
                         entry.stepCount = d.stepsCount;

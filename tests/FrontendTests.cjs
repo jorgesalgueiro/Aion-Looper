@@ -6,6 +6,7 @@ const root=path.resolve(__dirname,'..');
 require('./TapTempoControllerTests.cjs');
 require('./InputDrivePresetRejection.cjs');
 require('./MasterRecordUiTests.cjs');
+require('./FxNavigationTests.cjs');
 // Retain the failing real-WebView2 delayed-preset case at the ownership layer
 // too: old completions, cancelled queues and clear epochs cannot revive choices.
 {const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);
@@ -31,6 +32,7 @@ require('./MasterRecordUiTests.cjs');
  owner.choose(0,state,a);assert(!owner.owns(1,state),'changing selected loop releases display ownership');owner.start(a);assert(!owner.owns(0,state),'old-track callback cannot revive ownership');
  owner.choose(0,state,a);owner.start(a);assert(!owner.owns(0,{...state,generation:8}),'audio reprepare invalidates local intent');
  owner.choose(0,state,a);assert(!owner.owns(0,{...state,tracks:[{clearEpoch:3},state.tracks[1]]}),'DEL/reset epoch invalidates local intent');
+ owner.choose(2,state,a,11);assert(owner.owns(2,state,11),'explicit source epoch owns repeat intent outside loop-track epochs');assert(!owner.owns(2,state,12),'changed explicit revision releases repeat intent');owner.clear();
  owner.choose(0,state,a);owner.clear();owner.settle(a);assert(!owner.owns(0,state),'editor closure clears intent');
  console.log('PASS: Delay repeat GUI intent preserves rapid choices and releases on completion, rejection, expiry, track/generation/clear and editor close');}
 // Exercise the production send function too: every early return/error/receipt
@@ -1869,7 +1871,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(panelSource.includes('id="native-input-fx-scope-chain-preset"')&&panelSource.includes('aria-label="Input 0 FX scope chain preset"'),'input scope panel chain preset selector has a stable unique ID and accessible label');
  assert(panelSource.includes('<option value="">CHAIN PRESET</option>'),'input scope chain preset selector keeps the strip placeholder');
  assert(!stripSource.includes('native-input-fx-scope-chain-preset'),'input scope chain preset selector is distinct from the strip selector');
- assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
+ assert(panelSource.includes('INPUT 0 \u2014 EFFECTS CONTROLS')&&!panelSource.includes('NOT LOOP TRACK FX'),'input uses the common Effects Controls interface');
   assert(panelSource.includes('<button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button>'),'input scope panel header active-placement summary is a keyboard-accessible button');
   {
    // Input FX help/title advertise the shared catalog, never a stale list that
@@ -2082,7 +2084,7 @@ ${looper.slice(titleStart,titleEnd)}
    vm.createContext(context);
    vm.runInContext(sendBody+'\n'+orderBody+'\n'+pollBody+`
     this.__fx={
-     sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
+     sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,addPlacement:inputFxAddPlacement,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
      mutationSerial:()=>inputFxMutationSerial,
      renderInputFxPanels,syncInputFxStrip,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels,
@@ -3077,13 +3079,14 @@ ${looper.slice(titleStart,titleEnd)}
     ['','native:future','true']],'link row keeps known letters and shows an unknown slot');
    const fullRow=h.api.links().children.filter(holder=>!holder.dataset.unavailable).map(holder=>[holder.children[1].textContent,holder.children[1].dataset.letter]);
    assert.deepEqual(JSON.parse(JSON.stringify(fullRow)),[
-    ['eQ','Q'],['Comp','C'],['disTr','T'],['Fuzz','F'],['Dlay','D'],['revB','B'],['dusK','K'],['zigZ','Z']],'the complete regular effect row is always present in regular order, independent of the placed chain');
+    ['eQ','Q'],['zigZ','Z']],'only chain members appear, in chain order with their regular colored names');
    h.setRpc(async()=>({ok:true}));
    const reverbKey=h.api.links().children.find(holder=>holder.dataset.effectKey==='reverb');
-   reverbKey.children[0].checked=true;await reverbKey.children[0].listeners.change[0]();
+   assert.equal(reverbKey,undefined,'an omitted effect has no strip link or checkbox');
+   await h.api.addPlacement({name:'Reverb',backend:'native:reverb'});
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
     {operation:'mixer',action:'fx',inputId:0,generation:7,slot:3,backend:'native:reverb',expectedBackend:'empty',enabled:true},
-    'an unplaced regular toggle is admitted into the first empty input slot and enabled atomically');
+    'the existing explicit placement path still adds into the first empty slot atomically');
    const zig=h.api.createTarget({key:'zigZ',backend:'native:zigZ'},1);
    await zig.dispatch('set',{parameter:'depth',value:0.4});
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
@@ -3228,7 +3231,7 @@ ${looper.slice(titleStart,titleEnd)}
   const rpcCalls=[];
   const context={document,tabs,container,panel:{dragging:()=>!!context.drag},drag:null,
    track:0,inputId:null,alive:true,selectionSequence:0,selectionPending:false,selectionFence:0,
-   loopTabs:[],inputTabs:new Map(),inputTabKey:'',notify:()=>{},
+   loopTabs:[],inputTabs:new Map(),externalScopes:new Map(),externalScope:null,window:{AionFxNavigation:{addReturn(){}}},inputTabKey:'',notify:()=>{},
    rpc:request=>{rpcCalls.push(request);return Promise.resolve({ok:true,revision:1});}};
   vm.createContext(context);
   vm.runInContext(scopeBlock+'\n'+selectBlock+`
@@ -3248,7 +3251,7 @@ ${looper.slice(titleStart,titleEnd)}
   assert.equal(inputTab.id,'native-fx-tab-input-0','input tab has a stable ID');
   assert.equal(inputTab.textContent,'INPUT 0','input tab label identifies the actual input');
   assert.equal(inputTab.dataset.fxScope,'input');assert.equal(inputTab.dataset.inputId,'0');
-  assert(inputTab.title.includes('InputId 0')&&inputTab.title.includes('not Loop track FX'),'input tab title distinguishes input and track scope');
+  assert.equal(inputTab.title,'INPUT 0 effects controls','input tab uses the common track-tab naming');
   assert.equal(inputTab.attrs['aria-label'],'InputId 0 input effects controls','input tab keeps a scope-labelled accessible name');
   api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'mono-left'}]}});api.applyScope();
   assert.equal(tabs.children.length,21,'unchanged actual input list does not duplicate the input tab');
@@ -3725,10 +3728,11 @@ ${looper.slice(titleStart,titleEnd)}
  assert.equal(model.fxEnabled('K',chain),false,'K is the native Dusk routing letter');
  assert.equal(model.fxEnabled('D',chain),false,'D is Delay metadata, not Dusk');
  assert.equal(model.fxToggle('K',chain,order).effect,'dusk');
- assert.equal(model.fxToggle('D',chain,order),null,'unsupported letters never produce a request');
+ assert.equal(model.fxToggle('D',chain,order).effect,'delay','native D uses the regular Delay target');
+ assert.equal(model.fxToggle('V',chain,order),null,'unsupported letters never produce a request');
  const routed=model.fxToggle('Z',chain,'QC');
  assert.equal(routed.order,'QCZ','enabling appends a missing routing letter');
- assert.equal(model.fxToggle('Z',chain,'').order,'QCATFODBVKZG','empty routing falls back to the reference order');
+ assert.equal(model.fxToggle('Z',chain,'').order,'Z','an empty chain adds only the explicitly requested effect');
  assert.deepEqual(plain(model.copyRequest(3,1)),{action:'copy',id:3,target:1},'GET copies the chosen source into this drone');
  assert.deepEqual(plain(model.stateInfo('playing')),{state:'playing',label:'PLAYING',color:'#0f0'});
  assert.deepEqual(plain(model.stateInfo('armed')),{state:'armed',label:'ARMED',color:'#ff0'});

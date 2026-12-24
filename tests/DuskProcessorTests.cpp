@@ -613,6 +613,23 @@ static int droneProcessorTests(int block) {
     check(static_cast<bool>(reply["ok"])&&chainOrder(0).isEmpty(),"Drone chain reset clears to bypass");
     reply=strongEqEdit(0);
     check(static_cast<bool>(reply["ok"]),"Drone chain re-applied");
+    // Regular effect panels use read-only native drone curves and revision-fenced edits.
+    const auto curve=command(R"({"operation":"equalizer","action":"curve","droneId":0,"band":1,"edge":500})");
+    check(static_cast<bool>(curve["ok"])&&curve["points"].size()==256&&double(curve["bandwidthQ"])>0,"Drone EQ uses the native curve/bandwidth helper");
+    check(std::abs(double(curve["equalizer"]["values"]["lsGain"])-24.0)<1e-6,"Drone curve reads drone settings rather than Loop 1");
+    check(static_cast<bool>(command(R"({"operation":"compressor","action":"curve","droneId":0})")["ok"]),"Drone compressor uses the native curve");
+    check(!static_cast<bool>(command(R"({"operation":"equalizer","action":"set","droneId":0,"values":{"lsGain":1}})")["ok"]),"Curve targeting cannot mutate a loop or drone");
+    check(!static_cast<bool>(command(R"({"operation":"equalizer","action":"curve","droneId":100})")["ok"]),"Out-of-inventory drone curve rejected");
+    const auto revision=command(R"({"operation":"drone","action":"chainGet","id":0})")["chainRevision"];
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"chainSet","id":0,"effect":"compressor","enabled":true})")["ok"]),"Independent edit advances drone revision");
+    auto stale=juce::JSON::parse(R"({"operation":"drone","action":"chainSet","id":0,"effect":"equalizer","reset":true})");
+    stale.getDynamicObject()->setProperty("expectedRevision",revision);
+    check(!static_cast<bool>(req(stale)["ok"])&&std::abs(double(droneState(0)["chain"]["equalizer"]["values"][2])-24.0)<1e-6,"Stale panel edit cannot overwrite newer drone FX");
+    stale.getDynamicObject()->setProperty("expectedRevision",command(R"({"operation":"drone","action":"chainGet","id":0})")["chainRevision"]);
+    check(static_cast<bool>(req(stale)["ok"]),"Current-owner individual reset accepted");
+    check(std::abs(double(droneState(0)["chain"]["equalizer"]["values"][2]))<1e-6&&static_cast<bool>(droneState(0)["chain"]["equalizer"]["enabled"])
+        &&static_cast<bool>(droneState(0)["chain"]["compressor"]["enabled"]),"Individual reset preserves bypass and the other effect");
+    reply=strongEqEdit(0);check(static_cast<bool>(reply["ok"]),"Restore edited EQ for retained copy regression");
     // Complete copy: destination receives notes/params/FX metadata, source unchanged.
     command(R"({"operation":"drone","action":"param","id":1,"key":"cutoff","value":4321})");
     reply=command(R"({"operation":"drone","action":"copy","id":0,"target":1})");

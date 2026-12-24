@@ -45,6 +45,7 @@
         return factory(options);
     };
     const presets=['Drums','Low End Clean','Vocal Presence','De-Ess & Clean','Guitar','Master Air','Bass','Radio','Synth Pad','Telephone'];
+ (window.AionEffectUiSchemas ||= {}).eq={names:Object.keys(eqPresetDefaults),presets,defaults:Object.values(eqPresetDefaults)};
     const groups=[[
         ['Cut','lcFreq',20,500,20],['ShF','lsFreq',40,1000,100],['ShG','lsGain',-24,24,0],
         ['P1 F','p1Freq',60,4000,1000],['P1 G','p1Gain',-24,24,0],['P1 Q','p1Q',.1,10,.707]
@@ -232,14 +233,40 @@
         };
         return {module,update,reveal,destroy,dragging:()=>!!drag,setSelectedBand:value=>{selected=value;bandSelect.value=String(value);dirty=true;}};
     };
+    // One navigation path for regular loop, input and drone effect panels.
+    window.AionFxNavigation={
+        reveal(element){
+            if(!element)return;
+            const workspace=element.closest?.('.workspace-panel');
+            const index=['ws-loops','ws-drone','ws-tracker','ws-live'].indexOf(workspace?.id);
+            if(index>=0&&!workspace.classList.contains('active'))document.querySelectorAll('.main-tab-btn')[index]?.click();
+            element.style.scrollMarginTop=`${Math.ceil(document.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;
+            element.scrollIntoView({block:'start',behavior:'instant'});
+        },
+        addReturn(module,source,label){
+            if(!module)return;
+            const header=module.querySelector?.('.module-header');
+            if(!header)return;
+            const existing=header.querySelector?.('[data-fx-return]')
+                ||Array.from(header.children||[]).find(child=>child.dataset?.fxReturn);
+            if(existing){
+                const currentLabel=typeof existing.getAttribute==='function'?existing.getAttribute('aria-label'):existing['aria-label'];
+                if(currentLabel!==label)existing.setAttribute?.('aria-label',label);
+                return;
+            }
+            const back=document.createElement('button');back.type='button';back.className='small';back.dataset.fxReturn='true';
+            back.textContent='BACK TO TRACK';back.setAttribute('aria-label',label);
+            back.addEventListener('click',event=>{event.stopPropagation();this.reveal(source());});header.append(back);
+        }
+    };
     window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{
-        let track=0,inputId=null,alive=true,selectionSequence=0,selectionPending=false,selectionFence=0;
+        let track=0,inputId=null,externalScope=null,alive=true,selectionSequence=0,selectionPending=false,selectionFence=0;
         const tabs=document.getElementById('fx-tabs-container'),container=document.getElementById('fx-controls-container');
         // Focused Effects Controls tabs keep native Enter/Space activation local.
         tabs.addEventListener('keydown',event=>{
             if((event.key==='Enter'||event.key===' '||event.code==='Space')&&event.target?.closest?.('button.tab-btn'))event.stopPropagation();
         });
-        const toggles=[],loopTabs=[],inputTabs=new Map();
+        const toggles=[],loopTabs=[],inputTabs=new Map(),externalScopes=new Map();
         let inputTabKey='';
         const target={
             kind:'loop',key:'eq',document:document,id:name=>name,mount:container,capabilities:{presets:true},
@@ -254,7 +281,7 @@
         };
         const panel=window.AionEqualizerPanel({target,rpc,current,notify});
         const select=id=>{
-            if(panel.dragging())return;inputId=null;const owner=++selectionSequence;selectionPending=true;
+            if(panel.dragging())return;inputId=null;externalScope=null;const owner=++selectionSequence;selectionPending=true;
             track=id;update();
             rpc({operation:'midiConfig',action:'eqTrack',track:id}).then(reply=>{
                 if(!alive||owner!==selectionSequence)return;if(!reply.ok)throw Error(reply.error);
@@ -266,7 +293,7 @@
         function selectInput(id){
             if(panel.dragging())return;
             if(!inputTabs.has(id))return;
-            inputId=id;update();
+            externalScope=null;inputId=id;update();
         }
         function syncInputTabs(s){
             const inputs=Array.isArray(s?.mixer?.inputs)?s.mixer.inputs:[];
@@ -285,7 +312,7 @@
                 button.dataset.fxScope='input';
                 button.dataset.inputId=String(id);
                 button.textContent=`INPUT ${id}`;
-                button.title=`InputId ${id} input FX controls (not Loop track FX)`;
+                button.title=`INPUT ${id} effects controls`;
                 button.setAttribute('aria-label',`InputId ${id} input effects controls`);
                 button.addEventListener('click',()=>{selectInput(id);});
                 tabs.append(button);inputTabs.set(id,button);
@@ -294,12 +321,42 @@
         function applyScope(){
             const panelElement=document.getElementById('native-input-fx-panel');
             const inputScope=inputId!==null;
+            const extra=externalScopes.get(externalScope);
             for(const child of [...container.children]){
-                if(child===panelElement)child.style.display=inputScope?'block':'none';
-                else child.style.display=inputScope?'none':'';
+                if(extra)child.style.display=child===extra.mount?'grid':'none';
+                else if(child.dataset?.fxScope==='drone')child.style.display='none';
+                else if(child===panelElement)child.style.display=inputScope?'block':'none';
+                else {
+                    child.style.display=inputScope?'none':'';
+                    const source=child.id==='native-afx-module'
+                        ?()=>document.getElementById(`loop-${Number(document.getElementById('native-afx-track')?.value??track)}`)
+                        :()=>document.getElementById(`loop-${track}`);
+                    window.AionFxNavigation.addReturn(child,source,'Return to selected loop track');
+                }
             }
-            loopTabs.forEach((button,index)=>button.classList.toggle('active',inputId===null&&index===track));
-            for(const [id,button] of inputTabs)button.classList.toggle('active',inputId===id);
+            loopTabs.forEach((button,index)=>button.classList.toggle('active',externalScope===null&&inputId===null&&index===track));
+            for(const [id,button] of inputTabs)button.classList.toggle('active',externalScope===null&&inputId===id);
+            for(const [key,scope]of externalScopes)scope.button.classList.toggle('active',key===externalScope);
+        }
+        function registerScope(key,label,mount){
+            let scope=externalScopes.get(key);
+            if(!scope){
+                const button=document.createElement('button');button.type='button';button.className='tab-btn fx-drone-tab';button.dataset.fxScope='drone';
+                button.id=`native-fx-tab-${key}`;button.addEventListener('click',()=>selectScope(key));tabs.append(button);
+                scope={button,mount};externalScopes.set(key,scope);
+            }
+            if(scope.button.textContent!==label)scope.button.textContent=label;
+            const accessible=`${label} effects controls`;
+            if(scope.button.getAttribute?.('aria-label')!==accessible)scope.button.setAttribute('aria-label',accessible);
+        }
+        function unregisterScope(key){
+            const scope=externalScopes.get(key);if(!scope)return;
+            scope.button.remove();externalScopes.delete(key);
+            if(externalScope===key){externalScope=null;update();}
+        }
+        function selectScope(key){
+            if(panel.dragging()||!externalScopes.has(key))return false;
+            inputId=null;externalScope=key;update();return true;
         }
         // FX_SCOPE_UI_END
         function bindRow(row,id){
@@ -315,10 +372,14 @@
             if(!selectionPending&&!panel.dragging()&&Number.isInteger(s?.midi?.eqTrack)&&s.midi.revision>=selectionFence&&s.midi.eqTrack!==track){
                 track=s.midi.eqTrack;
             }
+            loopTabs.forEach((button,index)=>{
+                const label=s.tracks?.[index]?.name||`Loop ${index+1}`;
+                if(button.textContent!==label)button.textContent=label;
+            });
             syncInputTabs(s);applyScope();panel.update();
             for(const t of toggles){t.input.checked=!!s.tracks?.[t.track]?.equalizer?.enabled;t.input.disabled=!s.audioReady;}
         }
         window.addEventListener('pagehide',()=>{alive=false;++selectionSequence;});
-        return {bindRow,select,selectedTrack:()=>track,selectedInputId:()=>inputId,selectInput,update};
+        return {bindRow,select,selectedTrack:()=>track,selectedInputId:()=>inputId,selectInput,registerScope,unregisterScope,selectScope,selectedScope:()=>externalScope,update};
     };
 })();
