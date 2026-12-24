@@ -2224,7 +2224,18 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
             const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
             const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
-            const droneSynthPresetQueues = new Map(), paramRevisions = new Map();
+            let droneSynthPresetTail=Promise.resolve();
+            const paramRevisions = new Map();
+            let userPresetRevisionState = {generation: null, revision: null};
+            const enqueueSynthPresetWork=work=>{
+                const pending=droneSynthPresetTail.then(work).catch(error=>{
+                    const failure=String(error?.message??error);
+                    notify(failure);
+                    return {ok:false,error:failure};
+                });
+                droneSynthPresetTail=pending;
+                return pending;
+            };
             const sameDroneChain = (left,right) => JSON.stringify(left??null) === JSON.stringify(right??null);
             const droneFxChain = id => {
                 const snap=current(id)?.chain??null,reply=fxReplies.get(id);
@@ -2464,7 +2475,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(!choice){const error='Unknown factory drone preset';notify(error);return Promise.resolve({ok:false,error});}
                 if(!choice.available){notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
                 const generation=snapshot?.generation;
-                const pending=(droneSynthPresetQueues.get(id)||Promise.resolve()).then(async()=>{
+                return enqueueSynthPresetWork(async()=>{
                     if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
                     const expected=currentParamRevision(id);
                     if(!Number.isSafeInteger(expected)||expected<0)
@@ -2478,13 +2489,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         throw Error('Drone preset revision unavailable; refresh state');
                     noteParamRevision(id,generation,Number(reply.paramRevision));
                     return reply;
-                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
-                droneSynthPresetQueues.set(id,pending);
-                return pending;
+                });
             };
             const clearDroneSynthPreset=id=>{
                 const generation=snapshot?.generation;
-                const pending=(droneSynthPresetQueues.get(id)||Promise.resolve()).then(async()=>{
+                return enqueueSynthPresetWork(async()=>{
                     if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
                     const expected=currentParamRevision(id);
                     if(!Number.isSafeInteger(expected)||expected<0)
@@ -2498,9 +2507,119 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         throw Error('Drone preset revision unavailable; refresh state');
                     noteParamRevision(id,generation,Number(reply.paramRevision));
                     return reply;
-                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
-                droneSynthPresetQueues.set(id,pending);
-                return pending;
+                });
+            };
+            const noteUserPresetRevision=(generation,revision)=>{
+                if(!Number.isSafeInteger(revision)||revision<0)return false;
+                if(userPresetRevisionState.generation===generation
+                    &&typeof userPresetRevisionState.revision==='number'
+                    &&userPresetRevisionState.revision>revision)return true;
+                userPresetRevisionState={generation,revision};
+                return true;
+            };
+            const currentUserPresetRevision=()=>{
+                const generation=snapshot?.generation;
+                const snapshotValue=snapshot?.droneUserPresetRevision;
+                if(typeof snapshotValue==='number'&&Number.isSafeInteger(snapshotValue)&&snapshotValue>=0)
+                    noteUserPresetRevision(generation,snapshotValue);
+                return userPresetRevisionState.generation===generation
+                    &&Number.isSafeInteger(userPresetRevisionState.revision)
+                    ?userPresetRevisionState.revision:undefined;
+            };
+            const droneUserPresetCatalog=source=>{
+                const entries=[],seenIds=new Set(),seenNames=new Set();
+                const list=Array.isArray(source?.droneUserPresets)?source.droneUserPresets:[];
+                for(const preset of list){
+                    if(!preset||!Number.isInteger(preset.id)||preset.id<1||preset.id>0xfffffffe
+                        ||seenIds.has(preset.id))continue;
+                    const name=typeof preset.name==='string'?preset.name:'';
+                    if(!name||seenNames.has(name))continue;
+                    seenIds.add(preset.id);seenNames.add(name);
+                    entries.push({id:preset.id,value:String(preset.id),name,label:name});
+                }
+                return entries;
+            };
+            const saveDroneSynthPreset=(id,name)=>{
+                const generation=snapshot?.generation;
+                return enqueueSynthPresetWork(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=currentParamRevision(id);
+                    const expectedLibrary=currentUserPresetRevision();
+                    if(!Number.isSafeInteger(expected)||expected<0)
+                        throw Error('Drone parameter revision unavailable; refresh state');
+                    if(!Number.isSafeInteger(expectedLibrary)||expectedLibrary<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request={operation:'drone',action:'userPresetSave',id,name,
+                        expectedRevision:expected,expectedLibraryRevision:expectedLibrary,
+                        generation,expiresAt:Date.now()+3000};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone user preset save rejected');
+                    if(!Number.isSafeInteger(Number(reply.paramRevision))||Number(reply.paramRevision)<0)
+                        throw Error('Drone preset revision unavailable; refresh state');
+                    if(!Number.isSafeInteger(Number(reply.libraryRevision))||Number(reply.libraryRevision)<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    noteParamRevision(id,generation,Number(reply.paramRevision));
+                    noteUserPresetRevision(generation,Number(reply.libraryRevision));
+                    return reply;
+                });
+            };
+            const applyDroneUserSynthPreset=(id,presetId)=>{
+                if(!Number.isSafeInteger(presetId)||presetId<1){
+                    const error='Unknown user drone preset';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                const generation=snapshot?.generation;
+                return enqueueSynthPresetWork(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expected=currentParamRevision(id);
+                    const expectedLibrary=currentUserPresetRevision();
+                    if(!Number.isSafeInteger(expected)||expected<0)
+                        throw Error('Drone parameter revision unavailable; refresh state');
+                    if(!Number.isSafeInteger(expectedLibrary)||expectedLibrary<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request={operation:'drone',action:'userPresetApply',id,presetId,
+                        expectedRevision:expected,expectedLibraryRevision:expectedLibrary,
+                        generation,expiresAt:Date.now()+3000};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone user preset apply rejected');
+                    if(!Number.isSafeInteger(Number(reply.paramRevision))||Number(reply.paramRevision)<0)
+                        throw Error('Drone preset revision unavailable; refresh state');
+                    if(!Number.isSafeInteger(Number(reply.libraryRevision))||Number(reply.libraryRevision)<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    noteParamRevision(id,generation,Number(reply.paramRevision));
+                    noteUserPresetRevision(generation,Number(reply.libraryRevision));
+                    return reply;
+                });
+            };
+            const promptSaveDroneSynthPreset=id=>{
+                const proposed=String(current(id)?.name||'User Drone');
+                const entered=window.prompt('Save Drone Preset\nEnter a name for the current synth parameters:',proposed);
+                if(entered===null)return Promise.resolve({ok:false,cancelled:true});
+                if(!String(entered).trim()){
+                    const error='Enter a drone preset name';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                return saveDroneSynthPreset(id,String(entered));
+            };
+            const promptLoadDroneSynthPreset=id=>{
+                const catalog=droneUserPresetCatalog(snapshot);
+                if(!catalog.length){
+                    const error='No saved user drone presets';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                const currentName=currentPresetName(id);
+                const initial=(catalog.find(entry=>entry.name===currentName)||catalog[0]).name;
+                const listText=catalog.map(entry=>`${entry.id}: ${entry.name}`).join('; ');
+                const entered=window.prompt(`Load Drone Preset\nSaved: ${listText}\nEnter a saved preset name:`,initial);
+                if(entered===null)return Promise.resolve({ok:false,cancelled:true});
+                const choice=catalog.find(entry=>entry.name===entered);
+                if(!choice){
+                    const error='Unknown user drone preset';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                return applyDroneUserSynthPreset(id,choice.id);
             };
             const droneFxTarget=(id,meta,mount)=>({
                 kind:'drone',key:meta.key,document,mount,id:name=>`native-drone-${id}-${meta.letter}-${name}`,
@@ -2653,8 +2772,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                             <span style="font-size:9px;color:#888;font-weight:bold;">PRST:</span>
                             <select data-drone-preset style="width:85px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" title="Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)" aria-label="Drone Preset"><option value="">-- PRESET --</option></select>
                             ${unavailable('WAV', 'Dry/wet export', 'style="width:40px;height:20px;padding:0;"')}
-                            ${unavailable('SAVE', 'Preset save', 'style="width:40px;height:20px;padding:0;"')}
-                            ${unavailable('LOAD', 'Preset load', 'style="width:40px;height:20px;padding:0;"')}
+                            <button type="button" class="std-btn small" data-drone-preset-save style="width:40px;height:20px;padding:0;" title="Save current drone synth parameters as a named user preset">SAVE</button>
+                            <button type="button" class="std-btn small" data-drone-preset-load style="width:40px;height:20px;padding:0;" title="Load a saved user drone synth preset by name">LOAD</button>
                             <select data-drone-copy style="width:50px;height:20px;font-size:9px;background:#000;color:#ff0;border:1px solid #333;margin-left:2px;" aria-label="Complete copy from another drone"><option value="">&#8592; GET</option>${copyOptions}</select>
                             ${unavailable('MIDI', 'MIDI learn', 'style="width:35px;height:20px;margin-left:5px;"')}
                             ${unavailable('REC', 'Drone recording', 'style="width:35px;height:20px;"')}
@@ -2791,6 +2910,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         if (!reply?.ok && select.value === value) select.value = currentPresetName(id);
                     });
                 });
+                root.querySelector('[data-drone-preset-save]').addEventListener('click', () => {
+                    promptSaveDroneSynthPreset(id);
+                });
+                root.querySelector('[data-drone-preset-load]').addEventListener('click', () => {
+                    promptLoadDroneSynthPreset(id);
+                });
                 const steps = root.querySelector('[data-drone-steps]');
                 const drag = { active: null };
                 steps.addEventListener('pointerdown', event => {
@@ -2894,6 +3019,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);equalizer.unregisterScope(`drone-${id}`);
                 }
                 if (list.length !== builtCount) rebuild(list);
+                const userPresetRevision=snapshot?.droneUserPresetRevision;
+                if(typeof userPresetRevision==='number'&&Number.isSafeInteger(userPresetRevision)&&userPresetRevision>=0)
+                    noteUserPresetRevision(snapshot?.generation,userPresetRevision);
                 const presetCatalog = droneChainPresetCatalog(snapshot);
                 const synthPresetCatalog = droneSynthPresetCatalog(snapshot);
                 const synthPresetCatalogKey = JSON.stringify(synthPresetCatalog.map(entry=>[entry.value,entry.label,entry.title,entry.available]));
@@ -2902,6 +3030,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     const snapshotRevision=snapshot?.droneParamRevisions?.[d.id];
                     if(typeof snapshotRevision==='number')noteParamRevision(d.id,snapshot?.generation,snapshotRevision);
                     entry.root.dataset.droneParamRevision=typeof snapshotRevision==='number'?String(snapshotRevision):'';
+                    entry.root.dataset.droneUserPresetRevision=typeof userPresetRevision==='number'?String(userPresetRevision):'';
                     const p = d.params;
                     if (document.activeElement !== entry.name) entry.name.value = d.name;
                     const info = model.stateInfo(d.state);

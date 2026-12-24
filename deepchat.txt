@@ -1,10 +1,11 @@
 AUTHOR: independent audit (24 December 2026)
 TASK TYPE: implementation
-FEATURE IDENTITY: Drone card SAVE/LOAD user synth preset library through the existing disabled SAVE/LOAD controls and shared native snapshot/CLI/state
-SOURCE CHECKPOINT: main HEAD 6013f1725ca7e730a0053c5793504006ff4db4c5 plus accepted drone PRST candidate
-ACTIVE ASSIGNMENT: Wire the existing disabled drone card SAVE and LOAD controls to a bounded persisted user synth preset library in the shared native processor/state/CLI path, reusing the accepted factory preset model, parameter revision fencing and shared command layer. Keep current card layout and placeholder/control markup, preserve factory DRONE_PRESETS catalog, existing saved-state versioning/backward compatibility, unknown saved preset names, note generation/CLR, complete copy, FX chain/settings and transport isolation; define bounded names/capacity, reject malformed/stale/duplicate/over-capacity operations atomically with fail-closed status feedback, and expose the same list/save/apply/delete operations through tools/aion.py. No DSP or new audio engine changes, no new visible controls or layout/label changes beyond enabling SAVE/LOAD, and no protected-file changes.
+FEATURE IDENTITY: Drone card dry/wet WAV export via shared native export/state/CLI/UI
+SOURCE CHECKPOINT: current accepted drone user-preset candidate plus working tree
+ACTIVE ASSIGNMENT: Implement the existing drone card WAV placeholder as a shared native dry/wet export using the current drone's native render path. Enable only the existing WAV control, reuse the existing native export chooser/atomic file publication/error/cancel guards, expose the same export through the validated CLI/shared request layer, and preserve saved-state compatibility and all current drone synth/notes/chain/transport behavior. Do not add or relocate visible controls, modify unrelated UI, or bump package version.
 ACCEPTANCE CHECKLIST:
-- User synth presets persist across processor/project reload with stable IDs, bounded storage and schema migration/backward-compatible loading; saved unknown/factory preset names remain honest and recall/apply copies only synth parameters/name without touching notes, chain, FX, transport or unrelated parameters.
-- Rapid/queued save/apply/delete and stale revision/generation/expiry/malformed/capacity cases fail closed without partial mutation or partial files; GUI and CLI produce identical ordered requests/state and zero audio callback allocation/free.
-- Add focused production native processor 64/128 PCM/state/persistence tests, CLI discovery tests, frontend tests and actual WebView2 SAVE/LOAD interaction tests while preserving all existing factory PRST, chain, sampler, master-record, REAPER export and full-preset regressions.
-- Run affected Windows/Linux deterministic validation, retain exact evidence, preserve protected paths and owner UI freeze, and obtain fresh independent audio/state/concurrency review before guarded publish; no package/version bump unless required.
+- exact dry/wet stereo WAV bytes from native drone PCM with note/sequence/FX isolation at 64/128
+- chooser/cancel/error/overwrite atomicity and stale-generation/expiry fencing
+- CLI and WebView share the native request path
+- zero callback allocation/free
+- focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit.

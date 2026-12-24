@@ -6909,7 +6909,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
-    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet";
+    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList";
     if(operation=="sampler")return action=="get"||action=="status";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
@@ -8778,6 +8778,117 @@ juce::var droneParamValue(const aion::DroneRenderSettings& settings,unsigned ind
     }
     return {};
 }
+constexpr const char* droneSynthPresetParamKeys[]={
+    "volume","detune","unison","subMix","noiseMix","osc1Type","osc2Type","subType","noiseType",
+    "cutoff","res","envMod","drive","attack","decay","sustain","release","punch","fmAmt",
+    "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","filterType"
+};
+constexpr aion::DroneParam droneSynthPresetParams[]={
+    aion::DroneParam::volume,aion::DroneParam::detune,aion::DroneParam::unison,aion::DroneParam::subMix,
+    aion::DroneParam::noiseMix,aion::DroneParam::osc1Type,aion::DroneParam::osc2Type,aion::DroneParam::subType,
+    aion::DroneParam::noiseType,aion::DroneParam::cutoff,aion::DroneParam::resonance,aion::DroneParam::envMod,
+    aion::DroneParam::drive,aion::DroneParam::attack,aion::DroneParam::decay,aion::DroneParam::sustain,
+    aion::DroneParam::release,aion::DroneParam::punch,aion::DroneParam::fmAmount,aion::DroneParam::lfoRate,
+    aion::DroneParam::lfoDepth,aion::DroneParam::vibratoRate,aion::DroneParam::vibratoDepth,aion::DroneParam::pan,
+    aion::DroneParam::glide,aion::DroneParam::filterType
+};
+static_assert(sizeof(droneSynthPresetParamKeys)/sizeof(droneSynthPresetParamKeys[0])==AionProcessor::droneSynthPresetParamCount,
+    "user synth preset keys must cover the bounded parameter set");
+static_assert(sizeof(droneSynthPresetParams)/sizeof(droneSynthPresetParams[0])==AionProcessor::droneSynthPresetParamCount,
+    "user synth preset parameters must cover the bounded parameter set");
+bool droneCaptureSynthPreset(const aion::DroneRenderSettings& settings,AionProcessor::DroneSynthPresetModel& preset){
+    for(std::size_t i=0;i<AionProcessor::droneSynthPresetParamCount;++i){
+        double number=0;
+        if(!droneNumber(droneParamValue(settings,static_cast<unsigned>(droneSynthPresetParams[i])),number))
+            return false;
+        preset.values[i]=static_cast<float>(number);
+    }
+    return true;
+}
+bool droneApplySynthPresetValues(aion::DroneRenderSettings& settings,const AionProcessor::DroneSynthPresetModel& preset){
+    // Callers pass a scratch copy: a failure must not partially mutate the live settings.
+    for(std::size_t i=0;i<AionProcessor::droneSynthPresetParamCount;++i)
+        if(!droneSetParam(settings,juce::String(droneSynthPresetParamKeys[i]),
+                          juce::var(static_cast<double>(preset.values[i]))))return false;
+    return true;
+}
+juce::var droneUserSynthPresetValue(const AionProcessor::DroneSynthPresetModel& preset){
+    auto* object=new juce::DynamicObject();
+    object->setProperty("id",static_cast<juce::int64>(preset.id));
+    object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+    auto* params=new juce::DynamicObject();
+    aion::DroneRenderSettings scratch;
+    if(droneApplySynthPresetValues(scratch,preset)){
+        for(std::size_t i=0;i<AionProcessor::droneSynthPresetParamCount;++i)
+            params->setProperty(juce::String(droneSynthPresetParamKeys[i]),
+                droneParamValue(scratch,static_cast<unsigned>(droneSynthPresetParams[i])));
+    }
+    object->setProperty("params",juce::var(params));
+    return juce::var(object);
+}
+juce::var droneUserSynthPresetListValue(const AionProcessor::DroneSynthPresetLibraryModel& library){
+    juce::Array<juce::var> list;
+    for(std::size_t i=0;i<library.count;++i)list.add(droneUserSynthPresetValue(library.presets[i]));
+    return juce::var(list);
+}
+juce::ValueTree makeDroneSynthPresetLibraryTree(const AionProcessor::DroneSynthPresetLibraryModel& library){
+    juce::ValueTree tree("DroneSynthPresetLibrary");
+    tree.setProperty("nextPresetId",juce::String(static_cast<juce::int64>(library.nextPresetId)),nullptr);
+    for(std::size_t i=0;i<library.count;++i){
+        const auto& preset=library.presets[i];
+        juce::ValueTree node("SynthPreset");
+        node.setProperty("id",juce::String(static_cast<juce::int64>(preset.id)),nullptr);
+        node.setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())),nullptr);
+        juce::String params;
+        for(std::size_t p=0;p<AionProcessor::droneSynthPresetParamCount;++p){
+            if(p)params+=' ';
+            params+=juce::String(static_cast<double>(preset.values[p]),9);
+        }
+        node.setProperty("params",params,nullptr);
+        tree.appendChild(node,nullptr);
+    }
+    return tree;
+}
+bool parseDroneSynthPresetLibraryTree(const juce::ValueTree& stored,AionProcessor::DroneSynthPresetLibraryModel& library){
+    library={};
+    if(!stored.hasType("DroneSynthPresetLibrary")||stored.getNumProperties()!=1
+       ||!stored.hasProperty("nextPresetId"))return false;
+    double nextNumber=0;
+    if(!droneInteger(stored.getProperty("nextPresetId"),nextNumber)
+       ||nextNumber<1||nextNumber>4294967295.0)return false;
+    library.nextPresetId=static_cast<std::uint32_t>(nextNumber);
+    if(stored.getNumChildren()>static_cast<int>(AionProcessor::droneSynthPresetCapacity))return false;
+    for(const auto& node:stored){
+        if(!node.hasType("SynthPreset")||node.getNumChildren()!=0||node.getNumProperties()!=3
+           ||!node.hasProperty("id")||!node.hasProperty("name")||!node.hasProperty("params"))return false;
+        double idNumber=0;
+        if(!droneInteger(node.getProperty("id"),idNumber)||idNumber<1||idNumber>4294967294.0
+           ||idNumber>=static_cast<double>(library.nextPresetId))return false;
+        const auto id=static_cast<std::uint32_t>(idNumber);
+        const auto nameValue=node.getProperty("name");
+        const auto paramsValue=node.getProperty("params");
+        if(!nameValue.isString()||!paramsValue.isString())return false;
+        const auto name=nameValue.toString().toStdString();
+        if(!aion::validInputFxPresetName(name)||name.size()>AionProcessor::droneSynthPresetNameBytes
+           ||aion::findDroneFactoryPreset(name)!=nullptr)return false;
+        for(std::size_t i=0;i<library.count;++i)
+            if(library.presets[i].id==id||library.presets[i].name==name)return false;
+        const auto tokens=juce::StringArray::fromTokens(paramsValue.toString()," ","");
+        if(tokens.size()!=static_cast<int>(AionProcessor::droneSynthPresetParamCount))return false;
+        AionProcessor::DroneSynthPresetModel preset;
+        preset.id=id;
+        preset.name=name;
+        aion::DroneRenderSettings scratch;
+        for(std::size_t p=0;p<AionProcessor::droneSynthPresetParamCount;++p){
+            double number=0;
+            if(!droneNumber(juce::var(tokens[static_cast<int>(p)]),number)
+               ||!droneSetParam(scratch,juce::String(droneSynthPresetParamKeys[p]),juce::var(number)))return false;
+            preset.values[p]=static_cast<float>(number);
+        }
+        library.presets[library.count++]=std::move(preset);
+    }
+    return true;
+}
 juce::String droneFloatText(const float* data,std::size_t count) {
     juce::String text;
     for(std::size_t i=0;i<count;++i){if(i)text+=' ';text+=juce::String(static_cast<double>(data[i]),9);}
@@ -9064,6 +9175,16 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     serviceDroneDelayReplacements();
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
     result.setProperty("dronePresets",droneFactoryPresetCatalogValue());
+    result.setProperty("droneUserPresetRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
+    juce::Array<juce::var> userPresets;
+    for(std::size_t i=0;i<droneSession.synthPresets.count;++i){
+        const auto& preset=droneSession.synthPresets.presets[i];
+        auto* entry=new juce::DynamicObject();
+        entry->setProperty("id",static_cast<juce::int64>(preset.id));
+        entry->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+        userPresets.add(juce::var(entry));
+    }
+    result.setProperty("droneUserPresets",userPresets);
     juce::Array<juce::var> paramRevisions;
     juce::Array<juce::var> list;
     for(unsigned id=0;id<droneSession.count;++id){
@@ -9106,6 +9227,62 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
 bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& result) {
     const auto action=request.getProperty("action","get").toString();
     if(action=="get"||action=="status"){droneSnapshot(result);return true;}
+    const auto validateCommandFence=[&]()->bool {
+        const auto generation=request.getProperty("generation",{});
+        if(!(generation.isInt()||generation.isInt64())
+            ||static_cast<juce::int64>(generation)!=static_cast<juce::int64>(engine.generation())
+            ||engine.generation()==0){
+            result.setProperty("error","Audio generation changed; refresh state before retrying");return false;
+        }
+        const auto expiration=request.getProperty("expiresAt",{});
+        const auto now=static_cast<double>(juce::Time::currentTimeMillis());
+        if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())
+            ||!std::isfinite(static_cast<double>(expiration))
+            ||static_cast<double>(expiration)<now||static_cast<double>(expiration)>now+5000.0){
+            result.setProperty("error","Command expired; refresh state before retrying");return false;
+        }
+        return true;
+    };
+    if(action=="userPresetList"){
+        std::lock_guard guard(midiSettingsMutex);
+        result.setProperty("presets",droneUserSynthPresetListValue(droneSession.synthPresets));
+        result.setProperty("libraryRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
+        return true;
+    }
+    if(action=="userPresetDelete"){
+        if(!validateCommandFence())return false;
+        std::lock_guard guard(midiSettingsMutex);
+        const auto expectedLibrary=request.getProperty("expectedLibraryRevision",{});
+        if(expectedLibrary.isVoid()||!(expectedLibrary.isInt()||expectedLibrary.isInt64())
+            ||static_cast<juce::int64>(expectedLibrary)<0){
+            result.setProperty("error","Expected user preset revision");return false;
+        }
+        if(static_cast<juce::int64>(expectedLibrary)!=static_cast<juce::int64>(droneSession.userPresetRevision)){
+            result.setProperty("error","User presets changed; refresh state before retrying");return false;
+        }
+        const auto presetIdValue=request.getProperty("presetId",{});
+        if(!(presetIdValue.isInt()||presetIdValue.isInt64())){
+            result.setProperty("error","Expected user preset ID");return false;
+        }
+        const auto presetId=static_cast<juce::int64>(presetIdValue);
+        if(presetId<1||presetId>0xfffffffeLL){
+            result.setProperty("error","Invalid user preset ID");return false;
+        }
+        std::size_t index=droneSession.synthPresets.count;
+        for(std::size_t i=0;i<droneSession.synthPresets.count;++i)
+            if(droneSession.synthPresets.presets[i].id==static_cast<std::uint32_t>(presetId)){index=i;break;}
+        if(index>=droneSession.synthPresets.count){
+            result.setProperty("error","Unknown user preset");return false;
+        }
+        for(std::size_t i=index+1;i<droneSession.synthPresets.count;++i)
+            droneSession.synthPresets.presets[i-1]=std::move(droneSession.synthPresets.presets[i]);
+        droneSession.synthPresets.presets[droneSession.synthPresets.count-1]=DroneSynthPresetModel{};
+        --droneSession.synthPresets.count;
+        droneSession.userPresetRevision=++droneSession.paramRevision;
+        result.setProperty("presetId",static_cast<juce::int64>(presetId));
+        result.setProperty("libraryRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
+        return true;
+    }
     const auto idValue=request.getProperty("id",0);
     if(!idValue.isInt()){result.setProperty("error","Expected integer drone id");return false;}
     const int requestedId=static_cast<int>(idValue);
@@ -9132,21 +9309,8 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     const auto id=static_cast<unsigned>(requestedId);
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
-    if(action=="synthPreset"||action=="synthPresetClear"){
-        const auto generation=request.getProperty("generation",{});
-        if(!(generation.isInt()||generation.isInt64())
-            ||static_cast<juce::int64>(generation)!=static_cast<juce::int64>(engine.generation())
-            ||engine.generation()==0){
-            result.setProperty("error","Audio generation changed; refresh state before retrying");return false;
-        }
-        const auto expiration=request.getProperty("expiresAt",{});
-        const auto now=static_cast<double>(juce::Time::currentTimeMillis());
-        if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())
-            ||!std::isfinite(static_cast<double>(expiration))
-            ||static_cast<double>(expiration)<now||static_cast<double>(expiration)>now+5000.0){
-            result.setProperty("error","Command expired; refresh state before retrying");return false;
-        }
-    }
+    if((action=="synthPreset"||action=="synthPresetClear"||action=="userPresetSave"||action=="userPresetApply")
+        &&!validateCommandFence())return false;
     if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
         if(action=="chainGet"){result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));return true;}
         const auto expected=request.getProperty("expectedRevision",{});
@@ -9355,6 +9519,104 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         result.setProperty("paramRevision",static_cast<juce::int64>(model.paramRevision));
         return true;
     }
+    if(action=="userPresetSave"){
+        const auto expectedLibrary=request.getProperty("expectedLibraryRevision",{});
+        if(expectedLibrary.isVoid()||!(expectedLibrary.isInt()||expectedLibrary.isInt64())
+            ||static_cast<juce::int64>(expectedLibrary)<0){
+            result.setProperty("error","Expected user preset revision");return false;
+        }
+        if(static_cast<juce::int64>(expectedLibrary)!=static_cast<juce::int64>(droneSession.userPresetRevision)){
+            result.setProperty("error","User presets changed; refresh state before retrying");return false;
+        }
+        const auto expected=request.getProperty("expectedRevision",{});
+        if(expected.isVoid()||!(expected.isInt()||expected.isInt64())
+            ||static_cast<juce::int64>(expected)<0){
+            result.setProperty("error","Expected drone parameter revision");return false;
+        }
+        if(static_cast<juce::int64>(expected)!=static_cast<juce::int64>(model.paramRevision)){
+            result.setProperty("error","Drone parameters changed; refresh state before retrying");return false;
+        }
+        const auto nameValue=request.getProperty("name",{});
+        if(!nameValue.isString()){result.setProperty("error","Expected user drone preset name");return false;}
+        const auto utf8=nameValue.toString().toStdString();
+        if(!aion::validInputFxPresetName(utf8)||utf8.size()>droneSynthPresetNameBytes){
+            result.setProperty("error","Invalid user drone preset name");return false;
+        }
+        if(aion::findDroneFactoryPreset(utf8)!=nullptr){
+            result.setProperty("error","User drone preset name conflicts with a factory preset");return false;
+        }
+        for(std::size_t i=0;i<droneSession.synthPresets.count;++i)
+            if(droneSession.synthPresets.presets[i].name==utf8){
+                result.setProperty("error","User drone preset name already exists");return false;
+            }
+        if(droneSession.synthPresets.count>=droneSynthPresetCapacity){
+            result.setProperty("error","User drone preset library is full");return false;
+        }
+        if(droneSession.synthPresets.nextPresetId>=0xffffffffu){
+            result.setProperty("error","User drone preset IDs are exhausted");return false;
+        }
+        DroneSynthPresetModel nextPreset;
+        nextPreset.id=droneSession.synthPresets.nextPresetId;
+        nextPreset.name=utf8;
+        if(!droneCaptureSynthPreset(settings,nextPreset)){
+            result.setProperty("error","Drone synth parameters are unavailable");return false;
+        }
+        auto& slot=droneSession.synthPresets.presets[droneSession.synthPresets.count];
+        slot=std::move(nextPreset);
+        ++droneSession.synthPresets.count;
+        ++droneSession.synthPresets.nextPresetId;
+        droneSession.userPresetRevision=++droneSession.paramRevision;
+        model.synthPreset=nameValue.toString();
+        model.paramRevision=++droneSession.paramRevision;
+        result.setProperty("preset",droneUserSynthPresetValue(slot));
+        result.setProperty("libraryRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
+        result.setProperty("paramRevision",static_cast<juce::int64>(model.paramRevision));
+        return true;
+    }
+    if(action=="userPresetApply"){
+        const auto expectedLibrary=request.getProperty("expectedLibraryRevision",{});
+        if(expectedLibrary.isVoid()||!(expectedLibrary.isInt()||expectedLibrary.isInt64())
+            ||static_cast<juce::int64>(expectedLibrary)<0){
+            result.setProperty("error","Expected user preset revision");return false;
+        }
+        if(static_cast<juce::int64>(expectedLibrary)!=static_cast<juce::int64>(droneSession.userPresetRevision)){
+            result.setProperty("error","User presets changed; refresh state before retrying");return false;
+        }
+        const auto expected=request.getProperty("expectedRevision",{});
+        if(expected.isVoid()||!(expected.isInt()||expected.isInt64())
+            ||static_cast<juce::int64>(expected)<0){
+            result.setProperty("error","Expected drone parameter revision");return false;
+        }
+        if(static_cast<juce::int64>(expected)!=static_cast<juce::int64>(model.paramRevision)){
+            result.setProperty("error","Drone parameters changed; refresh state before retrying");return false;
+        }
+        const auto presetIdValue=request.getProperty("presetId",{});
+        if(!(presetIdValue.isInt()||presetIdValue.isInt64())){
+            result.setProperty("error","Expected user preset ID");return false;
+        }
+        const auto presetId=static_cast<juce::int64>(presetIdValue);
+        if(presetId<1||presetId>0xfffffffeLL){
+            result.setProperty("error","Invalid user preset ID");return false;
+        }
+        const DroneSynthPresetModel* preset=nullptr;
+        for(std::size_t i=0;i<droneSession.synthPresets.count;++i)
+            if(droneSession.synthPresets.presets[i].id==static_cast<std::uint32_t>(presetId)){
+                preset=&droneSession.synthPresets.presets[i];break;
+            }
+        if(!preset){result.setProperty("error","Unknown user preset");return false;}
+        auto next=settings;
+        if(!droneApplySynthPresetValues(next,*preset)){
+            result.setProperty("error","User drone preset is not supported by this build");return false;
+        }
+        settings=next;
+        model.synthPreset=juce::String::fromUTF8(preset->name.data(),static_cast<int>(preset->name.size()));
+        model.paramRevision=++droneSession.paramRevision;
+        publishDroneSettings();
+        result.setProperty("preset",droneUserSynthPresetValue(*preset));
+        result.setProperty("paramRevision",static_cast<juce::int64>(model.paramRevision));
+        result.setProperty("libraryRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
+        return true;
+    }
     if(action=="param"){
         const auto key=request.getProperty("key",{}).toString();
         if(!droneSetParam(settings,key,request.getProperty("value",{}))){
@@ -9463,7 +9725,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
-    root.setProperty("version",2,nullptr);
+    root.setProperty("version",3,nullptr);
     root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
     root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
     for(unsigned id=0;id<droneSession.count;++id){
@@ -9488,6 +9750,7 @@ void AionProcessor::saveDrones(juce::ValueTree& state) {
         droneSaveChain(drone,model.render.fx);
         root.appendChild(drone,nullptr);
     }
+    root.appendChild(makeDroneSynthPresetLibraryTree(droneSession.synthPresets),nullptr);
     state.appendChild(root,nullptr);
 }
 
@@ -9499,7 +9762,7 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     restored=DroneSession{};
     if(!root.isValid())return true; // Older state has no native drone bank.
     double version=0;
-    if(!droneInteger(root.getProperty("version"),version)||(version!=1&&version!=2))return false;
+    if(!droneInteger(root.getProperty("version"),version)||(version!=1&&version!=2&&version!=3))return false;
     double countNumber=0;
     if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
     const int count=static_cast<int>(countNumber);
@@ -9508,8 +9771,13 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     DroneSession next;
     next.count=static_cast<unsigned>(count);
     next.editEpoch=static_cast<std::uint32_t>(epochNumber);
+    if(version>=3){
+        if(root.getNumChildren()!=count+1)return false;
+        if(!parseDroneSynthPresetLibraryTree(root.getChild(root.getNumChildren()-1),next.synthPresets))return false;
+    }else if(root.getNumChildren()!=count)return false;
     std::array<bool,aion::droneCapacity> seen{};
-    for(const auto& drone:root){
+    for(int childIndex=0;childIndex<count;++childIndex){
+        const auto& drone=root.getChild(childIndex);
         if(!drone.hasType("Drone"))return false;
         double idNumber=0;
         if(!droneInteger(drone.getProperty("id"),idNumber)||idNumber<0||idNumber>=count)return false;
@@ -9590,6 +9858,7 @@ void AionProcessor::assignDroneParamRevisions(DroneSession& session,std::uint32_
     session.paramRevision=baseRevision;
     for(unsigned id=0;id<session.count;++id)
         session.drones[id].paramRevision=++session.paramRevision;
+    session.userPresetRevision=++session.paramRevision;
 }
 
 std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored) {

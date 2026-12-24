@@ -972,6 +972,15 @@ def main(argv=None):
     drone_preset = drone_commands.add_parser('preset', help='Recall one factory drone synth preset atomically')
     drone_preset.add_argument('id', type=int)
     drone_preset.add_argument('name')
+    drone_commands.add_parser('user-presets', help='List saved user drone synth presets with stable IDs')
+    drone_user_save = drone_commands.add_parser('user-preset-save', help='Save the current drone synth parameters as a named user preset')
+    drone_user_save.add_argument('id', type=int)
+    drone_user_save.add_argument('name')
+    drone_user_apply = drone_commands.add_parser('user-preset-apply', help='Apply a saved user drone synth preset to a drone')
+    drone_user_apply.add_argument('id', type=int)
+    drone_user_apply.add_argument('preset_id', type=int)
+    drone_user_delete = drone_commands.add_parser('user-preset-delete', help='Delete a saved user drone synth preset')
+    drone_user_delete.add_argument('preset_id', type=int)
     input_audio = commands.add_parser('input', help='InputId 0 strip, input FX chain and input FX preset library')
     input_commands = input_audio.add_subparsers(dest='input_action', required=True)
     def input_parser(name, help_text, input_id=True):
@@ -1284,36 +1293,78 @@ def main(argv=None):
             request = {'operation': 'fullPreset', 'action': 'apply', 'track': args.track,
                        'name': args.name, 'generation': status['generation']}
     elif args.command == 'drone':
-        status = invoke(endpoint, {'operation': 'snapshot'})
-        if not status.get('ok'):
-            return status
-        if args.drone_action == 'get':
-            result = {'ok': True, 'command': 'drone get',
-                      'generation': status.get('generation'),
-                      'droneCount': status.get('droneCount'),
-                      'drones': status.get('drones', []),
-                      'dronePresets': status.get('dronePresets', []),
-                      'droneParamRevisions': status.get('droneParamRevisions', [])}
-            if args.id is not None:
-                if args.id < 0 or args.id >= len(result['drones']):
+        if args.drone_action == 'user-presets':
+            request = {'operation': 'drone', 'action': 'userPresetList'}
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            if args.drone_action == 'get':
+                result = {'ok': True, 'command': 'drone get',
+                          'generation': status.get('generation'),
+                          'droneCount': status.get('droneCount'),
+                          'drones': status.get('drones', []),
+                          'dronePresets': status.get('dronePresets', []),
+                          'droneUserPresets': status.get('droneUserPresets', []),
+                          'droneUserPresetRevision': status.get('droneUserPresetRevision'),
+                          'droneParamRevisions': status.get('droneParamRevisions', [])}
+                if args.id is not None:
+                    if args.id < 0 or args.id >= len(result['drones']):
+                        return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                    result['drone'] = result['drones'][args.id]
+                return result
+            if args.drone_action == 'presets':
+                return {'ok': True, 'command': 'drone presets',
+                        'generation': status.get('generation'),
+                        'presets': status.get('dronePresets', [])}
+            if args.drone_action == 'user-preset-delete':
+                library_revision = status.get('droneUserPresetRevision')
+                if (not isinstance(library_revision, int) or isinstance(library_revision, bool)
+                        or library_revision < 0):
+                    return {'ok': False, 'error': 'User preset revision unavailable; refresh state'}
+                if args.preset_id < 1:
+                    return {'ok': False, 'error': 'Invalid user preset id'}
+                request = {'operation': 'drone', 'action': 'userPresetDelete',
+                           'presetId': args.preset_id,
+                           'expectedLibraryRevision': library_revision,
+                           'generation': status['generation'],
+                           'expiresAt': int(time.time() * 1000) + 4000}
+            else:
+                drones = status.get('drones') or []
+                revisions = status.get('droneParamRevisions') or []
+                if args.id < 0 or args.id >= len(drones):
                     return {'ok': False, 'error': 'Drone id outside the current inventory'}
-                result['drone'] = result['drones'][args.id]
-            return result
-        if args.drone_action == 'presets':
-            return {'ok': True, 'command': 'drone presets',
-                    'generation': status.get('generation'),
-                    'presets': status.get('dronePresets', [])}
-        drones = status.get('drones') or []
-        revisions = status.get('droneParamRevisions') or []
-        if args.id < 0 or args.id >= len(drones):
-            return {'ok': False, 'error': 'Drone id outside the current inventory'}
-        revision = revisions[args.id] if args.id < len(revisions) else None
-        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
-            return {'ok': False, 'error': 'Drone parameter revision unavailable; refresh state'}
-        request = {'operation': 'drone', 'action': 'synthPreset', 'id': args.id,
-                   'preset': args.name, 'expectedRevision': revision,
-                   'generation': status['generation'],
-                   'expiresAt': int(time.time() * 1000) + 4000}
+                revision = revisions[args.id] if args.id < len(revisions) else None
+                if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+                    return {'ok': False, 'error': 'Drone parameter revision unavailable; refresh state'}
+                if args.drone_action == 'preset':
+                    request = {'operation': 'drone', 'action': 'synthPreset', 'id': args.id,
+                               'preset': args.name, 'expectedRevision': revision,
+                               'generation': status['generation'],
+                               'expiresAt': int(time.time() * 1000) + 4000}
+                else:
+                    library_revision = status.get('droneUserPresetRevision')
+                    if (not isinstance(library_revision, int) or isinstance(library_revision, bool)
+                            or library_revision < 0):
+                        return {'ok': False, 'error': 'User preset revision unavailable; refresh state'}
+                    if args.drone_action == 'user-preset-save':
+                        request = {'operation': 'drone', 'action': 'userPresetSave',
+                                   'id': args.id, 'name': args.name,
+                                   'expectedRevision': revision,
+                                   'expectedLibraryRevision': library_revision,
+                                   'generation': status['generation'],
+                                   'expiresAt': int(time.time() * 1000) + 4000}
+                    elif args.drone_action == 'user-preset-apply':
+                        if args.preset_id < 1:
+                            return {'ok': False, 'error': 'Invalid user preset id'}
+                        request = {'operation': 'drone', 'action': 'userPresetApply',
+                                   'id': args.id, 'presetId': args.preset_id,
+                                   'expectedRevision': revision,
+                                   'expectedLibraryRevision': library_revision,
+                                   'generation': status['generation'],
+                                   'expiresAt': int(time.time() * 1000) + 4000}
+                    else:
+                        raise ValueError('Unknown drone action')
     elif args.command == 'input':
         if args.input_action == 'get':
             request = {'operation': 'snapshot'}

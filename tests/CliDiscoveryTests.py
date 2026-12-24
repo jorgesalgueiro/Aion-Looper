@@ -186,6 +186,94 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertFalse(refused['ok'], refused)
                 self.assertIn('revision unavailable', refused['error'])
 
+    def test_drone_user_preset_commands_expose_list_save_apply_delete(self):
+        calls = []
+        snapshot = {
+            'ok': True, 'generation': 55,
+            'drones': [{'id': 0, 'synthPreset': 'My Lead'}],
+            'droneParamRevisions': [12],
+            'droneUserPresetRevision': 8,
+            'droneUserPresets': [{'id': 1, 'name': 'My Lead'}],
+        }
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            return {'ok': True, **request, 'libraryRevision': 9, 'paramRevision': 13}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                calls.clear()
+                listed = API.main(['--root', directory, '--instance', 'healthy',
+                                   'drone', 'user-presets'])
+                self.assertTrue(listed['ok'], listed)
+                self.assertEqual(calls, [{'operation': 'drone', 'action': 'userPresetList'}])
+                calls.clear()
+                got = API.main(['--root', directory, '--instance', 'healthy',
+                                'drone', 'get', '0'])
+                self.assertTrue(got['ok'], got)
+                self.assertEqual(got['droneUserPresets'], snapshot['droneUserPresets'])
+                self.assertEqual(got['droneUserPresetRevision'], 8)
+                calls.clear()
+                saved = API.main(['--root', directory, '--instance', 'healthy',
+                                  'drone', 'user-preset-save', '0', 'My Lead'])
+                self.assertTrue(saved['ok'], saved)
+                self.assertEqual(len(calls), 2, calls)
+                self.assertEqual(calls[0], {'operation': 'snapshot'})
+                request = calls[1]
+                self.assertEqual(request['operation'], 'drone')
+                self.assertEqual(request['action'], 'userPresetSave')
+                self.assertEqual(request['id'], 0)
+                self.assertEqual(request['name'], 'My Lead')
+                self.assertEqual(request['expectedRevision'], 12)
+                self.assertEqual(request['expectedLibraryRevision'], 8)
+                self.assertEqual(request['generation'], 55)
+                self.assertIsInstance(request['expiresAt'], int)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                applied = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-apply', '0', '1'])
+                self.assertTrue(applied['ok'], applied)
+                self.assertEqual(len(calls), 2, calls)
+                request = calls[1]
+                self.assertEqual((request['operation'], request['action']), ('drone', 'userPresetApply'))
+                self.assertEqual((request['id'], request['presetId']), (0, 1))
+                self.assertEqual((request['expectedRevision'], request['expectedLibraryRevision']), (12, 8))
+                self.assertEqual(request['generation'], 55)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                deleted = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-delete', '1'])
+                self.assertTrue(deleted['ok'], deleted)
+                self.assertEqual(len(calls), 2, calls)
+                request = calls[1]
+                self.assertEqual((request['operation'], request['action']), ('drone', 'userPresetDelete'))
+                self.assertEqual(request['presetId'], 1)
+                self.assertEqual(request['expectedLibraryRevision'], 8)
+                self.assertEqual(request['generation'], 55)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-save', '4', 'Outside'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(len(calls), 1, 'unknown drone id sends only the snapshot read')
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-delete', '0'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(len(calls), 1, 'invalid preset id sends only the snapshot read')
+                missing = dict(snapshot)
+                missing.pop('droneUserPresetRevision')
+                calls.clear()
+                with mock.patch.object(API, 'invoke',
+                        side_effect=lambda endpoint, request: missing
+                        if request == {'operation': 'snapshot'} else {'ok': True}):
+                    refused = API.main(['--root', directory, '--instance', 'healthy',
+                                        'drone', 'user-preset-save', '0', 'No Revision'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertIn('User preset revision unavailable', refused['error'])
+
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],
                                 env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),

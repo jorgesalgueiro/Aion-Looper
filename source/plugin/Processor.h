@@ -1409,14 +1409,32 @@ public:
     struct DroneModel {
         aion::DroneRenderSettings render{};
         juce::String name, signalChain{"QCATFODBVKZG"};
-        // Last recalled factory preset name (or an older/unknown saved name kept
-        // verbatim); empty means no preset label. Never used as DSP authority.
+        // Last recalled preset name (factory, saved user preset or an older/
+        // unknown saved name kept verbatim); empty means no preset label. Never
+        // used as DSP authority.
         juce::String synthPreset;
         // Monotonic message-owned revision fencing synth parameter/preset edits.
         std::uint32_t paramRevision=0;
         juce::var fxParams, activePresets;
         int fxStateMask=0;
         bool midiEnabled=false;
+    };
+    // Bounded message-owned user synth preset library. A preset captures only
+    // the synth timbre/performance parameters below; notes, sequence timing/scale,
+    // FX chain/settings and transport stay with the drone. Stable monotonic IDs
+    // are never reused after deletion; names are unique UTF-8 user labels.
+    inline static constexpr std::size_t droneSynthPresetCapacity=32;
+    inline static constexpr std::size_t droneSynthPresetNameBytes=64;
+    inline static constexpr std::size_t droneSynthPresetParamCount=26;
+    struct DroneSynthPresetModel {
+        std::uint32_t id=0;
+        std::string name;
+        std::array<float,droneSynthPresetParamCount> values{};
+    };
+    struct DroneSynthPresetLibraryModel {
+        std::uint32_t nextPresetId=1;
+        std::array<DroneSynthPresetModel,droneSynthPresetCapacity> presets{};
+        std::size_t count=0;
     };
     struct DroneSession {
         std::array<DroneModel,aion::droneCapacity> drones{};
@@ -1428,6 +1446,9 @@ public:
         // Monotonic synth-parameter/preset revision base (never saved; restores
         // allocate fresh values so stale pre-restore requests cannot apply).
         std::uint32_t paramRevision=0;
+        // User synth preset catalog and its message-owned revision fence.
+        DroneSynthPresetLibraryModel synthPresets{};
+        std::uint32_t userPresetRevision=0;
     };
     // Message-owned sampler model. Stable IDs 0..9 match the preserved reference
     // inventory; audio PCM lives in the audio-owned SamplerBank clip pool.

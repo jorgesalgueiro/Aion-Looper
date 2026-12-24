@@ -752,7 +752,7 @@ static int droneProcessorTests(int block) {
     check(static_cast<int>(snap()["droneCount"])==10,"Older state without drone bank loads the default inventory");
     check(chainOrder(0).isEmpty(),"Older state without a chain loads exact bypass");
     auto malformed=tree.createCopy();
-    malformed.getChildWithName("DroneState").setProperty("version",3,nullptr);
+    malformed.getChildWithName("DroneState").setProperty("version",4,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
     const auto beforeReject=snap();
     p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
@@ -1319,6 +1319,549 @@ static int droneProcessorTests(int block) {
         check(maxPresetDifference>1e-4,"Recalled factory synth parameters distinctly change audible PCM");
         std::cerr<<"AUDIT drone synth presets init="<<initEnergy<<" broken="<<brokenEnergy
                  <<" maxDifference="<<maxPresetDifference<<'\n';
+    }
+    // User synth preset library: bounded stable-ID persistence, shared
+    // save/apply/delete commands, atomic stale/expiry/malformed/capacity
+    // rejection, parameter-only recall isolation, state migration and audible PCM.
+    {
+        const char* const synthKeys[]={
+            "volume","detune","unison","subMix","noiseMix","osc1Type","osc2Type","subType","noiseType",
+            "cutoff","res","envMod","drive","attack","decay","sustain","release","punch","fmAmt",
+            "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","filterType"
+        };
+        auto userPresetList=[&](){return p->request({juce::JSON::parse(R"({"operation":"drone","action":"userPresetList"})")});};
+        auto droneRevision=[&](int id){return static_cast<juce::int64>(snap()["droneParamRevisions"][id]);};
+        auto libraryRevision=[&]{return static_cast<juce::int64>(snap()["droneUserPresetRevision"]);};
+        auto droneEditRequest=[&](const juce::String& action,const std::function<void(juce::DynamicObject&)>& fill){
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");
+            edit->setProperty("action",action);
+            if(fill)fill(*edit);
+            if(!edit->hasProperty("generation"))edit->setProperty("generation",snap()["generation"]);
+            if(!edit->hasProperty("expiresAt"))edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return p->request({juce::var(edit)});
+        };
+        auto stateSignature=[&](){
+            const auto s=snap();
+            auto* root=new juce::DynamicObject;
+            root->setProperty("drones",s["drones"]);
+            root->setProperty("revisions",s["droneParamRevisions"]);
+            root->setProperty("libraryRevision",s["droneUserPresetRevision"]);
+            root->setProperty("library",userPresetList()["presets"]);
+            return juce::JSON::toString(juce::var(root),false);
+        };
+        auto expectUserReject=[&](const juce::String& action,const std::function<void(juce::DynamicObject&)>& fill,const char* why){
+            const auto before=stateSignature();
+            const auto r=droneEditRequest(action,fill);
+            check(!static_cast<bool>(r["ok"]),why);
+            check(before==stateSignature(),why);
+            return r;
+        };
+        auto setDroneParam=[&](int id,const char* key,double value){
+            const auto r=droneEditRequest("param",[&](juce::DynamicObject& o){
+                o.setProperty("id",id);o.setProperty("key",juce::String(key));o.setProperty("value",value);
+            });
+            check(static_cast<bool>(r["ok"]),(juce::String("User preset fixture param ")+key).toRawUTF8());
+        };
+        check(static_cast<int>(snap()["droneUserPresets"].size())==0,"Fresh user synth preset library is empty");
+        check(userPresetList()["presets"].size()==0,"Fresh user synth preset list is empty");
+        command(R"({"operation":"drone","action":"stopAll"})");
+        command(R"({"operation":"drone","action":"mute","id":0,"value":false})");
+        command(R"({"operation":"drone","action":"chainReset","id":0})");
+        setDroneParam(0,"volume",0.4);
+        setDroneParam(0,"detune",21);
+        setDroneParam(0,"unison",0.2);
+        setDroneParam(0,"subMix",0.2);
+        setDroneParam(0,"noiseMix",0.15);
+        setDroneParam(0,"osc1Type",3);
+        setDroneParam(0,"osc2Type",1);
+        setDroneParam(0,"subType",3);
+        setDroneParam(0,"noiseType",2);
+        setDroneParam(0,"cutoff",333);
+        setDroneParam(0,"res",7);
+        setDroneParam(0,"envMod",-250);
+        setDroneParam(0,"drive",13);
+        setDroneParam(0,"attack",0.03);
+        setDroneParam(0,"decay",0.4);
+        setDroneParam(0,"sustain",0.55);
+        setDroneParam(0,"release",0.25);
+        setDroneParam(0,"punch",120);
+        setDroneParam(0,"fmAmt",300);
+        setDroneParam(0,"lfoRate",11);
+        setDroneParam(0,"lfoDepth",130);
+        setDroneParam(0,"vibratoRate",7);
+        setDroneParam(0,"vibratoDepth",12);
+        setDroneParam(0,"pan",0.4);
+        setDroneParam(0,"glide",0.15);
+        setDroneParam(0,"filterType",2);
+        setDroneParam(0,"stepsCount",8);
+        setDroneParam(0,"rate",16);
+        setDroneParam(0,"scale",3);
+        command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":19})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":2,"field":"pitch","value":0.75})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":2,"field":"velocity","value":0.6})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"gate","value":0})");
+        command(R"({"operation":"drone","action":"name","id":0,"value":"Source Synth"})");
+        command(R"({"operation":"drone","action":"chainSet","id":0,"order":"Q","effect":"equalizer","enabled":true})");
+        const auto firstSave=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","My Lead Patch");
+            o.setProperty("expectedRevision",droneRevision(0));
+            o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(static_cast<bool>(firstSave["ok"]),"First user synth preset save accepted");
+        check(static_cast<juce::int64>(firstSave["preset"]["id"])==1
+              &&firstSave["preset"]["name"].toString()=="My Lead Patch",
+              "First user synth preset receives stable ID and exact name");
+        check(static_cast<juce::int64>(firstSave["libraryRevision"])>0
+              &&static_cast<juce::int64>(firstSave["paramRevision"])>0,
+              "User synth preset save advances library and parameter revisions");
+        check(droneState(0)["synthPreset"].toString()=="My Lead Patch","Save records the exact user preset label");
+        check(snap()["droneUserPresets"].size()==1
+              &&snap()["droneUserPresets"][0]["id"].toString()=="1"
+              &&snap()["droneUserPresets"][0]["name"].toString()=="My Lead Patch",
+              "Snapshot lists saved user synth preset ID/name");
+        const auto savedParams1=firstSave["preset"]["params"];
+        check(savedParams1.isObject()&&savedParams1.getDynamicObject()->getProperties().size()==26,
+              "Saved user synth preset captures exactly the bounded synth parameter set");
+        for(const auto* key:synthKeys){
+            check(savedParams1.getProperty(key,{}).isVoid()==false,
+                  (juce::String("Saved user preset contains synth param ")+key).toRawUTF8());
+            const auto live=droneState(0)["params"][key];
+            check(std::abs(double(savedParams1[key])-double(live))<1e-6,
+                  (juce::String("Saved user preset matches current param ")+key).toRawUTF8());
+        }
+        for(const auto* key:{"rate","stepsCount","scale","muted"})
+            check(!savedParams1.getDynamicObject()->hasProperty(key),
+                  (juce::String("Saved user preset excludes sequence/transport param ")+key).toRawUTF8());
+        // Second distinct saved sound for audible PCM comparison.
+        setDroneParam(0,"cutoff",5200);
+        setDroneParam(0,"volume",0.9);
+        setDroneParam(0,"drive",60);
+        setDroneParam(0,"res",18);
+        setDroneParam(0,"fmAmt",100);
+        const auto secondSave=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Bright Lead");
+            o.setProperty("expectedRevision",droneRevision(0));
+            o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(static_cast<bool>(secondSave["ok"])
+              &&static_cast<juce::int64>(secondSave["preset"]["id"])==2,
+              "Second user synth preset receives next monotonic ID");
+        // Destination state with distinct synth, notes, sequence, chain and transport/name.
+        setDroneParam(0,"cutoff",999);
+        setDroneParam(0,"pan",-0.5);
+        setDroneParam(0,"vibratoRate",3);
+        setDroneParam(0,"drive",5);
+        setDroneParam(0,"filterType",0);
+        setDroneParam(0,"res",1);
+        setDroneParam(0,"stepsCount",4);
+        setDroneParam(0,"rate",1);
+        setDroneParam(0,"scale",0);
+        command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Random","seed":7})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":1,"field":"pitch","value":0.15})");
+        command(R"({"operation":"drone","action":"name","id":0,"value":"Destination Synth"})");
+        command(R"({"operation":"drone","action":"chainReset","id":0})");
+        command(R"({"operation":"drone","action":"chainSet","id":0,"order":"G","effect":"griz","enabled":true})");
+        command(R"({"operation":"drone","action":"mute","id":0,"value":true})");
+        const auto beforeUserApply=droneState(0);
+        const auto applyRevisionBefore=droneRevision(0);
+        const auto applyLibraryBefore=libraryRevision();
+        const auto applyReply=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",applyRevisionBefore);
+            o.setProperty("expectedLibraryRevision",applyLibraryBefore);
+        });
+        check(static_cast<bool>(applyReply["ok"]),"User synth preset apply accepted");
+        check(static_cast<juce::int64>(applyReply["paramRevision"])>applyRevisionBefore
+              &&static_cast<juce::int64>(applyReply["libraryRevision"])==applyLibraryBefore,
+              "User synth preset apply advances drone revision only");
+        const auto afterUserApply=droneState(0);
+        check(afterUserApply["synthPreset"].toString()=="My Lead Patch",
+              "User synth preset apply records the exact remembered name");
+        for(const auto* key:synthKeys){
+            check(std::abs(double(afterUserApply["params"][key])-double(savedParams1[key]))<1e-6,
+                  (juce::String("User synth preset restores synth param ")+key).toRawUTF8());
+        }
+        check(std::abs(double(afterUserApply["params"]["rate"])-1)<1e-6
+              &&static_cast<int>(afterUserApply["params"]["stepsCount"])==4
+              &&static_cast<int>(afterUserApply["params"]["scale"])==0,
+              "User synth preset preserves sequence timing and scale");
+        for(const auto* key:{"steps","gates","vels","chain"})
+            check(juce::JSON::toString(beforeUserApply[key],false)==juce::JSON::toString(afterUserApply[key],false),
+                  (juce::String("User synth preset preserves drone ")+key).toRawUTF8());
+        check(afterUserApply["name"].toString()=="Destination Synth"
+              &&static_cast<bool>(afterUserApply["muted"])
+              &&!static_cast<bool>(afterUserApply["playing"])
+              &&afterUserApply["state"].toString()=="stopped"
+              &&static_cast<int>(afterUserApply["fxMask"])==static_cast<int>(beforeUserApply["fxMask"]),
+              "User synth preset preserves name, transport, mute and FX chain state");
+        const auto beforeUserCallbackOps=operations;
+        watching=true;pump();watching=false;
+        check(operations==beforeUserCallbackOps,"Zero callback allocation/free around user synth preset state");
+        // Atomic fail-closed rejection matrix.
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","My Lead Patch");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Duplicate user synth preset name rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Init");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"User synth preset factory-name collision rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","   ");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Blank user synth preset name rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name",juce::String("Bad\nName"));
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Control character user synth preset name rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name",juce::String(std::string(65,'x')));
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Overlong user synth preset name rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name",123);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Malformed user synth preset name type rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Stale Library");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision()-1);
+        },"Stale library revision save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Stale Drone");
+            o.setProperty("expectedRevision",droneRevision(0)-1);o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Stale drone revision save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Bad Revision");
+            o.setProperty("expectedRevision","bad");o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Malformed drone revision save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Bad Library Revision");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision","bad");
+        },"Malformed library revision save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Bad Generation");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+            o.setProperty("generation",static_cast<int>(snap()["generation"])+1);
+        },"Wrong generation user preset save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Expired Save");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+        },"Expired user preset save rejected atomically");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Far Save");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+6001));
+        },"Overlong user preset save expiry rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",999);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Unknown user synth preset ID rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId","bad");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Malformed user synth preset ID rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",0);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Zero user synth preset ID rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",droneRevision(0)-1);o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Stale drone revision apply rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision()-1);
+        },"Stale library revision apply rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+        },"Expired user preset apply rejected atomically");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+            o.setProperty("generation",0);
+        },"Invalid generation user preset apply rejected atomically");
+        const auto missingGenerationBefore=stateSignature();
+        {
+            auto* raw=new juce::DynamicObject;
+            raw->setProperty("operation","drone");raw->setProperty("action","userPresetSave");
+            raw->setProperty("id",0);raw->setProperty("name","Missing Generation");
+            raw->setProperty("expectedRevision",droneRevision(0));
+            raw->setProperty("expectedLibraryRevision",libraryRevision());
+            raw->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            check(!static_cast<bool>(p->request({juce::var(raw)})["ok"])
+                  &&missingGenerationBefore==stateSignature(),
+                  "Missing generation user preset save rejected atomically");
+            auto* rawExpiry=new juce::DynamicObject;
+            rawExpiry->setProperty("operation","drone");rawExpiry->setProperty("action","userPresetApply");
+            rawExpiry->setProperty("id",0);rawExpiry->setProperty("presetId",1);
+            rawExpiry->setProperty("expectedRevision",droneRevision(0));
+            rawExpiry->setProperty("expectedLibraryRevision",libraryRevision());
+            rawExpiry->setProperty("generation",snap()["generation"]);
+            check(!static_cast<bool>(p->request({juce::var(rawExpiry)})["ok"])
+                  &&missingGenerationBefore==stateSignature(),
+                  "Missing expiry user preset apply rejected atomically");
+        }
+        for(const auto* action:{"userPresetDelete"}){
+            expectUserReject(action,[&](juce::DynamicObject& o){
+                o.setProperty("presetId",999);o.setProperty("expectedLibraryRevision",libraryRevision());
+            },"Unknown user preset delete rejected atomically");
+            expectUserReject(action,[&](juce::DynamicObject& o){
+                o.setProperty("presetId","bad");o.setProperty("expectedLibraryRevision",libraryRevision());
+            },"Malformed user preset delete ID rejected atomically");
+            expectUserReject(action,[&](juce::DynamicObject& o){
+                o.setProperty("presetId",2);o.setProperty("expectedLibraryRevision",libraryRevision()-1);
+            },"Stale library revision delete rejected atomically");
+            expectUserReject(action,[&](juce::DynamicObject& o){
+                o.setProperty("presetId",2);
+            },"Missing library revision delete rejected atomically");
+            expectUserReject(action,[&](juce::DynamicObject& o){
+                o.setProperty("presetId",2);o.setProperty("expectedLibraryRevision",libraryRevision());
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+            },"Expired user preset delete rejected atomically");
+        }
+        // Capacity bound, max-length name and stable ID anchor across deletion.
+        for(int id=3;id<=32;++id){
+            const juce::String name=id==3?juce::String(std::string(64,'P')):juce::String("User Fill ")+juce::String(id);
+            const auto fill=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+                o.setProperty("id",0);o.setProperty("name",name);
+                o.setProperty("expectedRevision",droneRevision(0));
+                o.setProperty("expectedLibraryRevision",libraryRevision());
+            });
+            check(static_cast<bool>(fill["ok"])
+                  &&static_cast<juce::int64>(fill["preset"]["id"])==id,
+                  (juce::String("User preset fill accepted for ID ")+juce::String(id)).toRawUTF8());
+        }
+        check(snap()["droneUserPresets"].size()==32,"User synth preset capacity reaches exactly 32");
+        const auto overflow=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Capacity Overflow");
+            o.setProperty("expectedRevision",droneRevision(0));
+            o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(!static_cast<bool>(overflow["ok"])&&overflow["error"].toString().contains("full"),
+              "User synth preset capacity rejects a 33rd preset atomically");
+        const auto beforeDeleteDrone=droneState(0);
+        const auto beforeDeleteDroneRevision=droneRevision(0);
+        const auto beforeDeleteLibraryRevision=libraryRevision();
+        const auto deleteId4=droneEditRequest("userPresetDelete",[&](juce::DynamicObject& o){
+            o.setProperty("presetId",4);
+            o.setProperty("expectedLibraryRevision",beforeDeleteLibraryRevision);
+        });
+        check(static_cast<bool>(deleteId4["ok"])
+              &&static_cast<juce::int64>(deleteId4["libraryRevision"])>beforeDeleteLibraryRevision,
+              "User synth preset delete accepted with fresh library revision");
+        const auto listedAfterDelete=userPresetList();
+        check(listedAfterDelete["presets"].size()==31
+              &&juce::JSON::toString(beforeDeleteDrone,false)==juce::JSON::toString(droneState(0),false)
+              &&droneRevision(0)==beforeDeleteDroneRevision,
+              "User synth preset delete removes only its library entry");
+        for(int i=0;i<listedAfterDelete["presets"].size();++i)
+            check(static_cast<juce::int64>(listedAfterDelete["presets"][i]["id"])!=4,
+                  "Deleted user synth preset ID is absent from the list");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",4);
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Deleted user synth preset cannot be applied");
+        const auto saveAfterDelete=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","After Delete");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(static_cast<bool>(saveAfterDelete["ok"])
+              &&static_cast<juce::int64>(saveAfterDelete["preset"]["id"])==33,
+              "Deleted user synth preset ID is never reused; next ID is 33");
+        const auto deleteId33=droneEditRequest("userPresetDelete",[&](juce::DynamicObject& o){
+            o.setProperty("presetId",33);o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(static_cast<bool>(deleteId33["ok"])&&userPresetList()["presets"].size()==31,
+              "User preset ID 33 can be deleted while keeping next anchor");
+        // Persistence, fresh restore revisions, unknown label honesty and v2 compat.
+        const auto fullDrones=snap()["drones"];
+        const auto fullListBeforeSave=userPresetList();
+        const auto oldLibraryRevision=libraryRevision();
+        const auto oldDroneRevision=droneRevision(0);
+        juce::MemoryBlock fullState;p->getStateInformation(fullState);
+        auto fullXml=p->getXmlFromBinary(fullState.getData(),static_cast<int>(fullState.getSize()));
+        check(fullXml!=nullptr,"User preset state is XML");
+        auto fullTree=juce::ValueTree::fromXml(*fullXml);
+        check(fullTree.isValid(),"User preset state tree valid");
+        const auto storedDroneState=fullTree.getChildWithName("DroneState");
+        check(storedDroneState.getProperty("version").toString()=="3"
+              &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").isValid()
+              &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getProperty("nextPresetId").toString()=="34"
+              &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getNumChildren()==31,
+              "DroneState v3 stores bounded user synth preset library with next ID anchor");
+        p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
+        check(juce::JSON::toString(fullDrones,false)==juce::JSON::toString(snap()["drones"],false),
+              "User preset session drones survive host reload exactly");
+        check(juce::JSON::toString(fullListBeforeSave["presets"],false)==juce::JSON::toString(userPresetList()["presets"],false),
+              "User synth preset IDs, names and params survive host reload exactly");
+        check(libraryRevision()>oldLibraryRevision&&droneRevision(0)>oldDroneRevision,
+              "Reload allocates fresh user preset and drone revisions");
+        expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","Pre Reload Stale");
+            o.setProperty("expectedRevision",droneRevision(0));
+            o.setProperty("expectedLibraryRevision",oldLibraryRevision);
+        },"Pre-reload library revision cannot save after restore");
+        expectUserReject("userPresetApply",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("presetId",1);
+            o.setProperty("expectedRevision",oldDroneRevision);
+            o.setProperty("expectedLibraryRevision",libraryRevision());
+        },"Pre-reload drone revision cannot apply after restore");
+        expectUserReject("userPresetDelete",[&](juce::DynamicObject& o){
+            o.setProperty("presetId",5);o.setProperty("expectedLibraryRevision",oldLibraryRevision);
+        },"Pre-reload library revision cannot delete after restore");
+        const auto afterReloadSave=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+            o.setProperty("id",0);o.setProperty("name","After Reload");
+            o.setProperty("expectedRevision",droneRevision(0));o.setProperty("expectedLibraryRevision",libraryRevision());
+        });
+        check(static_cast<bool>(afterReloadSave["ok"])
+              &&static_cast<juce::int64>(afterReloadSave["preset"]["id"])==34,
+              "Reload preserves monotonic next user preset ID 34");
+        command(R"({"operation":"drone","action":"name","id":0,"value":"Destination Synth"})");
+        // Unknown saved label remains verbatim alongside the persisted library.
+        auto unknownLabelTree=fullTree.createCopy();
+        unknownLabelTree.getChildWithName("DroneState").getChild(0).setProperty("synthPreset","Future User Preset",nullptr);
+        juce::MemoryBlock unknownLabelState;p->copyXmlToBinary(*unknownLabelTree.createXml(),unknownLabelState);
+        p->setStateInformation(unknownLabelState.getData(),static_cast<int>(unknownLabelState.getSize()));pump();
+        check(droneState(0)["synthPreset"].toString()=="Future User Preset"
+              &&juce::JSON::toString(fullListBeforeSave["presets"],false)==juce::JSON::toString(userPresetList()["presets"],false),
+              "Unknown saved label stays honest and preserves user synth library");
+        // Restore full state for malformed-load and PCM checks.
+        p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
+        // Older v2 DroneState without library loads empty library and exact drones.
+        auto olderStateTree=fullTree.createCopy();
+        olderStateTree.getChildWithName("DroneState").removeChild(olderStateTree.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary"),nullptr);
+        olderStateTree.getChildWithName("DroneState").setProperty("version",2,nullptr);
+        juce::MemoryBlock olderStateBlock;p->copyXmlToBinary(*olderStateTree.createXml(),olderStateBlock);
+        p->setStateInformation(olderStateBlock.getData(),static_cast<int>(olderStateBlock.getSize()));pump();
+        check(snap()["droneUserPresets"].size()==0&&userPresetList()["presets"].size()==0,
+              "Older DroneState v2 loads with an empty user synth preset library");
+        check(juce::JSON::toString(fullDrones,false)==juce::JSON::toString(snap()["drones"],false),
+              "Older DroneState v2 keeps drone parameters, notes and chain");
+        p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
+        auto expectMalformedTree=[&](juce::ValueTree bad,const char* why){
+            const auto before=stateSignature();
+            juce::MemoryBlock block;p->copyXmlToBinary(*bad.createXml(),block);
+            p->setStateInformation(block.getData(),static_cast<int>(block.getSize()));pump();
+            check(before==stateSignature(),why);
+        };
+        {
+            auto bad=fullTree.createCopy();
+            bad.getChildWithName("DroneState").removeChild(bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary"),nullptr);
+            expectMalformedTree(bad,"DroneState v3 missing library rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            auto node=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(1);
+            node.setProperty("id","1",nullptr);
+            expectMalformedTree(bad,"Duplicate user synth preset ID rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            auto lib=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary");
+            lib.getChild(1).setProperty("name",lib.getChild(0).getProperty("name"),nullptr);
+            expectMalformedTree(bad,"Duplicate user synth preset name rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(0).setProperty("name","Init",nullptr);
+            expectMalformedTree(bad,"Factory-name collision in saved library rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            auto node=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(0);
+            auto tokens=juce::StringArray::fromTokens(node.getProperty("params").toString()," ","");
+            tokens.remove(static_cast<int>(tokens.size())-1);
+            node.setProperty("params",tokens.joinIntoString(" "),nullptr);
+            expectMalformedTree(bad,"Truncated user preset params rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            auto node=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(0);
+            auto tokens=juce::StringArray::fromTokens(node.getProperty("params").toString()," ","");
+            tokens.set(0,"9");
+            node.setProperty("params",tokens.joinIntoString(" "),nullptr);
+            expectMalformedTree(bad,"Out-of-range user preset params rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").setProperty("nextPresetId","1",nullptr);
+            expectMalformedTree(bad,"User preset ID anchor below stored IDs rejected atomically");
+        }
+        {
+            auto bad=fullTree.createCopy();
+            auto lib=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary");
+            while(lib.getNumChildren()<=32){
+                auto extra=lib.getChild(0).createCopy();
+                extra.setProperty("id",juce::String(1000+lib.getNumChildren()),nullptr);
+                extra.setProperty("name",juce::String("Extra ")+juce::String(lib.getNumChildren()),nullptr);
+                lib.appendChild(extra,nullptr);
+            }
+            lib.setProperty("nextPresetId","2000",nullptr);
+            expectMalformedTree(bad,"Over-capacity saved user preset library rejected atomically");
+        }
+        // Audible native PCM for two distinct saved user presets at 64/128 blocks.
+        command(R"({"operation":"drone","action":"stopAll"})");
+        command(R"({"operation":"drone","action":"mute","id":0,"value":false})");
+        command(R"({"operation":"drone","action":"chainReset","id":0})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})");
+        command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.01})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
+        command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})");
+        command(R"({"operation":"setParameter","id":"syncMode","value":0})");
+        command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+        juce::MemoryBlock userPcmState;p->getStateInformation(userPcmState);
+        auto renderUserPresetPcm=[&](juce::int64 presetId){
+            const auto dir=recoveryDirectory.getChildFile("drone-user-synth-pcm-"+juce::Uuid().toString());
+            auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},dir);
+            q->setPlayConfigDetails(2,2,8000,block);
+            q->prepareToPlay(8000,block);
+            q->setStateInformation(userPcmState.getData(),static_cast<int>(userPcmState.getSize()));
+            juce::AudioBuffer<float> qAudio(2,block);juce::MidiBuffer qMidi;
+            auto qPump=[&]{qAudio.clear();q->processBlock(qAudio,qMidi);qMidi.clear();};
+            qPump();
+            auto qSnap=q->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            auto qRequest=[&](juce::var r){
+                r.getDynamicObject()->setProperty("generation",qSnap["generation"]);
+                r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                return q->request({r});
+            };
+            auto* edit=new juce::DynamicObject;
+            edit->setProperty("operation","drone");edit->setProperty("action","userPresetApply");edit->setProperty("id",0);
+            edit->setProperty("presetId",presetId);
+            edit->setProperty("expectedRevision",static_cast<juce::int64>(qSnap["droneParamRevisions"][0]));
+            edit->setProperty("expectedLibraryRevision",static_cast<juce::int64>(qSnap["droneUserPresetRevision"]));
+            check(static_cast<bool>(qRequest(juce::var(edit))["ok"]),"Fresh processor applies saved user synth preset for PCM");
+            auto* play=new juce::DynamicObject;
+            play->setProperty("operation","drone");play->setProperty("action","play");play->setProperty("id",0);
+            check(static_cast<bool>(qRequest(juce::var(play))["ok"]),"Fresh processor plays saved user synth preset");
+            for(int n=0;n<8;++n)qPump();
+            std::vector<float> samples;samples.reserve(static_cast<std::size_t>(block)*2*12);
+            for(int n=0;n<12;++n){
+                qPump();
+                for(int channel=0;channel<2;++channel)
+                    for(int i=0;i<block;++i)samples.push_back(qAudio.getSample(channel,i));
+            }
+            q.reset();dir.deleteRecursively();
+            return samples;
+        };
+        const auto leadPcm=renderUserPresetPcm(1);
+        const auto brightPcm=renderUserPresetPcm(2);
+        double leadEnergy=0,brightEnergy=0,maxUserDifference=0;
+        for(const float value:leadPcm)leadEnergy+=std::abs(static_cast<double>(value));
+        for(const float value:brightPcm)brightEnergy+=std::abs(static_cast<double>(value));
+        if(leadPcm.size()==brightPcm.size())
+            for(std::size_t i=0;i<leadPcm.size();++i)
+                maxUserDifference=std::max(maxUserDifference,std::abs(static_cast<double>(leadPcm[i])-brightPcm[i]));
+        check(leadEnergy>1e-6&&brightEnergy>1e-6,"Saved user synth presets produce audible native stereo PCM");
+        check(maxUserDifference>1e-4,"Distinct saved user synth presets change audible native PCM");
+        std::cerr<<"AUDIT drone user synth presets lead="<<leadEnergy<<" bright="<<brightEnergy
+                 <<" maxDifference="<<maxUserDifference<<'\n';
     }
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
