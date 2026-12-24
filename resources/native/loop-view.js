@@ -423,8 +423,8 @@ const effectColors = {
     // Preserved reference sampler pad markup (resources/ui/Modules/loopTracks.js
     // SamplerManager.renderUI) with native data-attribute handlers. Only the
     // already-rendered reference controls are reproduced: same IDs, classes,
-    // labels and order. Reverse/normalize have no native sampler command yet and
-    // stay disabled; the VU tap has no native sampler meter yet.
+    // labels and order. Reverse/normalize dispatch through the shared sampler
+    // request once a clip is loaded; the VU tap has no native sampler meter yet.
     const samplerKeys = ['A','S','D','F','G','H','J','K','L','Ç'];
     const samplerMeta = sampler => {
         if (!sampler.hasClip) return {label:'EMPTY', color:'#555', action:'PLAY', state:'empty'};
@@ -467,8 +467,8 @@ const effectColors = {
                     <button type="button" class="small sampler-mode-control ${sampler.muted ? 'is-active' : ''}" data-sampler-mute="${id}" aria-pressed="${sampler.muted}">${sampler.muted ? 'UNMUTE' : 'MUTE'}</button>
                     <button type="button" class="small sampler-mode-control ${sampler.solo ? 'is-active' : ''}" data-sampler-solo="${id}" aria-pressed="${sampler.solo}">SOLO</button>
                     <button type="button" class="small sampler-mode-control ${sampler.looping ? 'is-active' : ''}" data-sampler-loop="${id}" ${disabled} aria-pressed="${sampler.looping}">LOOP</button>
-                    <button type="button" class="small sampler-transform-button" disabled title="Reverse is not available in the native sampler">REVERSE</button>
-                    <button type="button" class="small sampler-transform-button" disabled title="Normalize is not available in the native sampler">NORMALIZE</button>
+                    <button type="button" class="small sampler-transform-button" data-sampler-reverse="${id}" ${disabled}>REVERSE</button>
+                    <button type="button" class="small sampler-transform-button" data-sampler-normalize="${id}" ${disabled}>NORMALIZE</button>
                 </div>
             </div>
         </article>`;

@@ -101,6 +101,31 @@ class CliDiscoveryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), [])
 
+    def test_sampler_transform_commands_share_the_enveloped_request_path(self):
+        calls = []
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return {'ok': True, 'generation': 42}
+            return {'ok': True, **request, 'requestId': len(calls)}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                for action in ('reverse', 'normalize'):
+                    calls.clear()
+                    result = API.main(['--root', directory, '--instance', 'healthy',
+                                       'sampler', action, '3'])
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0], {'operation': 'snapshot'})
+                    self.assertEqual(calls[1]['operation'], 'sampler')
+                    self.assertEqual(calls[1]['action'], action)
+                    self.assertEqual(calls[1]['id'], 3)
+                    self.assertEqual(calls[1]['generation'], 42)
+                    self.assertIsInstance(calls[1]['expiresAt'], int)
+                    self.assertGreater(calls[1]['expiresAt'], int(time.time() * 1000))
+
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],
                                 env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),

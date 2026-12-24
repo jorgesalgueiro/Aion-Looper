@@ -503,12 +503,13 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    handlers:[...document.querySelectorAll('#samplers-content *')].flatMap(e=>[...e.attributes].filter(a=>/^on/i.test(a.name))).length,
    playDisabled:document.querySelector('[data-sampler-action="0"]').disabled,
    vuDisabled:document.getElementById('sampler-vu-0').getAttribute('aria-disabled'),
-   transforms:[...document.querySelectorAll('.sampler-transform-button')].map(b=>({disabled:b.disabled,title:b.title}))};})()`);
+   transforms:[...document.querySelectorAll('#samplers-content .sampler-transform-button')].map(b=>({kind:b.dataset.samplerReverse!==undefined?'reverse':b.dataset.samplerNormalize!==undefined?'normalize':'unknown',disabled:b.disabled,title:b.title}))};})()`);
   assert.equal(pads.count,10,'All ten reference sampler pads are rendered: '+JSON.stringify(pads));
   assert.deepEqual(pads.ids,Array.from({length:10},(_,i)=>`sampler-track-${i}`),'Pads keep the reference IDs and order');
   assert.equal(pads.handlers,0,'Sampler pads use native handlers only');
   assert(pads.playDisabled&&pads.vuDisabled==='true','Empty pads disable playback and declare the missing meter');
-  assert(pads.transforms.every(t=>t.disabled&&t.title.includes('not available')),'Unported sampler transforms stay disabled with truthful titles: '+JSON.stringify(pads.transforms.slice(0,2)));
+  assert(pads.transforms.length===20&&pads.transforms.every(t=>t.disabled&&t.kind!=='unknown'&&!t.title),
+    'Empty pads disable both native transform buttons truthfully: '+JSON.stringify(pads.transforms.slice(0,4)));
   const samplerSnapshot=async()=>await evaluate(`AionNative.request({operation:'snapshot'})`);
   const waitSampler=async(predicate,label)=>{for(let n=0;n<160;++n){const value=await samplerSnapshot();if(predicate(value))return value;await delay(50);}assert.fail('Timed out: '+label);};
   const padDom=async id=>await evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const canvas=document.getElementById('samp-wave-${id}');let drawn=0;if(canvas){const d=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;for(let i=3;i<d.length;i+=4)if(d[i])drawn++;}const q=s=>root.querySelector(s);return {
@@ -525,6 +526,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    loopPressed:q('[data-sampler-loop]')?.getAttribute('aria-pressed'),
    loopActive:q('[data-sampler-loop]')?.classList.contains('is-active'),
    loopDisabled:q('[data-sampler-loop]')?.disabled,
+   reverseDisabled:q('[data-sampler-reverse]')?.disabled,
+   normalizeDisabled:q('[data-sampler-normalize]')?.disabled,
    badgeHidden:q('[data-sampler-loop-badge]')?.hidden,
    duration:q('[data-sampler-duration]')?.textContent,
    name:q('[data-sampler-name]')?.value,
@@ -595,11 +598,67 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert(loadOk?.ok,'Native WAV load accepted for sampler 1: '+JSON.stringify(loadOk));
   let loaded=await waitSampler(s=>s.samplers[0].hasClip&&s.samplers[0].clipFrames===frames&&s.samplers[0].name==='sA.wav'&&Array.isArray(s.samplers[0].waveformPeaks)&&s.samplers[0].waveformPeaks.length===64&&s.samplers[0].waveformPeaks.some(p=>p>0.1),'Sampler 1 loaded snapshot reconciles');
   assert(!loaded.samplers[0].playing&&loaded.samplers[0].state==='stopped'&&loaded.samplers[0].clipId>0,'Loaded sampler reports stopped/identity');
-  let domLoaded=await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled&&!d.loopDisabled&&d.duration===durationLabel&&d.drawn>100,'Loaded pad reconciles waveform/state');
+  let domLoaded=await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled&&!d.loopDisabled&&!d.reverseDisabled&&!d.normalizeDisabled&&d.duration===durationLabel&&d.drawn>100,'Loaded pad reconciles waveform/state');
   assert.equal(domLoaded.name,'sA.wav','Loaded pad name is the decoded filename');
   assert((await samplerRequest({operation:'sampler',action:'load',id:1,path:fileB}))?.ok,'Native WAV load accepted for sampler 2');
   await waitSampler(s=>s.samplers[1].hasClip&&s.samplers[1].clipFrames===frames&&s.samplers[1].name==='sB.wav','Sampler 2 loaded snapshot reconciles');
-  await waitPad(1,d=>d.state==='stopped'&&d.status==='READY'&&d.duration===durationLabel&&d.drawn>100,'Sampler 2 pad reconciles');
+  await waitPad(1,d=>d.state==='stopped'&&d.status==='READY'&&!d.reverseDisabled&&!d.normalizeDisabled&&d.duration===durationLabel&&d.drawn>100,'Sampler 2 pad reconciles');
+  // Existing REVERSE/NORMALIZE pad buttons dispatch through the shared request,
+  // stop sounding playback, publish fresh clip/waveform state and return to the
+  // truthful empty-pad disabled guard after clear.
+  const transformFrames=frames;
+  const makeTransformWav=name=>{
+   const dataBytes=transformFrames*4, buffer=Buffer.alloc(44+dataBytes);
+   buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
+   buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
+   buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(initial.sampleRate,24);buffer.writeUInt32LE(initial.sampleRate*4,28);
+   buffer.writeUInt16LE(4,32);buffer.writeUInt16LE(16,34);
+   buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
+   for(let i=0;i<transformFrames;++i){
+    const t=i/initial.sampleRate, progress=transformFrames>1?i/(transformFrames-1):0;
+    const rise=0.05+0.50*progress, rightRise=0.08+0.47*progress;
+    buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*330*t)*rise*32767),44+i*4);
+    buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*550*t)*rightRise*32767),46+i*4);
+   }
+   const file=path.join(samplerDir,name);fs.writeFileSync(file,buffer);return file;
+  };
+  const fileC=makeTransformWav('sC.wav');
+  const emptyPad2=await padDom(2);
+  assert(emptyPad2.reverseDisabled&&emptyPad2.normalizeDisabled,'Empty pad transform buttons stay disabled truthfully');
+  assert((await samplerRequest({operation:'sampler',action:'load',id:2,path:fileC}))?.ok,'Transform fixture load accepted');
+  const loadedC=await waitSampler(s=>s.samplers[2].hasClip&&s.samplers[2].clipFrames===transformFrames&&s.samplers[2].waveformPeaks?.length===64&&s.samplers[2].waveformPeaks.some(p=>p>0.3),'Transform fixture loaded');
+  await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&!d.reverseDisabled&&!d.normalizeDisabled&&d.drawn>100,'Transform pad enabled with waveform');
+  const canvasSignature=async id=>await evaluate(`document.getElementById('samp-wave-${id}').toDataURL()`);
+  const waitCanvasChange=async(id,previous,label)=>{
+   for(let n=0;n<160;++n){
+    const current=await canvasSignature(id);
+    if(current!==previous)return current;
+    await delay(50);
+   }
+   assert.fail('Timed out: '+label);
+  };
+  const peaksEnergy=(peaks,start,end)=>peaks.slice(start,end).reduce((sum,v)=>sum+Math.abs(Number(v)||0),0);
+  const initialC=loadedC.samplers[2], initialCanvas=await canvasSignature(2);
+  const initialLow=peaksEnergy(initialC.waveformPeaks,0,8), initialHigh=peaksEnergy(initialC.waveformPeaks,56,64);
+  assert(initialHigh>initialLow*1.5,'Transform fixture waveform rises toward its end: '+JSON.stringify({initialLow,initialHigh}));
+  await evaluate(`document.querySelector('[data-sampler-action="2"]').click()`);
+  await waitSampler(s=>s.samplers[2].playing,'Transform pad plays before reverse');
+  await evaluate(`document.querySelector('[data-sampler-reverse="2"]').click()`);
+  const reversed=await waitSampler(s=>!s.samplers[2].playing&&s.samplers[2].hasClip&&s.samplers[2].clipId!==initialC.clipId&&s.samplers[2].clipFrames===transformFrames,'Pad reverse stops playback and publishes a fresh clip identity');
+  await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&d.actionPressed==='false'&&!d.reverseDisabled&&!d.normalizeDisabled,'Reversed pad state reconciles');
+  const reversedLow=peaksEnergy(reversed.samplers[2].waveformPeaks,0,8), reversedHigh=peaksEnergy(reversed.samplers[2].waveformPeaks,56,64);
+  assert(reversedLow>reversedHigh*1.5,'Reverse flips the published waveform peaks: '+JSON.stringify({reversedLow,reversedHigh}));
+  const reversedCanvas=await canvasSignature(2);
+  assert(reversedCanvas!==initialCanvas,'Reverse redraws the native pad waveform');
+  await evaluate(`document.querySelector('[data-sampler-normalize="2"]').click()`);
+  const normalized=await waitSampler(s=>s.samplers[2].hasClip&&s.samplers[2].clipId!==reversed.samplers[2].clipId&&!s.samplers[2].playing&&s.samplers[2].waveformPeaks?.length===64&&Math.max(...s.samplers[2].waveformPeaks.map(Number))>0.9,'Pad normalize publishes peak-normalized waveform');
+  await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&!d.reverseDisabled&&!d.normalizeDisabled&&d.drawn>100,'Normalized pad waveform reconciles');
+  const normalizedCanvas=await waitCanvasChange(2,reversedCanvas,'Normalize redraws the native pad waveform');
+  assert(normalizedCanvas!==reversedCanvas,'Normalize redraws the native pad waveform');
+  assert(Math.max(...normalized.samplers[2].waveformPeaks.map(Number))<=1.001,'Normalize peaks stay bounded at 0 dBFS');
+  assert((await samplerRequest({operation:'sampler',action:'clear',id:2}))?.ok,'Transform fixture clear accepted');
+  await waitSampler(s=>!s.samplers[2].hasClip&&s.samplers[2].state==='empty','Transform fixture clears');
+  await waitPad(2,d=>d.state==='empty'&&d.reverseDisabled&&d.normalizeDisabled&&d.drawn===0,'Cleared pad transform buttons restore disabled guard');
   // Play/stop through the pad action; one-shot completion must clear playing.
   await evaluate(`document.querySelector('[data-sampler-action="0"]').click()`);
   await waitSampler(s=>s.samplers[0].playing,'Pad play dispatches');
@@ -629,12 +688,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert((await samplerRequest({operation:'sampler',action:'clear',id:0}))?.ok,'Native clear accepted');
   let cleared=await waitSampler(s=>!s.samplers[0].hasClip&&s.samplers[0].state==='empty'&&s.samplers[1].hasClip,'Clear reconciles hasClip empty');
   assert(!cleared.samplers[0].playing,'Cleared pad stops playing');
-  await waitPad(0,d=>d.state==='empty'&&d.status==='EMPTY'&&d.action==='PLAY'&&d.actionDisabled&&d.loopDisabled&&d.duration==='NO SAMPLE'&&d.drawn===0,'Cleared pad reconciles disabled empty state');
+  await waitPad(0,d=>d.state==='empty'&&d.status==='EMPTY'&&d.action==='PLAY'&&d.actionDisabled&&d.loopDisabled&&d.reverseDisabled&&d.normalizeDisabled&&d.duration==='NO SAMPLE'&&d.drawn===0,'Cleared pad reconciles disabled empty state');
   await waitSampler(s=>!s.samplers[0].hasClip,'Clear snapshot settled');
   await waitPad(0,d=>d.state==='empty'&&d.status==='EMPTY'&&d.actionDisabled&&d.duration==='NO SAMPLE'&&d.drawn===0,'Cleared pad DOM settled');
   assert(loopFingerprint(await samplerSnapshot())===baselineLoops,'Sampler controls never alter loop clip identity or history');
   fs.rmSync(samplerDir,{recursive:true,force:true});
-  console.log('PASS: reference sampler pads reuse original markup and dispatch mute/solo/volume/pan/speed/name, decode WAV into waveform, reconcile load/clear/stopAll/one-shot and preserve loop clip identity/history');
+  console.log('PASS: reference sampler pads reuse original markup and dispatch mute/solo/volume/pan/speed/name/REVERSE/NORMALIZE, decode WAV into waveform, reconcile load/clear/stopAll/one-shot/transform guards and preserve loop clip identity/history');
  }
  // Exercise the original sync controls through APVTS and coherent audio snapshots.
  const timingBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);

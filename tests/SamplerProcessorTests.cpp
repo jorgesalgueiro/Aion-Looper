@@ -276,6 +276,278 @@ static int samplerProcessorTests(int block) {
     saveProject(projectPath2);
     check(archiveEntry(projectPath2, "audio/sampler-00.wav") == firstWav,
           "Sampler project PCM roundtrips exactly");
+    // Native sampler REVERSE/NORMALIZE through the shared request path. The
+    // fixture clip is exact float32 PCM so the saved archive compares bit-exact
+    // against the focused transform oracles. A fresh unused sampler ID keeps
+    // the surrounding shared-session fixture intact.
+    {
+        const std::vector<float> transformLeft = {
+            0.125f, -0.375f, 0.75f, 0.0625f, -0.5f, 0.25f, -0.125f, 0.375f};
+        const std::vector<float> transformRight = {
+            -0.25f, 0.5f, -0.0625f, 0.375f, 0.125f, -0.75f, 0.0625f, -0.25f};
+        const std::vector<float> monoClip = {
+            0.2f, -0.4f, 0.1f, 0.3f, -0.05f, 0.25f};
+        const auto stereoWav = aion::encodeWav(transformLeft, transformRight, 8000.0, 2,
+                                               aion::WavEncoding::float32);
+        const auto stereoFile = root.getChildFile("transform-stereo.wav");
+        check(stereoFile.replaceWithData(stereoWav.data(), stereoWav.size()),
+              "Stereo transform fixture written");
+        const auto monoWav = aion::encodeWav(monoClip, {}, 8000.0, 1,
+                                             aion::WavEncoding::float32);
+        const auto monoFile = root.getChildFile("transform-mono.wav");
+        check(monoFile.replaceWithData(monoWav.data(), monoWav.size()),
+              "Mono transform fixture written");
+        auto expectSamples = [](const std::vector<float>& actual,
+                                const std::vector<float>& expected, const char* why) {
+            bool equal = actual.size() == expected.size();
+            for (std::size_t i = 0; equal && i < actual.size(); ++i)
+                if (actual[i] != expected[i]) equal = false;
+            if (!equal)
+                std::cerr << why << " actual=" << actual.size()
+                          << " expected=" << expected.size() << '\n';
+            check(equal, why);
+        };
+        auto decodeArchive = [&](const juce::File& file, const char* path, aion::WavData& decoded) {
+            const auto bytes = archiveEntry(file, path);
+            return aion::decodeWavProjectFloat32(
+                       std::span<const std::uint8_t>(bytes.data(), bytes.size()), 8000.0,
+                       aion::samplerMaxFrames, decoded) == aion::WavDecodeStatus::ok;
+        };
+        // Focused peak-normalize oracle matching the preserved reference guard.
+        auto normalizeExpected = [](const std::vector<float>& left,
+                                    const std::vector<float>& right, bool mono) {
+            double peak = 0;
+            for (float value : left) peak = std::max(peak, std::abs(static_cast<double>(value)));
+            if (!mono)
+                for (float value : right) peak = std::max(peak, std::abs(static_cast<double>(value)));
+            const double ratio = 1.0 / peak;
+            std::pair<std::vector<float>, std::vector<float>> result;
+            for (float value : left)
+                result.first.push_back(static_cast<float>(static_cast<double>(value) * ratio));
+            if (!mono)
+                for (float value : right)
+                    result.second.push_back(static_cast<float>(static_cast<double>(value) * ratio));
+            return result;
+        };
+        const auto normalizedStereo = normalizeExpected(transformLeft, transformRight, false);
+        std::vector<float> reversedLeft = normalizedStereo.first;
+        std::vector<float> reversedRight = normalizedStereo.second;
+        std::reverse(reversedLeft.begin(), reversedLeft.end());
+        std::reverse(reversedRight.begin(), reversedRight.end());
+        const auto normalizedMono = normalizeExpected(monoClip, {}, true);
+        std::vector<float> reversedMono = monoClip;
+        std::reverse(reversedMono.begin(), reversedMono.end());
+        std::vector<float> reversedNormalizedMono = normalizedMono.first;
+        std::reverse(reversedNormalizedMono.begin(), reversedNormalizedMono.end());
+
+        check(static_cast<bool>(loadRequest(6, stereoFile)["ok"]), "Transform stereo clip loads");
+        const auto initial6 = waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][6]["hasClip"])
+                && static_cast<int>(value["samplers"][6]["clipFrames"]) == 8;
+        }, "Transform stereo clip is adopted");
+        const auto loadedName = initial6["samplers"][6]["name"].toString();
+        const auto initialClip = initial6["samplers"][6]["clipId"].toString();
+        // Normalize a stopped clip: fresh identity, same metadata, exact PCM.
+        reply = command(R"({"operation":"sampler","action":"normalize","id":6})");
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["changed"])
+                  && reply["clipId"].toString() != initialClip,
+              "Normalize stages a fresh immutable clip identity");
+        const auto normalized6 = waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][6]["hasClip"])
+                && static_cast<int>(value["samplers"][6]["clipFrames"]) == 8;
+        }, "Normalized clip remains published");
+        check(normalized6["samplers"][6]["name"].toString() == loadedName
+                  && normalized6["samplers"][6]["state"].toString() == "stopped"
+                  && !static_cast<bool>(normalized6["samplers"][6]["playing"]),
+              "Normalize keeps name and stopped state");
+        const auto transformProjectA = root.getChildFile("sampler-transform-a.aionp");
+        saveProject(transformProjectA);
+        {
+            aion::WavData decoded;
+            check(decodeArchive(transformProjectA, "audio/sampler-06.wav", decoded)
+                      && decoded.channels == 2 && decoded.left.size() == 8,
+                  "Normalized stereo project archive decodes");
+            expectSamples(decoded.left, normalizedStereo.first,
+                          "Normalize stereo left matches exact peak-scaled PCM");
+            expectSamples(decoded.right, normalizedStereo.second,
+                          "Normalize stereo right matches exact peak-scaled PCM");
+        }
+        const auto normalizedClip = normalized6["samplers"][6]["clipId"].toString();
+        // Normalize no-op guard: playing is stopped as in the reference, while
+        // the immutable clip identity and PCM remain untouched.
+        command(R"({"operation":"sampler","action":"play","id":6})");
+        energy(2);
+        check(static_cast<bool>(samplerState(6)["playing"]), "Normalized clip plays before no-op guard");
+        reply = command(R"({"operation":"sampler","action":"normalize","id":6})");
+        check(static_cast<bool>(reply["ok"]) && !static_cast<bool>(reply["changed"])
+                  && reply["clipId"].toString() == normalizedClip,
+              "Already-normalized clip returns unchanged without a new identity");
+        check(!static_cast<bool>(samplerState(6)["playing"]),
+              "Normalize no-op still stops the sampler transport");
+        // Reverse while sounding: the audio owner stops the voice and adopts a
+        // fresh reversed immutable take with exact PCM.
+        command(R"({"operation":"sampler","action":"play","id":6})");
+        check(energy(2) > 1e-6 && static_cast<bool>(samplerState(6)["playing"]),
+              "Sampler remains audible before reverse");
+        reply = command(R"({"operation":"sampler","action":"reverse","id":6})");
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["changed"])
+                  && reply["clipId"].toString() != normalizedClip,
+              "Reverse while playing stages a fresh reversed clip");
+        check(!static_cast<bool>(samplerState(6)["playing"]),
+              "Reverse stops playback immediately");
+        const auto transformProjectB = root.getChildFile("sampler-transform-b.aionp");
+        saveProject(transformProjectB);
+        const auto reversedArchive = archiveEntry(transformProjectB, "audio/sampler-06.wav");
+        {
+            aion::WavData decoded;
+            check(aion::decodeWavProjectFloat32(
+                      std::span<const std::uint8_t>(reversedArchive.data(), reversedArchive.size()),
+                      8000.0, aion::samplerMaxFrames, decoded) == aion::WavDecodeStatus::ok
+                      && decoded.channels == 2 && decoded.left.size() == 8,
+                  "Reversed stereo project archive decodes");
+            expectSamples(decoded.left, reversedLeft,
+                          "Reverse stereo left matches exact reversed normalized PCM");
+            expectSamples(decoded.right, reversedRight,
+                          "Reverse stereo right matches exact reversed normalized PCM");
+        }
+        // A second reverse restores the normalized order and identity moves on.
+        reply = command(R"({"operation":"sampler","action":"reverse","id":6})");
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["changed"]),
+              "Second reverse publishes another fresh identity");
+        const auto transformProjectC = root.getChildFile("sampler-transform-c.aionp");
+        saveProject(transformProjectC);
+        {
+            aion::WavData decoded;
+            check(decodeArchive(transformProjectC, "audio/sampler-06.wav", decoded)
+                      && decoded.channels == 2,
+                  "Double-reversed stereo archive decodes");
+            expectSamples(decoded.left, normalizedStereo.first,
+                          "Double reverse restores exact stereo left PCM");
+            expectSamples(decoded.right, normalizedStereo.second,
+                          "Double reverse restores exact stereo right PCM");
+        }
+        // Mono clips preserve channel identity through both transforms.
+        check(static_cast<bool>(loadRequest(6, monoFile)["ok"]), "Transform mono clip loads");
+        waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][6]["hasClip"])
+                && static_cast<int>(value["samplers"][6]["clipFrames"]) == 6;
+        }, "Transform mono clip is adopted");
+        reply = command(R"({"operation":"sampler","action":"reverse","id":6})");
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["changed"]),
+              "Mono reverse accepted");
+        const auto transformProjectD = root.getChildFile("sampler-transform-d.aionp");
+        saveProject(transformProjectD);
+        {
+            aion::WavData decoded;
+            check(decodeArchive(transformProjectD, "audio/sampler-06.wav", decoded)
+                      && decoded.channels == 1 && decoded.right.empty(),
+                  "Mono reversed archive stays one channel");
+            expectSamples(decoded.left, reversedMono,
+                          "Mono reverse matches exact reversed PCM");
+        }
+        reply = command(R"({"operation":"sampler","action":"normalize","id":6})");
+        check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["changed"]),
+              "Mono normalize accepted");
+        const auto transformProjectE = root.getChildFile("sampler-transform-e.aionp");
+        saveProject(transformProjectE);
+        {
+            aion::WavData decoded;
+            check(decodeArchive(transformProjectE, "audio/sampler-06.wav", decoded)
+                      && decoded.channels == 1 && decoded.right.empty(),
+                  "Mono normalized archive stays one channel");
+            expectSamples(decoded.left, reversedNormalizedMono,
+                          "Mono normalize after reverse matches exact peak-scaled PCM");
+        }
+        // No-clip requests reject without creating clip state.
+        command(R"({"operation":"sampler","action":"clear","id":6})");
+        energy(4);
+        waitFor([](const juce::var& value) {
+            return !static_cast<bool>(value["samplers"][6]["hasClip"]);
+        }, "Transform fixture clears");
+        reply = command(R"({"operation":"sampler","action":"reverse","id":6})");
+        check(!static_cast<bool>(reply["ok"])
+                  && reply["error"].toString().containsIgnoreCase("no loaded clip"),
+              "Reverse without a clip rejects with a truthful guard");
+        reply = command(R"({"operation":"sampler","action":"normalize","id":6})");
+        check(!static_cast<bool>(reply["ok"])
+                  && reply["error"].toString().containsIgnoreCase("no loaded clip"),
+              "Normalize without a clip rejects with a truthful guard");
+        check(!static_cast<bool>(samplerState(6)["hasClip"]), "Rejected transform leaves pad empty");
+        // Project open republishes the transformed archive exactly.
+        openProject(transformProjectB, "Transformed sampler project opens");
+        const auto restored6 = waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][6]["hasClip"])
+                && static_cast<int>(value["samplers"][6]["clipFrames"]) == 8
+                && !static_cast<bool>(value["samplers"][6]["playing"]);
+        }, "Project open restores transformed sampler clip");
+        check(restored6["samplers"][6]["clipId"].toString() != normalizedClip,
+              "Project open publishes restored transformed PCM under a fresh identity");
+        const auto transformProjectF = root.getChildFile("sampler-transform-f.aionp");
+        saveProject(transformProjectF);
+        check(archiveEntry(transformProjectF, "audio/sampler-06.wav") == reversedArchive,
+              "Transformed sampler PCM roundtrips exactly through project reopen");
+        command(R"({"operation":"sampler","action":"clear","id":6})");
+        energy(4);
+        waitFor([](const juce::var& value) {
+            return !static_cast<bool>(value["samplers"][6]["hasClip"]);
+        }, "Transformed fixture clears after reopen");
+        // Bounded storage/queue guards reject without replacing the current take.
+        {
+            auto guard = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{}, nullptr, nullptr,
+                root.getChildFile("sampler-guard-recent.json"),
+                root.getChildFile("sampler-guard-recovery"));
+            guard->setPlayConfigDetails(2, 2, 8000, block);
+            guard->prepareToPlay(8000, block);
+            juce::AudioBuffer<float> guardAudio(2, block);
+            juce::MidiBuffer guardMidi;
+            auto guardPump = [&] {
+                guardAudio.clear();
+                guardMidi.clear();
+                guard->processBlock(guardAudio, guardMidi);
+            };
+            guardPump();
+            auto guardSnap = [&] {
+                return guard->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            };
+            auto guardReq = [&](juce::var request) {
+                const auto current = guardSnap();
+                request.getDynamicObject()->setProperty("generation", current["generation"]);
+                request.getDynamicObject()->setProperty("expiresAt",
+                    static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+                return guard->request({request});
+            };
+            auto* guardLoad = new juce::DynamicObject();
+            guardLoad->setProperty("operation", "sampler");
+            guardLoad->setProperty("action", "load");
+            guardLoad->setProperty("id", 1);
+            guardLoad->setProperty("path", stereoFile.getFullPathName());
+            check(static_cast<bool>(guardReq(juce::var(guardLoad))["ok"]),
+                  "Guard fixture loads into an isolated sampler");
+            for (unsigned n = 0; n < 4; ++n) guardPump();
+            const auto guardBefore = guardSnap();
+            const auto guardClip = guardBefore["samplers"][1]["clipId"].toString();
+            guard->saturateSamplerCommandsForTest();
+            reply = guardReq(juce::JSON::parse(R"({"operation":"sampler","action":"reverse","id":1})"));
+            check(!static_cast<bool>(reply["ok"])
+                      && reply["error"].toString().containsIgnoreCase("command queue"),
+                  "Queue-saturated transform rejects without mutation");
+            auto guardAfter = guardSnap();
+            check(static_cast<bool>(guardAfter["samplers"][1]["hasClip"])
+                      && guardAfter["samplers"][1]["clipId"].toString() == guardClip,
+                  "Queue-saturated transform preserves the current take");
+            for (unsigned n = 0; n < 40; ++n) guardPump();
+            guard->saturateSamplerSlotsForTest(aion::samplerClipSlots);
+            reply = guardReq(juce::JSON::parse(R"({"operation":"sampler","action":"normalize","id":1})"));
+            check(!static_cast<bool>(reply["ok"])
+                      && reply["error"].toString().containsIgnoreCase("storage"),
+                  "Slot-saturated transform rejects without mutation");
+            guardAfter = guardSnap();
+            check(static_cast<bool>(guardAfter["samplers"][1]["hasClip"])
+                      && guardAfter["samplers"][1]["clipId"].toString() == guardClip,
+                  "Slot-saturated transform preserves the current take");
+        }
+    }
     // Versioned metadata state roundtrip and older/malformed handling.
     command(R"({"operation":"sampler","action":"name","id":0,"value":"Lead Pad"})");
     command(R"({"operation":"sampler","action":"volume","id":0,"value":0.25})");

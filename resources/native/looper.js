@@ -2570,6 +2570,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const mute = root.querySelector(`[data-sampler-mute="${id}"]`);
                 const solo = root.querySelector(`[data-sampler-solo="${id}"]`);
                 const loop = root.querySelector(`[data-sampler-loop="${id}"]`);
+                const reverse = root.querySelector(`[data-sampler-reverse="${id}"]`);
+                const normalize = root.querySelector(`[data-sampler-normalize="${id}"]`);
                 const parameters = [...root.querySelectorAll('[data-sampler-param]')];
                 action.addEventListener('click', () => request({ action: 'toggle', id }));
                 load.addEventListener('click', async () => {
@@ -2578,6 +2580,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 mute.addEventListener('click', () => request({ action: 'mute', id }));
                 solo.addEventListener('click', () => request({ action: 'solo', id }));
                 loop.addEventListener('click', () => request({ action: 'loop', id }));
+                reverse.addEventListener('click', () => request({ action: 'reverse', id }));
+                normalize.addEventListener('click', () => request({ action: 'normalize', id }));
                 name.addEventListener('keydown', event => {
                     event.stopPropagation();
                     if (event.key === 'Enter') { event.preventDefault(); name.blur(); }
@@ -2598,7 +2602,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     input.addEventListener('input', apply);
                     input.addEventListener('change', apply);
                 }
-                pads[id] = { root, action, load, name, mute, solo, loop, parameters };
+                pads[id] = { root, action, load, name, mute, solo, loop, reverse, normalize, parameters };
             };
             const refresh = () => {
                 const list = snapshot?.samplers;
@@ -2656,6 +2660,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     pad.loop.classList.toggle('is-active', !!sampler.looping);
                     pad.loop.setAttribute('aria-pressed', String(!!sampler.looping));
                     pad.loop.disabled = !meta.canPlay;
+                    pad.reverse.disabled = !meta.canPlay;
+                    pad.normalize.disabled = !meta.canPlay;
                     for (const input of pad.parameters) {
                         if (document.activeElement === input) continue;
                         const parameter = input.dataset.samplerParam;

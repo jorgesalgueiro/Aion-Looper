@@ -9931,6 +9931,8 @@ bool AionProcessor::installSamplerArchive(SamplerArchive& archive, juce::String&
 bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject& result) {
     const auto action = request.getProperty("action", "get").toString();
     if (action == "get" || action == "status") { samplerSnapshot(result); return true; }
+    // reverse/normalize are accepted through this shared validated path; the
+    // transform itself is staged as a bounded immutable-clip command.
     // A queued or stale bridge request must not mutate sampler state after an
     // audio reconfigure, and a direct request past its deadline must not apply.
     // Match the shared durable-command envelope used by the loop path.
@@ -10050,6 +10052,49 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
         }
         samplerSession.soloId = next;
         result.setProperty("soloId", samplerSession.soloId);
+        return true;
+    }
+    if (action == "reverse" || action == "normalize") {
+        if (!bank.hasAdoptedClip(id)) {
+            result.setProperty("error", "Sampler has no loaded clip"); return false;
+        }
+        const auto type = action == "reverse" ? aion::SamplerCommandType::reverse
+                                              : aion::SamplerCommandType::normalize;
+        std::uint64_t clipId = 0;
+        const auto outcome = bank.transformClip(id, type, clipId);
+        if (outcome == aion::SamplerTransformStatus::noClip) {
+            result.setProperty("error", "Sampler has no loaded clip"); return false;
+        }
+        if (outcome == aion::SamplerTransformStatus::queueFull) {
+            result.setProperty("error", "Sampler command queue is full"); return false;
+        }
+        if (outcome == aion::SamplerTransformStatus::storageFull) {
+            result.setProperty("error", "Sampler clip storage is full"); return false;
+        }
+        if (outcome == aion::SamplerTransformStatus::unchanged) {
+            // The reference stops a sounding sampler before applying normalize's
+            // no-change guard; keep the same observable transport state while
+            // leaving the immutable clip identity and PCM untouched. An already
+            // stopped clip needs no command, slot or queue entry at all.
+            if (model.playing) {
+                if (!bank.control(aion::SamplerCommandType::stop, id)) {
+                    result.setProperty("error", "Sampler command queue is full"); return false;
+                }
+                model.transportSerial = bank.lastQueuedSerial();
+                model.playing = false;
+            }
+            result.setProperty("changed", false);
+            result.setProperty("clipId", static_cast<juce::int64>(clipId));
+            return true;
+        }
+        if (outcome != aion::SamplerTransformStatus::replaced) {
+            result.setProperty("error", "Sampler transform was rejected"); return false;
+        }
+        // The staged transform command stops the voice at the audio boundary.
+        model.transportSerial = bank.lastQueuedSerial();
+        model.playing = false;
+        result.setProperty("changed", true);
+        result.setProperty("clipId", static_cast<juce::int64>(clipId));
         return true;
     }
     if (action == "play" || action == "stop" || action == "toggle") {

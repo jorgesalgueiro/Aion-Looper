@@ -34,7 +34,16 @@ inline constexpr std::uint32_t samplerMaxFrames = 4u * 1024u * 1024u; // 32 MiB 
 inline constexpr double samplerPi = 3.14159265358979323846;
 
 enum class SamplerCommandType : std::uint8_t {
-    load = 0, play, stop, toggle, loop, speed, volume, pan, mute, solo, clear, stopAll
+    load = 0, play, stop, toggle, loop, speed, volume, pan, mute, solo, clear, stopAll,
+    reverse, normalize
+};
+
+// Message-owner outcome of staging a transformed immutable clip. Only
+// `replaced` consumes a free clip slot and queues a command; `unchanged`
+// reports normalize's reference no-op guard without touching storage or the
+// current take identity. The other outcomes leave the current take intact.
+enum class SamplerTransformStatus : std::uint8_t {
+    rejected, noClip, queueFull, storageFull, unchanged, replaced
 };
 
 // POD command. `serial` is assigned by the message owner and echoed through the
@@ -176,11 +185,87 @@ public:
         clipId = command.clipId;
         return true;
     }
+    // Message owner: publish a transformed immutable replacement of the current
+    // clip through the audio owner. Reverse mirrors every sample; normalize
+    // applies the reference peak rule and returns `unchanged` when the peak is
+    // inside the original no-op guard (the caller still stops the sampler, as
+    // the reference does). The current clip is never mutated in place: a fresh
+    // slot is staged, adopted on the audio boundary and retired only after the
+    // audio owner has moved on. Rejections leave the current take untouched.
+    SamplerTransformStatus transformClip(unsigned track, SamplerCommandType type,
+                                         std::uint64_t& clipId) {
+        clipId = 0;
+        if (track >= capacity) return SamplerTransformStatus::rejected;
+        if (type != SamplerCommandType::reverse && type != SamplerCommandType::normalize)
+            return SamplerTransformStatus::rejected;
+        const int sourceSlot = requestedSlot[track];
+        if (sourceSlot < 0) return SamplerTransformStatus::noClip;
+        const auto& source = clips[static_cast<std::size_t>(sourceSlot)];
+        if (!source.occupied || source.frames == 0) return SamplerTransformStatus::noClip;
+        double peak = 0;
+        if (type == SamplerCommandType::normalize) {
+            for (float value : source.left)
+                peak = std::max(peak, std::abs(static_cast<double>(value)));
+            if (!source.mono)
+                for (float value : source.right)
+                    peak = std::max(peak, std::abs(static_cast<double>(value)));
+            if (peak <= 0.0001 || std::abs(peak - 1.0) <= 0.0001) {
+                clipId = source.id;
+                return SamplerTransformStatus::unchanged;
+            }
+        }
+        if (pendingCount >= pending.size() || !commands.canPush())
+            return SamplerTransformStatus::queueFull;
+        const int slot = freeSlot();
+        if (slot < 0) return SamplerTransformStatus::storageFull;
+        std::vector<float> left = source.left;
+        std::vector<float> right;
+        if (!source.mono) right = source.right;
+        if (type == SamplerCommandType::reverse) {
+            std::reverse(left.begin(), left.end());
+            if (!source.mono) std::reverse(right.begin(), right.end());
+        } else {
+            const double ratio = 1.0 / peak;
+            for (float& value : left)
+                value = static_cast<float>(static_cast<double>(value) * ratio);
+            if (!source.mono)
+                for (float& value : right)
+                    value = static_cast<float>(static_cast<double>(value) * ratio);
+        }
+        if (source.mono) right = left; // mono clips stay dual-mono with the mono flag
+        auto command = SamplerCommand{};
+        command.type = type;
+        command.track = static_cast<std::uint8_t>(track);
+        command.slot = static_cast<std::uint32_t>(slot);
+        command.generation = generation();
+        command.serial = ++nextSerial;
+        command.clipId = nextClipId++;
+        auto& storage = clips[static_cast<std::size_t>(slot)];
+        storage.left = std::move(left);
+        storage.right = std::move(right);
+        storage.sampleRate = source.sampleRate;
+        storage.frames = static_cast<std::uint32_t>(storage.left.size());
+        storage.id = command.clipId;
+        storage.mono = source.mono;
+        storage.occupied = true;
+        if (!commands.push(command)) {
+            storage = SamplerClip{};
+            return SamplerTransformStatus::queueFull;
+        }
+        pending[pendingCount++] = {command.serial, track, static_cast<unsigned>(slot), command.clipId};
+        requestedSlot[track] = slot;
+        clipId = command.clipId;
+        return SamplerTransformStatus::replaced;
+    }
     // Bounded transport/parameter command. `value` keeps the reference ranges:
     // speed 0.1..4, volume 0..2, pan 0..10 (5 centre). Invalid values reject.
+    // Staged clip publications (load/reverse/normalize) have their own
+    // ownership methods and are not admitted through this raw control path.
     bool control(SamplerCommandType type, unsigned track, float value = 0, bool flag = false,
                  std::uint64_t frame = 0) noexcept {
-        if (track >= capacity || type == SamplerCommandType::load) return false;
+        if (track >= capacity || type == SamplerCommandType::load
+            || type == SamplerCommandType::reverse || type == SamplerCommandType::normalize)
+            return false;
         if (type == SamplerCommandType::speed && !(value >= 0.1f && value <= 4.0f)) return false;
         if (type == SamplerCommandType::volume && !(value >= 0.0f && value <= 2.0f)) return false;
         if (type == SamplerCommandType::pan && !(value >= 0.0f && value <= 10.0f)) return false;
@@ -465,7 +550,9 @@ private:
         if (track >= capacity) return;
         auto& voice = voices[track];
         switch (command.type) {
-            case SamplerCommandType::load: {
+            case SamplerCommandType::load:
+            case SamplerCommandType::reverse:
+            case SamplerCommandType::normalize: {
                 if (command.slot >= clips.size() || !clips[command.slot].occupied) return;
                 voice.slot = static_cast<int>(command.slot);
                 voice.clipId = command.clipId;

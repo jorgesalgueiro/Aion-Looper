@@ -142,16 +142,17 @@ let socket;
             const file=nodePath.join(samplerDir,name);fs.writeFileSync(file,buffer);return file;
         };
         const fileA=makeWav('sA.wav',0.5,0.0), fileB=makeWav('sB.wav',0.0,0.4);
-        const padDom=async id=>evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const q=s=>root.querySelector(s);return {
+        const padDom=async id=>evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const canvas=document.getElementById('samp-wave-${id}');let drawn=0;if(canvas){const d=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;for(let i=3;i<d.length;i+=4)if(d[i])drawn++;}const q=s=>root.querySelector(s);return {
             state:root.dataset.state,status:q('[data-sampler-status]')?.textContent,
             action:q('[data-sampler-action]')?.textContent,actionDisabled:q('[data-sampler-action]')?.disabled,actionPressed:q('[data-sampler-action]')?.getAttribute('aria-pressed'),
             mute:q('[data-sampler-mute]')?.textContent,mutePressed:q('[data-sampler-mute]')?.getAttribute('aria-pressed'),muteActive:q('[data-sampler-mute]')?.classList.contains('is-active'),
             soloPressed:q('[data-sampler-solo]')?.getAttribute('aria-pressed'),soloActive:q('[data-sampler-solo]')?.classList.contains('is-active'),
             loopPressed:q('[data-sampler-loop]')?.getAttribute('aria-pressed'),loopActive:q('[data-sampler-loop]')?.classList.contains('is-active'),
+            reverseDisabled:q('[data-sampler-reverse]')?.disabled,normalizeDisabled:q('[data-sampler-normalize]')?.disabled,
             badgeHidden:q('[data-sampler-loop-badge]')?.hidden,
             name:q('[data-sampler-name]')?.value,
             volume:document.getElementById('samp_vol_${id}')?.textContent,
-            pan:document.getElementById('samp_pan_${id}')?.textContent};})()`);
+            pan:document.getElementById('samp_pan_${id}')?.textContent,drawn};})()`);
         const waitPad=async(id,predicate,label)=>{let value;for(let n=0;n<160;++n){value=await padDom(id);if(predicate(value))return value;await delay(40);}assert.fail('Timed out: '+label+' '+JSON.stringify(value));};
         const padRequest=async payload=>evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({...${JSON.stringify(payload)},generation:s.generation,expiresAt:Date.now()+4000});})()`);
         const capturePcm=async label=>{
@@ -201,6 +202,8 @@ let socket;
         assert(initial.samplers[0].state==='empty'&&initial.samplers[1].state==='empty','Sampler pointer test starts from empty pads');
         await evaluate(`document.querySelectorAll('.main-tab-btn')[2].click()`);
         assert(await evaluate(`document.getElementById('ws-tracker').classList.contains('active')&&document.querySelector('#samplers-content .sampler-track').getBoundingClientRect().height>0`),'Sampler pads are visible in the existing SONG TRACKER tab');
+        assert((await padDom(0)).reverseDisabled&&(await padDom(0)).normalizeDisabled,'Empty sampler pad transform buttons stay disabled with truthful guards');
+        assert((await padDom(1)).reverseDisabled&&(await padDom(1)).normalizeDisabled,'Second empty sampler pad transform buttons stay disabled');
         const baselineLoops=JSON.stringify(initial.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount,muted:t.muted,solo:t.solo})));
         const baselineRequest=initial.lastRequestId;
         const assertNormalGlobalStatus=async label=>{
@@ -318,6 +321,61 @@ let socket;
         const afterSamplerOps=await snapshot();
         assert.equal(afterSamplerOps.lastRequestId,baselineRequest,'Sampler controls never dispatch loop commands');
         await evaluate('document.activeElement?.blur()');
+        // Real pointer REVERSE/NORMALIZE clicks use the existing reference pad
+        // buttons without changing loop clip identity or history.
+        {
+            const transformFrames=frames;
+            const dataBytes=transformFrames*4, buffer=Buffer.alloc(44+dataBytes);
+            buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
+            buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
+            buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(rate,24);buffer.writeUInt32LE(rate*4,28);
+            buffer.writeUInt16LE(4,32);buffer.writeUInt16LE(16,34);
+            buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
+            for(let i=0;i<transformFrames;++i){
+                const t=i/rate, progress=transformFrames>1?i/(transformFrames-1):0;
+                const rise=0.05+0.50*progress, rightRise=0.08+0.47*progress;
+                buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*330*t)*rise*32767),44+i*4);
+                buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*550*t)*rightRise*32767),46+i*4);
+            }
+            const fileT=nodePath.join(samplerDir,'sT.wav');fs.writeFileSync(fileT,buffer);
+            assert((await padDom(2)).reverseDisabled&&(await padDom(2)).normalizeDisabled,'Empty sampler pad 2 transform buttons disabled');
+            await injectPicker(fileT);
+            await click('#sampler-track-2 [data-sampler-load="2"]');
+            const loadedT=await wait(s=>s.samplers[2].hasClip&&s.samplers[2].clipFrames===transformFrames&&s.samplers[2].name==='sT.wav'&&s.samplers[2].waveformPeaks?.length===64,'Sampler 2 transform fixture loads');
+            await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled&&!d.reverseDisabled&&!d.normalizeDisabled&&d.drawn>100,'Transform pad reconciles enabled controls and waveform');
+            const canvasSignature=async id=>await evaluate(`document.getElementById('samp-wave-${id}').toDataURL()`);
+            const waitCanvasChange=async(id,previous,label)=>{
+                for(let n=0;n<160;++n){
+                    const current=await canvasSignature(id);
+                    if(current!==previous)return current;
+                    await delay(50);
+                }
+                assert.fail('Timed out: '+label);
+            };
+            const peaksEnergy=(peaks,start,end)=>peaks.slice(start,end).reduce((sum,v)=>sum+Math.abs(Number(v)||0),0);
+            const initialCanvas=await canvasSignature(2);
+            assert(peaksEnergy(loadedT.samplers[2].waveformPeaks,56,64)>peaksEnergy(loadedT.samplers[2].waveformPeaks,0,8)*1.5,'Transform fixture rises toward its end before reverse: '+JSON.stringify(loadedT.samplers[2].waveformPeaks));
+            await click('#sampler-track-2 [data-sampler-action="2"]');
+            await wait(s=>s.samplers[2].playing,'Transform fixture pad plays before reverse');
+            await click('#sampler-track-2 [data-sampler-reverse="2"]');
+            const reversed=await wait(s=>s.samplers[2].hasClip&&!s.samplers[2].playing&&s.samplers[2].clipId!==loadedT.samplers[2].clipId&&s.samplers[2].clipFrames===transformFrames,'REVERSE pointer stops playback and publishes fresh clip identity');
+            await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.reverseDisabled&&!d.normalizeDisabled&&d.drawn>100,'Reversed transform pad reconciles stopped/enabled waveform');
+            const reversedCanvas=await canvasSignature(2);
+            assert(peaksEnergy(reversed.samplers[2].waveformPeaks,0,8)>peaksEnergy(reversed.samplers[2].waveformPeaks,56,64)*1.5,'REVERSE pointer flips published waveform peaks: '+JSON.stringify(reversed.samplers[2].waveformPeaks));
+            assert(reversedCanvas!==initialCanvas,'REVERSE pointer redraws pad waveform canvas');
+            await click('#sampler-track-2 [data-sampler-normalize="2"]');
+            const normalized=await wait(s=>s.samplers[2].hasClip&&!s.samplers[2].playing&&s.samplers[2].clipId!==reversed.samplers[2].clipId&&s.samplers[2].waveformPeaks?.length===64&&Math.max(...s.samplers[2].waveformPeaks.map(Number))>0.9,'NORMALIZE pointer publishes fresh peak-normalized clip');
+            await waitPad(2,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.reverseDisabled&&!d.normalizeDisabled&&d.drawn>100,'Normalized transform pad reconciles waveform');
+            const normalizedCanvas=await waitCanvasChange(2,reversedCanvas,'NORMALIZE pointer redraws pad waveform canvas');
+            assert(normalizedCanvas!==reversedCanvas,'NORMALIZE pointer redraws pad waveform canvas');
+            assert(Math.max(...normalized.samplers[2].waveformPeaks.map(Number))<=1.001,'NORMALIZE pointer waveform peaks bounded at 0 dBFS');
+            assert(normalized.samplers[2].name==='sT.wav','Sampler transforms preserve the pad name');
+            const clearPad2=await padRequest({operation:'sampler',action:'clear',id:2});
+            assert(clearPad2?.ok,'Sampler 2 clear after transforms accepted');
+            await wait(s=>!s.samplers[2].hasClip&&s.samplers[2].state==='empty','Sampler 2 clears after transforms');
+            await waitPad(2,d=>d.state==='empty'&&d.status==='EMPTY'&&d.actionDisabled&&d.reverseDisabled&&d.normalizeDisabled&&d.drawn===0,'Cleared transform pad restores disabled guard');
+            assert.equal((await snapshot()).lastRequestId,baselineRequest,'Sampler REVERSE/NORMALIZE pointers never dispatch loop commands');
+        }
         // Metadata + project open: save non-default names/volume/pan, mutate and
         // play the old take, then open the archive and reconcile metadata/old PCM.
         await click('#sampler-track-0 [data-sampler-action="0"]');
@@ -373,7 +431,7 @@ let socket;
         assert.equal(JSON.stringify(final.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount,muted:t.muted,solo:t.solo}))),baselineLoops,'Sampler pointer workflow never alters loop clip identity/history');
         assert.deepEqual(await evaluate('window.mouseErrors'),[],'No browser errors during sampler pointer workflow');
         assert.deepEqual(runtimeErrors,[],'No runtime exceptions during sampler pointer workflow');
-        console.log('PASS: real '+process.argv[2]+'-sample pointer workflow loaded two native sampler WAVs through LOAD clicks, showed visible cancel/load-error/loaded pad feedback while keeping normal global status, observed play/stop/mute/solo isolation/pan and nonzero production PCM, preserved loop clip identity/history and project-open restored metadata while retiring old PCM');
+        console.log('PASS: real '+process.argv[2]+'-sample pointer workflow loaded two native sampler WAVs through LOAD clicks, showed visible cancel/load-error/loaded pad feedback while keeping normal global status, observed play/stop/mute/solo isolation/pan and REVERSE/NORMALIZE pointer transforms with reconciled waveform/disabled guards and nonzero production PCM, preserved loop clip identity/history and project-open restored metadata while retiring old PCM');
         ws.close();return;
     }
     if(process.argv.includes('--tap-tempo-only')){

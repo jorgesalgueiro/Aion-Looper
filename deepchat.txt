@@ -1,10 +1,10 @@
-NEXT ASSIGNMENT (audit-accepted handoff, 24 Dec 2026 UTC)
+AUTHOR: independent audit (24 December 2026)
 TASK TYPE: implementation
-FEATURE IDENTITY: Native sampler REVERSE and NORMALIZE using the existing reference pad controls.
-SOURCE CHECKPOINT: main 1c84632 + accepted uncommitted sampler candidate; protected owner/Harmony paths and coordinator config untouched.
-ACTIVE ASSIGNMENT: Implement native sampler reverse and normalize commands (processor + SamplerBank + shared request/CLI/state path) and enable the existing disabled REVERSE/NORMALIZE buttons on each pad without adding or relocating UI. Apply transforms to the immutable clip through the audio owner with the same bounded storage/ownership rules, preserve existing load/clear/project-open/saved-state compatibility, and keep reverse/normalize unavailable guards truthful until wired.
+FEATURE IDENTITY: Reconcile the owner-requested loop/input/drone chain-letter FX navigation correction onto accepted sampler main
+SOURCE CHECKPOINT: guarded-pushed commit containing the accepted nine-file sampler REVERSE/NORMALIZE candidate on base f9eb2caa26cccca4b23639a7aa34edc135fcc40c
+ACTIVE ASSIGNMENT: First require the coordinator's guarded commit/push of the accepted sampler REVERSE/NORMALIZE work, staging only the nine task files and never protected owner/Harmony paths. Then follow the owner's 24 December priority: recover/review the existing isolated fx-navigation correction (build/agent-automation/parallel-fx-navigation status and build/agent-automation/queued-fx-navigation-repair.txt) without duplicating it; once quiescent and independently reviewed, reconcile only its reviewed task files onto the accepted sampler main, preserving sampler transforms and all accepted loop/input/drone behavior. Do not advance tracker integration ahead of this owner correction. If the isolated correction cannot be recovered or reviewed, report the concrete blocker to the coordinator instead of starting a duplicate implementation. Stop at candidate for coordinator validation and fresh independent review.
 ACCEPTANCE CHECKLIST:
-- Exact reverse and peak-normalize audio behavior verified against focused processor PCM tests at 64/128, including mono/stereo, idle/stopped clips and no-op guards.
-- Shared sampler request path, CLI access, saved project archive roundtrip and legacy state loading remain compatible.
-- Actual pointer tests at 64/128 click the existing enabled buttons and observe reconciled pad state/waveform with loop clip identity/history untouched.
-- Fresh independent audit of the focused diff and retained deterministic evidence before commit/push.
+- Exact base/source identity; preserve sampler REVERSE/NORMALIZE PCM/state/CLI/UI and every accepted loop, input, drone, master-record and project workflow; no whole-tree replacement or duplicate writer.
+- Every supported loop/input/drone effect keeps its established letter, color, name link and independent enable checkbox; chain text controls membership/order; common Effects Controls tabs/panels and return-to-source controls use existing reference workflow with no new widgets, redesign, DSP changes or unported claims.
+- Exercise real pointer/keyboard navigation, empty/reordered/omitted/bypassed chains, renamed first/last tracks, input duplicate placements and preset/library behavior; run affected Windows/Linux Standalone audio/state/UI/CLI checks at 64/128 and preserve exact evidence.
+- Keep protected/private files untouched, exact Savant HIGH model, one writer, RAM/heavy-job guards and raw handoff archiving; fresh independent audio/state/concurrency/UI review required before guarded commit/push. No package or republish of the withdrawn flagged ZIP.

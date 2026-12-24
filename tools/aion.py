@@ -1053,7 +1053,7 @@ def main(argv=None):
     master_commands.add_parser('stop', help='Stop and finalize the current master take')
     master_commands.add_parser('status', help='Report the current master-recording state')
     sampler = commands.add_parser('sampler',
-        help='Native sampler tracks: load a WAV, play/stop, loop/speed/volume/pan/mute/solo/name')
+        help='Native sampler tracks: load a WAV, play/stop, reverse/normalize, loop/speed/volume/pan/mute/solo/name')
     sampler_commands = sampler.add_subparsers(dest='sampler_action', required=True)
     sampler_get = sampler_commands.add_parser('get', help='Report every sampler track')
     sampler_get.add_argument('id', nargs='?', type=int)
@@ -1065,6 +1065,8 @@ def main(argv=None):
             ('stop', 'Stop a sampler, keeping its clip'),
             ('toggle', 'Toggle play/stop'),
             ('solo', 'Toggle exclusive solo for one sampler'),
+            ('reverse', 'Reverse the loaded clip through the sampler audio owner'),
+            ('normalize', 'Peak-normalize the loaded clip to 0 dB'),
             ('clear', 'Release the loaded clip and stop the sampler')):
         sampler_entry = sampler_commands.add_parser(sampler_name, help=sampler_help)
         sampler_entry.add_argument('id', type=int)

@@ -21160,3 +21160,68 @@ OUTCOME: resources/native/looper.js now surfaces post-close/open samplerChooserS
 CHANGED: resources/native/looper.js, tests/MouseWorkflow.cjs (plus ignored build outputs).
 EVIDENCE: manual incremental Release build AionLooper_Standalone + aion_mouse_host passed; FrontendTests passed; focused real pointer logs: build/agent-automation/runs/sampler-status-fix/mouse-sampler-64-20261224T102121382323Z-9491f89c.log and mouse-sampler-128-20261224T102158993111Z-7013c743.log (both PASS).
 REMAINING: coordinator deterministic validation and fresh independent audit. No listening/device/OS-dialog claim.
+NEXT ASSIGNMENT (audit-accepted handoff, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler REVERSE and NORMALIZE using the existing reference pad controls.
+SOURCE CHECKPOINT: main 1c84632 + accepted uncommitted sampler candidate; protected owner/Harmony paths and coordinator config untouched.
+ACTIVE ASSIGNMENT: Implement native sampler reverse and normalize commands (processor + SamplerBank + shared request/CLI/state path) and enable the existing disabled REVERSE/NORMALIZE buttons on each pad without adding or relocating UI. Apply transforms to the immutable clip through the audio owner with the same bounded storage/ownership rules, preserve existing load/clear/project-open/saved-state compatibility, and keep reverse/normalize unavailable guards truthful until wired.
+ACCEPTANCE CHECKLIST:
+- Exact reverse and peak-normalize audio behavior verified against focused processor PCM tests at 64/128, including mono/stereo, idle/stopped clips and no-op guards.
+- Shared sampler request path, CLI access, saved project archive roundtrip and legacy state loading remain compatible.
+- Actual pointer tests at 64/128 click the existing enabled buttons and observe reconciled pad state/waveform with loop clip identity/history untouched.
+- Fresh independent audit of the focused diff and retained deterministic evidence before commit/push.CANDIDATE HANDOFF (24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler REVERSE and NORMALIZE using existing reference pad controls.
+SOURCE CHECKPOINT: HEAD f9eb2ca + candidate uncommitted changes; protected owner/Harmony paths untouched.
+OUTCOME: Implemented bounded immutable-clip transforms. SamplerBank stages reverse/normalize in fresh slots through the audio owner (no in-place mutation, stops at audio boundary, normalize no-op preserves identity/PCM, rejections preserve current take), Processor shared request path validates envelope/generation and reports no-clip/queue/storage guards, CLI exposes reverse/normalize, and existing reference REVERSE/NORMALIZE pad buttons enable with truthful empty guards, stop playback and reconcile waveform/state. No loop clip/history, state schema or visible layout changes.
+CHANGED FILES: source/core/SamplerBank.h, source/plugin/Processor.cpp, tools/aion.py, resources/native/loop-view.js, resources/native/looper.js, tests/SamplerProcessorTests.cpp, tests/NativeUiSmoke.cjs, tests/MouseWorkflow.cjs, tests/CliDiscoveryTests.py.
+LOCAL EVIDENCE (build/agent-automation/dev-logs): sampler-transform-build-20261224T110539073639Z-0d777059.log exit0; sampler-transform-rebuild-20261224T111821671622Z-183eec3d.log exit0; sampler-transform-rebuild2-20261224T113112522205Z-c0863b93.log exit0; sampler-transform-p64b-20261224T113742011761Z-ea3da643.log exit0; sampler-transform-p128-20261224T113747845608Z-2dbaec73.log exit0; sampler-core-transform-20261224T113754797408Z-b9d4c733.log exit0; sampler-cli-discovery-20261224T111552136617Z-291501f0.log exit0 (7 tests). Retained focused failure: sampler-transform-p64-20261224T113040046224Z-0da31fcc.log exit1 (mono test expected-order oracle bug, fixed in candidate before rebuild2).
+COVERAGE: exact transformed float PCM mono/stereo, stopped/playing, normalize no-op, project archive/open roundtrip, no-clip and queue/slot saturation guards, CLI forwarding, core sampler regression. UI JS syntax checked; actual NativeUiSmoke/MouseWorkflow pointer checks not run locally (coordinator profiles).
+REMAINING FOR DETERMINISTIC VALIDATION: configured incremental build/syntax, sampler-processor 64/128, sampler-ui NativeUiSmoke and actual mouse 64/128, Linux/other mapped profiles. Unmapped note: validationGate sampler-processor paths omit source/core/SamplerBank.h and tests/SamplerTests.cpp; SamplerBank changes compile and run through Processor/core executables, with no new direct core-only test gate added. Listening/device/OS-dialog claims not applicable.
+AUTHOR: independent audit (24 December 2026, delegated OpenCode Go HIGH).
+TASK TYPE: implementation
+FEATURE IDENTITY: Repair the deterministic native-ui-smoke/mouse-sampler failure in the candidate's new stereo REVERSE/NORMALIZE test fixtures
+SOURCE CHECKPOINT: HEAD f9eb2caa26cccca4b23639a7aa34edc135fcc40c + current candidate uncommitted changes; protected owner/Harmony paths untouched.
+ACTIVE ASSIGNMENT: Fix the transform fixture in tests/NativeUiSmoke.cjs (lines 609-653) and its duplicate in tests/MouseWorkflow.cjs (lines 324-370). The current fixture writes left amplitude rise=0.05+0.50*progress and right amplitude fall=0.45-0.40*progress, but waveformPeaks take max(abs(left),abs(right)) per bin (source/plugin/Processor.cpp:9683-9690), producing a nearly flat max-channel envelope (observed initialLow=3.4197998046875, initialHigh=4.172607421875, ratio ~1.22) that cannot satisfy the >1.5x forward and reversed peak assertions. Make both stereo channels' max envelope genuinely rise >1.5x from low to high bins (for example have both channel amplitudes rise with progress, keeping distinct frequencies/amplitudes so stereo content remains real), so forward peaks rise >1.5x and reversed peaks fall >1.5x. Do not loosen the assertions, weaken product waveform-peak behavior, change product DSP, or alter protected paths. Keep both fixtures consistent.
+ACCEPTANCE CHECKLIST:
+- Both tests/NativeUiSmoke.cjs and tests/MouseWorkflow.cjs use a deterministic fixture whose max-channel waveform peaks rise >1.5x forward and flip after reverse, with normalize producing peak near 0 dBFS and bounded <=1.001.
+- Rerun the configured deterministic gate on fresh evidence: native-ui-smoke must pass through the transform steps and rest of smoke; then all previously blocked checks must run (incremental-native-build, processor-sampler-64/128, cli-discovery-regressions, project-save-cli-selftest, arp contracts, core/processor project-open 64/128, linux-isolated-project-contracts, mouse-sampler-64/128, master/full-preset checks as configured).
+- Reuse only unchanged passing local evidence; fresh independent review of the repaired diff before acceptance. Report the unmapped source/core/SamplerBank.h + tests/CliDiscoveryTests.py coverage gap honestly; do not claim full coverage from this repair.
+﻿AUTHOR: OpenCode Go HIGH implementation (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Repair deterministic NativeUiSmoke/MouseWorkflow stereo transform fixtures and normalize canvas synchronization
+SOURCE CHECKPOINT: HEAD f9eb2caa26cccca4b23639a7aa34edc135fcc40c + current candidate uncommitted changes
+ACTIVE ASSIGNMENT: none (candidate ready for coordinator acceptance)
+
+OUTCOME:
+- Updated both transform fixtures (tests/NativeUiSmoke.cjs and tests/MouseWorkflow.cjs) so left AND right envelopes rise with progress: left=0.05+0.50*progress at 330Hz, right=0.08+0.47*progress at 550Hz. This gives max-channel waveform-peak energy ratio ~4.67x (>1.5x) forward and reversed, distinct stereo content, and normalize peak 1.0 (bounded <=1.001).
+- Exposed a test-only redraw wait race: after NORMALIZE, normalized clipId/peaks reconcile in the native snapshot but pad DOM state is otherwise unchanged, so waitPad returned before the 66ms frontend poll redrew the canvas; normalizedCanvas could still equal reversedCanvas. Added bounded waitCanvasChange helpers in both tests to await actual canvas redraw before the existing inequality assertions. Assertions unchanged/not loosened; product DSP/UI/state untouched; protected owner/Harmony files untouched.
+
+LOCAL EVIDENCE (focused only):
+- node --check tests/NativeUiSmoke.cjs and node --check tests/MouseWorkflow.cjs: pass.
+- Fixture arithmetic direct node check: fLow 0.8976409, fHigh 4.1886044, ratio 4.6662; reverse symmetric; normalized max 1.0.
+- Full focused build/agent-automation/native-ui-smoke-input-fx.ps1 via run_logged.py: PASS exit 0: log build/agent-automation/runs/local-fix-fixture-24dec-2/native-ui-smoke-fixture-fix2-20261224T115903827250Z-826d83b9.log. Covers transform reverse/normalize/clear and remaining WebView2 smoke passes.
+- Retained failures: pre-fix preflight log build/agent-automation/runs/preflight-0d06e0e157c44fc7bed3edda11d9c872/check-eb42983a2dcc441c8150014b2525cdf8.log; fixture-only run exposing normalize canvas race build/agent-automation/runs/local-fix-fixture-24dec/native-ui-smoke-fixture-fix-20261224T115726717267Z-26df0dc5.log.
+
+NOT RUN / REMAINING FOR DETERMINISTIC COORDINATOR:
+- All previously blocked matrix checks still need configured fresh validation: incremental native/arp/full-preset builds, processor sampler/master/project 64/128, CLI discovery/project-save, arp contracts, Linux isolated project contracts, mouse-sampler 64/128 (including new waitCanvasChange path), master-record-ui, full-preset UI/standalone.
+- Coverage gap remains unmapped source/core/SamplerBank.h + tests/CliDiscoveryTests.py; no full coverage claim.
+AUTHOR: independent audit (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Repair MouseWorkflow sampler pad DOM helper so deterministic mouse-sampler transform checks can pass
+ACTIVE ASSIGNMENT: In tests/MouseWorkflow.cjs, padDom (lines 145-155) omits the `drawn` canvas field required by the new waitPad predicates at lines 345, 362, 368 and 376, so mouse-sampler-64 deterministically times out with 'Transform pad reconciles enabled controls and waveform'. Add the same canvas alpha-probe that tests/NativeUiSmoke.cjs padDom uses (lines 515/537) to MouseWorkflow padDom and return `drawn`; keep every predicate/threshold/waitCanvasChange helper and all product code unchanged unless a separate product defect is reproduced. Do not loosen assertions, remove the transform coverage, or touch protected owner/Harmony paths. Evidence: failing log build/agent-automation/runs/3c5168448f0b44a69618468a39ec2886/check-9dd1d21feaad4a7cb627258722b28927.log; validation report build/agent-automation/runs/3c5168448f0b44a69618468a39ec2886/validation-287f05ecdaff4c589e723590c33ff0b4.json.
+ACCEPTANCE CHECKLIST:
+- MouseWorkflow padDom returns `drawn` consistent with NativeUiSmoke (empty pad 0, loaded transform >100), with node --check passing.
+- Fresh configured mouse-sampler-64 and mouse-sampler-128 pass with the transform REVERSE/NORMALIZE assertions and nonzero PCM checks intact.
+- Fresh configured master-record-64/128, master-record-ui, full-preset-ui-64/128 and full-preset-standalone pass now that mouse-sampler-64 no longer blocks them.
+- Fresh independent review of the deterministic evidence and high-risk SamplerBank.h/Processor.cpp transform path before any acceptance or publish; retain unmapped-code coverage gaps honestly. No commit or publish before acceptance.AUTHOR: implementation agent (24 December 2026)
+SOURCE CHECKPOINT: f9eb2caa26cccca4b23639a7aa34edc135fcc40c + working tree (tests/MouseWorkflow.cjs only; no product code changed)
+TASK TYPE: implementation
+FEATURE IDENTITY: Repair MouseWorkflow sampler pad DOM helper so deterministic mouse-sampler transform checks can pass
+ACTIVE ASSIGNMENT: candidate ready for deterministic validation/audit
+OUTCOME: Added NativeUiSmoke-identical canvas alpha probe to tests/MouseWorkflow.cjs padDom (id `samp-wave-${id}`) and returned `drawn`. Left waitPad predicates, thresholds, waitCanvasChange, and product code unchanged.
+VERIFIED HERE:
+- `node --check tests/MouseWorkflow.cjs` pass; `git diff --check` only CRLF warning.
+- Direct mouse-sampler-64 PASS: build/agent-automation/runs/mouse-sampler-repro/mouse-sampler-64-20261224T134247478253Z-4fd65e77.log
+- Direct mouse-sampler-128 PASS: build/agent-automation/runs/mouse-sampler-repro/mouse-sampler-128-20261224T134329170651Z-1a943be7.log
+REMAINING FOR COORDINATOR: rerun configured mouse-sampler-64/128 and blocked master-record-64/128, master-record-ui, full-preset-ui-64/128, full-preset-standalone; fresh independent review of SamplerBank.h/Processor.cpp transform path; retain unmapped-code gaps honestly. No commit/publish.
