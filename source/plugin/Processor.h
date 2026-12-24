@@ -559,6 +559,16 @@ public:
         auto& bank=engine.samplerBank();
         while(bank.control(aion::SamplerCommandType::volume,0,0.5f)){}
     }
+    // Native sampler file-picker ownership. Message thread only: the OS dialog
+    // and its completion live there, and the decoded clip is installed by the
+    // ordinary sampler service. The test hooks drive the same completion path
+    // without a dialog.
+    void cancelSamplerChooser();
+    void setSamplerPickerPathForTest(const juce::String& path) {samplerPickerPathForTest=path;}
+    void setSamplerPickerBeforeLockHookForTest(std::function<void()> hook) {samplerPickerBeforeLockHook=std::move(hook);}
+    std::uint64_t beginSamplerChooserForTest(unsigned id);
+    void completeSamplerChooserForTest(std::uint64_t token,const juce::String& path);
+    bool samplerChooserOpenForTest();
     // AFX D1 message-owner diagnostics. Message thread only, like the owners.
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
     bool afxValuesPending() const noexcept {return afxOwner.pendingValues();}
@@ -1509,12 +1519,37 @@ private:
     bool samplerRetirePending=false;
     std::uint32_t samplerRetireGeneration=0;
     std::uint64_t samplerRetireSerial=0, samplerRetireObserved=0;
+    // Native sampler WAV picker. Every field is message-owned: the dialog and
+    // its completion run there, and serviceSamplers consumes the selection
+    // under midiSettingsMutex after re-checking the audio generation.
+    std::unique_ptr<juce::FileChooser> samplerChooser;
+    std::shared_ptr<int> samplerChooserLifetime=std::make_shared<int>(0);
+    std::uint64_t samplerChooserToken=0;
+    bool samplerChooserOpen=false;
+    int samplerChooserId=-1;
+    std::uint32_t samplerChooserGeneration=0;
+    juce::String samplerChoicePath;
+    juce::String samplerChooserStatus;
+    juce::String samplerPickerPathForTest; // Message-thread-only native test destination.
+    // Presentation cache for the pad waveform. Recomputed only when the adopted
+    // clip identity changes; never copies PCM on every poll.
+    std::array<std::uint64_t,aion::samplerCapacity> samplerPeakClipId{};
+    std::array<std::vector<float>,aion::samplerCapacity> samplerPeaks{};
+    // Host restores and project adoptions supersede a picker intent captured
+    // under the previous session even when the audio generation is unchanged.
+    std::atomic<std::uint32_t> samplerPickerRestoreEpoch{0};
+    std::uint32_t samplerChooserRestoreEpoch=0;
+    std::function<void()> samplerPickerBeforeLockHook; // Message-only deterministic restore interleave seam.
+    void serviceSamplerPicker();
     void requestSamplerRetireLocked();
     void serviceSamplerRetire();
     void publishSamplerControls();
     void samplerSnapshot(juce::DynamicObject&);
     bool samplerRequest(const juce::var&,juce::DynamicObject&);
     bool loadSamplerFile(unsigned id,const juce::String& path,juce::String& error);
+    bool beginSamplerChooser(unsigned id,juce::DynamicObject&,bool launch=true);
+    void launchSamplerChooser(std::uint64_t token);
+    void completeSamplerChooser(std::uint64_t token,const juce::File&);
     void captureSamplerArchive(SamplerArchive&);
     bool installSamplerArchive(SamplerArchive&,juce::String& error);
     // Caller holds midiSettingsMutex. Validates the whole archive and proves the

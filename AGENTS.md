@@ -1,3 +1,6 @@
+# Owner model policy - 23 December 2026
+Use exact opencode-go/deepseek-v4.1-flash#high (DeepSeek V4.1 Flash 1214) for all coding, bug hunts and fresh independent reviews, at all hours. The owner selected this after reviewing the Go allowance costs; full Hy4 during peaks was declined. This supersedes Savant-only/free and old peak deferrals for Go. No paid fallback, no extra-usage/account changes, no direct API; quota/auth/unavailability errors pause. Keep all privacy, one-writer, RAM/build, independent-review and guarded-publish checks. The old flagged preview remains withdrawn.
+
 # Owner native-drone preview and audible-feature priority — 22 December 2026
 
 Finish and independently resolve the currently owned drone-isolation candidate.

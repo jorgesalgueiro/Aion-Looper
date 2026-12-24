@@ -1688,6 +1688,9 @@ AionProcessor::~AionProcessor(){
     joinLoadWorker();
     loadPreparation.reset();loadWorkerState.store(0,std::memory_order_release);
     loadLifetime.reset();loadChooser.reset();
+    // A late picker callback must observe a dead owner and touch nothing.
+    cancelSamplerChooser();
+    samplerChooser.reset();samplerChooserLifetime.reset();
 }
 bool AionProcessor::updateMidi(aion::MidiSettings next,const aion::MixerSettings* mixer){
     std::lock_guard guard(midiSettingsMutex);
@@ -5506,6 +5509,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         // failed install leaves the previous sampler session intact.
         juce::String samplerError;
         if(!installSamplerArchive(staged.samplerClips,samplerError))return false;
+        samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);
         samplerSession=std::move(staged.sampler);
         publishSamplerControls();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
@@ -6818,7 +6822,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             discardDroneDelayReplacements();
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
-            samplerSession=restoredSamplers;requestSamplerRetireLocked();publishSamplerControls();
+            samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -9508,7 +9512,40 @@ void AionProcessor::publishSamplerControls() {
     samplerControlsDirty = !complete;
 }
 
+void AionProcessor::serviceSamplerPicker() {
+    // Message thread only (the timer and request preamble). A host restore or
+    // project adoption supersedes an intent captured under the previous session
+    // even when the audio generation did not change; a reconfigure invalidates
+    // an open dialog. Close the UI object outside midiSettingsMutex because
+    // native dialog teardown can dispatch nested messages.
+    const auto epoch = samplerPickerRestoreEpoch.load(std::memory_order_acquire);
+    if (samplerChooserRestoreEpoch != epoch) {
+        const bool live = samplerChooserOpen || samplerChoicePath.isNotEmpty() || samplerChooser;
+        if (live) {
+            cancelSamplerChooser();
+            samplerChooserStatus = "Sampler load cancelled: session state restored";
+        } else {
+            samplerChooserStatus.clear();
+        }
+        samplerChooserRestoreEpoch = epoch;
+        return;
+    }
+    if ((samplerChooserOpen || samplerChoicePath.isNotEmpty() || samplerChooser)
+        && samplerChooserGeneration != engine.generation()) {
+        cancelSamplerChooser();
+        samplerChooserStatus = "Sampler load cancelled: audio configuration changed";
+    }
+}
+
 void AionProcessor::serviceSamplers() {
+    serviceSamplerPicker();
+    // Message-only deterministic interleave seam: tests may commit a host
+    // restore between the unlocked picker pre-check and the locked install.
+    if (samplerPickerBeforeLockHook) {
+        auto hook = std::move(samplerPickerBeforeLockHook);
+        samplerPickerBeforeLockHook = {};
+        hook();
+    }
     // Serialised with prepareToPlay, which holds this mutex while the Engine
     // resets the sampler bank. The audio callback itself never takes it.
     std::lock_guard guard(midiSettingsMutex);
@@ -9534,6 +9571,32 @@ void AionProcessor::serviceSamplers() {
     const bool adoptionFenced = projectOpenCommitFence.load(std::memory_order_acquire);
     if (!adoptionFenced) serviceSamplerRetire();
     if (samplerControlsDirty && !adoptionFenced) publishSamplerControls();
+    // A completed native picker selection is decoded and installed here, on the
+    // message owner, through the same WAV decoder and clip pool as the CLI load.
+    // A reconfigure owns the old intent: its generation no longer matches, so
+    // the selection is retired instead of being installed into a fresh session.
+    if (!adoptionFenced && samplerChoicePath.isNotEmpty()) {
+        const auto path = samplerChoicePath;
+        samplerChoicePath.clear();
+        const auto id = samplerChooserId;
+        // A host restore can commit after serviceSamplerPicker's unlocked check
+        // but before this lock even when the audio generation is unchanged.
+        // Re-check the restore epoch under the same mutex the restore uses;
+        // retire the stale selection instead of loading it into the restored session.
+        const auto restoreEpoch = samplerPickerRestoreEpoch.load(std::memory_order_acquire);
+        if (restoreEpoch != samplerChooserRestoreEpoch) {
+            samplerChooserRestoreEpoch = restoreEpoch;
+            samplerChooserStatus = "Sampler load cancelled: session state restored";
+        } else if (id < 0 || id >= static_cast<int>(aion::samplerCapacity)) {
+            samplerChooserStatus = "Sampler id outside the current inventory";
+        } else if (samplerChooserGeneration != engine.generation()) {
+            samplerChooserStatus = "Sampler load cancelled: audio configuration changed";
+        } else {
+            juce::String loadError;
+            samplerChooserStatus = loadSamplerFile(static_cast<unsigned>(id), path, loadError)
+                ? "Sampler " + juce::String(id + 1) + " loaded" : loadError;
+        }
+    }
     for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
         const auto stamp = bank.transportStamp(id);
         auto& model = samplerSession.samplers[id];
@@ -9597,6 +9660,7 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
     result.setProperty("samplerCount", static_cast<int>(aion::samplerCapacity));
     result.setProperty("soloId", samplerSession.soloId);
     juce::Array<juce::var> list;
+    constexpr unsigned peakBins = 64;
     for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
         const auto& model = samplerSession.samplers[id];
         std::uint32_t frames = 0;
@@ -9604,6 +9668,38 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
         std::uint64_t clipId = 0;
         const bool hasClip = engine.samplerBank().adoptedClipInfo(id, frames, clipRate, clipId);
         auto* entry = new juce::DynamicObject();
+        // Presentation peaks are cached by immutable clip identity: the pad
+        // waveform costs one bounded pass per new take, never per poll.
+        if (hasClip) {
+            if (samplerPeakClipId[id] != clipId || samplerPeaks[id].size() != peakBins) {
+                std::vector<float> left, right;
+                double copiedRate = 0;
+                std::uint64_t copiedId = 0;
+                bool mono = false;
+                if (engine.samplerBank().copyAdoptedClip(id, left, right, copiedRate, copiedId, &mono)
+                    && !left.empty()) {
+                    std::vector<float> peaks(peakBins, 0.0f);
+                    const auto count = left.size();
+                    for (unsigned bin = 0; bin < peakBins; ++bin) {
+                        const auto start = count * bin / peakBins;
+                        const auto end = std::max<std::size_t>(start + 1, count * (bin + 1) / peakBins);
+                        float peak = 0;
+                        for (auto index = start; index < end && index < count; ++index)
+                            peak = std::max({peak, std::abs(left[index]),
+                                             index < right.size() ? std::abs(right[index]) : 0.0f});
+                        peaks[bin] = peak;
+                    }
+                    samplerPeaks[id] = std::move(peaks);
+                    samplerPeakClipId[id] = clipId;
+                }
+            }
+            juce::Array<juce::var> peakValues;
+            for (const auto value : samplerPeaks[id]) peakValues.add(value);
+            entry->setProperty("waveformPeaks", juce::var(peakValues));
+        } else {
+            samplerPeakClipId[id] = 0;
+            samplerPeaks[id].clear();
+        }
         entry->setProperty("id", static_cast<int>(id));
         entry->setProperty("name", model.name);
         entry->setProperty("speed", model.speed);
@@ -9621,6 +9717,9 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
         list.add(juce::var(entry));
     }
     result.setProperty("samplers", list);
+    result.setProperty("samplerChooserOpen", samplerChooserOpen);
+    result.setProperty("samplerChooserId", samplerChooserId);
+    result.setProperty("samplerChooserStatus", samplerChooserStatus);
 }
 
 bool AionProcessor::loadSamplerFile(unsigned id, const juce::String& path, juce::String& error) {
@@ -9661,6 +9760,89 @@ bool AionProcessor::loadSamplerFile(unsigned id, const juce::String& path, juce:
     samplerRetireObserved = 0;
     return true;
 }
+
+bool AionProcessor::beginSamplerChooser(unsigned id, juce::DynamicObject& result, bool launch) {
+    // Message thread only. One picker at a time, like the loop WAV import; the
+    // dialog and its callback are owned by this processor.
+    if (samplerChooserOpen) {
+        result.setProperty("error", "Sampler file chooser is already open");
+        return false;
+    }
+    samplerChooserOpen = true;
+    samplerChooserId = static_cast<int>(id);
+    samplerChooserGeneration = engine.generation();
+    samplerChooserRestoreEpoch = samplerPickerRestoreEpoch.load(std::memory_order_acquire);
+    samplerChoicePath.clear();
+    samplerChooserStatus = "Choose a WAV file for Sampler " + juce::String(id + 1);
+    if (!++samplerChooserToken) ++samplerChooserToken;
+    result.setProperty("chooserOpen", true);
+    result.setProperty("chooserId", samplerChooserId);
+    result.setProperty("chooserToken", static_cast<juce::int64>(samplerChooserToken));
+    result.setProperty("chooserStatus", samplerChooserStatus);
+    if (launch) launchSamplerChooser(samplerChooserToken);
+    return true;
+}
+
+void AionProcessor::launchSamplerChooser(std::uint64_t token) {
+    const std::weak_ptr<int> lifetime = samplerChooserLifetime;
+    if (samplerPickerPathForTest.isNotEmpty()) {
+        // Test-host injection delivers an explicit destination through the
+        // same completion path after the choose reply is dispatched.
+        const auto path = samplerPickerPathForTest;
+        juce::MessageManager::callAsync([this, lifetime, token, path] {
+            if (lifetime.expired()) return;
+            completeSamplerChooser(token, juce::File(path));
+        });
+        return;
+    }
+    samplerChooser = std::make_unique<juce::FileChooser>(
+        "Load WAV into Sampler " + juce::String(samplerChooserId + 1),
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.wav");
+    samplerChooser->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, lifetime, token](const juce::FileChooser& chooser) {
+            if (lifetime.expired()) return;
+            completeSamplerChooser(token, chooser.getResult());
+        });
+}
+
+void AionProcessor::completeSamplerChooser(std::uint64_t token, const juce::File& selected) {
+    // Message thread. A superseded or cancelled intent touches nothing; the
+    // generation is re-checked when the service consumes the path.
+    if (!token || token != samplerChooserToken || !samplerChooserOpen) return;
+    samplerChooserOpen = false;
+    samplerChooser.reset();
+    const auto path = selected.getFullPathName();
+    if (path.isEmpty() || !selected.existsAsFile()) {
+        samplerChooserStatus = "Sampler file selection cancelled";
+        return;
+    }
+    samplerChoicePath = path;
+    samplerChooserStatus = "Loading " + selected.getFileName();
+}
+
+void AionProcessor::cancelSamplerChooser() {
+    // Message thread only (editor close, explicit cancel, restore/reconfigure or
+    // owner destruction).
+    if (!samplerChooserOpen && samplerChoicePath.isEmpty()) return;
+    samplerChooserOpen = false;
+    if (!++samplerChooserToken) ++samplerChooserToken;
+    samplerChoicePath.clear();
+    samplerChooserStatus = "Sampler file selection cancelled";
+    samplerChooser.reset();
+}
+
+std::uint64_t AionProcessor::beginSamplerChooserForTest(unsigned id) {
+    juce::DynamicObject result;
+    if (id >= aion::samplerCapacity || !beginSamplerChooser(id, result, false)) return 0;
+    return samplerChooserToken;
+}
+
+void AionProcessor::completeSamplerChooserForTest(std::uint64_t token, const juce::String& path) {
+    completeSamplerChooser(token, juce::File(path));
+}
+
+bool AionProcessor::samplerChooserOpenForTest() { return samplerChooserOpen; }
 
 void AionProcessor::captureSamplerArchive(SamplerArchive& archive) {
     // Message owner only; the lock keeps a host reconfigure (which resets the
@@ -9778,6 +9960,17 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
         return false;
     }
     const auto id = static_cast<unsigned>(requestedId);
+    // File-picker intent stays outside midiSettingsMutex: native dialog
+    // teardown can dispatch nested messages, and its completion only stores a
+    // path for the ordinary sampler service to install.
+    if (action == "choose") return beginSamplerChooser(id, result);
+    if (action == "chooserStatus" || action == "chooserCancel") {
+        if (action == "chooserCancel") cancelSamplerChooser();
+        result.setProperty("chooserOpen", samplerChooserOpen);
+        result.setProperty("chooserId", samplerChooserId);
+        result.setProperty("chooserStatus", samplerChooserStatus);
+        return true;
+    }
     std::lock_guard guard(midiSettingsMutex);
     // prepareToPlay can complete between the envelope check above and this lock,
     // holding the same mutex while the Engine resets the sampler bank. Re-check

@@ -30,7 +30,7 @@ public:
         (void)pcmDirectory.getChildFile("pcm-reset").deleteFile();(void)pcmDirectory.getChildFile("pcm-stop").deleteFile();writePcmEvidence();
         (void)pcmDirectory.getChildFile("visibility-command.json").deleteFile();(void)pcmDirectory.getChildFile("visibility-ack").deleteFile();
         for(const auto* name:{"state-save","state-load","state-save-ack","state-load-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
-        for(const auto* name:{"load-picker.json","load-picker-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        for(const auto* name:{"load-picker.json","load-picker-ack","sampler-picker.json","sampler-picker-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)exportDirectory.getChildFile("project-ui.aionp").deleteFile();
         // D2b35 recent-project metadata is isolated to this fixture directory, so
         // the test never reads or writes the owner's real settings.
@@ -427,6 +427,14 @@ private:
             const auto data=juce::JSON::parse(loadPicker.loadFileAsString());(void)loadPicker.deleteFile();
             processor->setLoadPickerPathForTest(data.getProperty("path",{}).toString());
             (void)pcmDirectory.getChildFile("load-picker-ack").replaceWithText("1");
+        }
+        // Test-host-only destination injection for a real sampler LOAD click: the
+        // production picker completion and native WAV decoder still run unchanged.
+        const auto samplerPicker=pcmDirectory.getChildFile("sampler-picker.json");
+        if(samplerPicker.existsAsFile()){
+            const auto data=juce::JSON::parse(samplerPicker.loadFileAsString());(void)samplerPicker.deleteFile();
+            processor->setSamplerPickerPathForTest(data.getProperty("path",{}).toString());
+            (void)pcmDirectory.getChildFile("sampler-picker-ack").replaceWithText("1");
         }
         // Test-only exact committed float reference. The production WAV export
         // route is unchanged; this uses the same pinned worker ownership and is

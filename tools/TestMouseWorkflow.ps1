@@ -1,7 +1,8 @@
-param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $WaveformRepaintOnly, [switch] $LiveMeterOnly, [switch] $TapTempoOnly, [switch] $LoadUiOnly, [switch] $CoreOnly)
+param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $WaveformRepaintOnly, [switch] $LiveMeterOnly, [switch] $TapTempoOnly, [switch] $LoadUiOnly, [switch] $SamplerOnly, [switch] $CoreOnly)
 $ErrorActionPreference = 'Stop'
 if ($CoreOnly -and ($PSBoundParameters.GetEnumerator() | Where-Object { $_.Key -like '*Only' -and $_.Key -ne 'CoreOnly' -and [bool]$_.Value })) { throw 'CoreOnly cannot be combined with a focused Only selector.' }
 if ($SkipMidi -and $MidiOnly) { throw 'SkipMidi cannot be combined with MidiOnly.' }
+if ($SamplerOnly -and ($CoreOnly -or $ExportOnly -or $MergeOnly -or $MidiOnly -or $SkipMidi -or $QueuedNormOnly -or $StoppingNormOnly -or $StoppingHistoryOnly -or $StoppingMultiplyOnly -or $QueuedStopMultiplyOnly -or $PendingRetriggerOnly -or $QueuedStopHistoryOnly -or $QueuedHistoryOnly -or $QueuedMultiplyOnly -or $PostbirthMultiplyOnly -or $FinalizingControlsOnly -or $EarlySpeedOnly -or $WaveformRepaintOnly -or $LiveMeterOnly -or $TapTempoOnly -or $LoadUiOnly)) { throw 'SamplerOnly is a focused selector and cannot be combined with other selectors.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $hostPath = Join-Path $repo 'build/windows/Release/aion_mouse_host.exe'
 if (!(Test-Path -LiteralPath $hostPath)) { throw 'Build target aion_mouse_host first.' }
@@ -28,6 +29,11 @@ foreach ($block in $Blocks) {
         if($LoadUiOnly){
             & node (Join-Path $repo 'tests/LoadUiSmoke.cjs') $block
             if($LASTEXITCODE -ne 0){throw "LOAD UI workflow failed at $block samples."}
+            continue
+        }
+        if($SamplerOnly){
+            & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --sampler-only
+            if($LASTEXITCODE -ne 0){throw "Sampler pointer workflow failed at $block samples."}
             continue
         }
         if($LiveMeterOnly){

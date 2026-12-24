@@ -238,6 +238,16 @@ static int samplerProcessorTests(int block) {
     saveProject(projectPath);
     const auto firstWav = archiveEntry(projectPath, "audio/sampler-00.wav");
     check(firstWav.size() > 56, "Sampler project audio is nonempty");
+    // Project open restores the saved metadata and republishes the archived PCM:
+    // a different live take must stop sounding instead of outliving the restored
+    // session under the old clip identity.
+    command(R"({"operation":"sampler","action":"name","id":0,"value":"Live Take"})");
+    command(R"({"operation":"sampler","action":"volume","id":0,"value":0.35})");
+    command(R"({"operation":"sampler","action":"pan","id":0,"value":9})");
+    command(R"({"operation":"sampler","action":"loop","id":0,"value":true})");
+    command(R"({"operation":"sampler","action":"play","id":0})");
+    check(energy(4) > 1e-6, "Sampler audible before project open");
+    const auto beforeOpenClip = samplerState(0);
     auto* openObject = new juce::DynamicObject();
     openObject->setProperty("operation", "project");
     openObject->setProperty("action", "open");
@@ -253,6 +263,16 @@ static int samplerProcessorTests(int block) {
     check(static_cast<bool>(reopened["hasClip"]), "Project open restores sampler audio");
     check(static_cast<int>(reopened["clipFrames"]) == 400, "Project open restores sampler length");
     check(std::abs(double(reopened["clipSampleRate"]) - 8000.0) < 1e-9, "Project open restores sampler rate");
+    check(reopened["name"].toString() == "tone.wav"
+              && std::abs(double(reopened["volume"]) - 0.8) < 1e-6
+              && static_cast<int>(reopened["pan"]) == 0
+              && !static_cast<bool>(reopened["muted"])
+              && static_cast<bool>(reopened["looping"])
+              && !static_cast<bool>(reopened["playing"]),
+          "Project open restores sampler metadata and stops playback");
+    check(reopened["clipId"].toString() != beforeOpenClip["clipId"].toString(),
+          "Project open republishes archived PCM under a fresh identity");
+    check(energy(2) < 1e-6, "Project open retires the old audible sampler PCM");
     saveProject(projectPath2);
     check(archiveEntry(projectPath2, "audio/sampler-00.wav") == firstWav,
           "Sampler project PCM roundtrips exactly");
@@ -578,6 +598,92 @@ static int samplerProcessorTests(int block) {
         const auto playAfter = command(R"({"operation":"sampler","action":"play","id":0})");
         check(!static_cast<bool>(playAfter["ok"]) && energy(2) < 1e-6,
               "The newer take does not survive the second restore audibly");
+    }
+
+    // Native sampler file picker: one intent at a time, superseded completions
+    // ignored, and a completed selection installed by the ordinary service
+    // through the same native WAV decoder as the CLI load.
+    {
+        const auto token = p->beginSamplerChooserForTest(9);
+        check(token != 0 && p->samplerChooserOpenForTest(), "Native sampler picker opens");
+        check(p->beginSamplerChooserForTest(9) == 0, "One sampler picker at a time");
+        p->completeSamplerChooserForTest(token + 1, tone.getFullPathName());
+        check(p->samplerChooserOpenForTest(), "Superseded sampler picker completion is ignored");
+        p->completeSamplerChooserForTest(token, tone.getFullPathName());
+        check(!p->samplerChooserOpenForTest(), "Sampler picker completes once");
+        const auto loaded = waitFor([](const juce::var& value) {
+            return static_cast<bool>(value["samplers"][9]["hasClip"]);
+        }, "Picker selection installs through the native WAV decoder");
+        check(loaded["samplers"][9]["waveformPeaks"].size() == 64,
+              "Loaded sampler publishes bounded waveform peaks");
+        check(loaded["samplerChooserStatus"].toString() == "Sampler 10 loaded",
+              "Picker reports the installed take");
+        const auto cancelled = p->beginSamplerChooserForTest(9);
+        p->cancelSamplerChooser();
+        check(!p->samplerChooserOpenForTest() && cancelled != 0, "Sampler picker cancels");
+        p->completeSamplerChooserForTest(cancelled, tone.getFullPathName());
+        pump();
+        check(samplerState(9)["name"].toString() == "tone.wav",
+              "Cancelled picker cannot install a late selection");
+        const auto stale = p->beginSamplerChooserForTest(9);
+        p->prepareToPlay(16000, block);
+        pump();
+        p->completeSamplerChooserForTest(stale, tone.getFullPathName());
+        const auto staleState = waitFor([](const juce::var& value) {
+            return value["samplerChooserStatus"].toString().contains("configuration changed");
+        }, "Stale picker generation retires");
+        check(staleState["samplers"][9]["name"].toString() == "tone.wav",
+              "Stale picker cannot install into the new generation");
+        p->prepareToPlay(8000, block);
+        pump();
+        command(R"({"operation":"sampler","action":"clear","id":9})");
+        energy(2);
+        // A host state restore supersedes a picker selection completed under the
+        // previous session even before the service tick installed it.
+        const auto restoreToken = p->beginSamplerChooserForTest(8);
+        p->completeSamplerChooserForTest(restoreToken, tone.getFullPathName());
+        juce::MemoryBlock restoredState;
+        p->getStateInformation(restoredState);
+        p->setStateInformation(restoredState.getData(), static_cast<int>(restoredState.getSize()));
+        const auto restored = waitFor([](const juce::var& value) {
+            return value["samplerChooserStatus"].toString().contains("session state restored");
+        }, "Host restore cancels pending sampler picker selection");
+        check(!static_cast<bool>(restored["samplers"][8]["hasClip"])
+                  && !static_cast<bool>(restored["samplers"][8]["playing"]),
+              "Host restore cannot install a stale picker selection");
+        pump();
+        check(energy(2) < 1e-6, "Host restore leaves no stale picker audio");
+
+        // A restore that commits after the unlocked picker pre-check but before
+        // the locked install must retire the completed selection instead of
+        // loading it into the restored session. The message-only test seam runs
+        // exactly between serviceSamplerPicker() and midiSettingsMutex.
+        {
+            juce::MemoryBlock raceState;
+            p->getStateInformation(raceState);
+            const auto raceToken = p->beginSamplerChooserForTest(7);
+            p->completeSamplerChooserForTest(raceToken, tone.getFullPathName());
+            bool restoreRan = false;
+            p->setSamplerPickerBeforeLockHookForTest([&] {
+                std::thread host([&] {
+                    p->setStateInformation(raceState.getData(), static_cast<int>(raceState.getSize()));
+                });
+                host.join();
+                restoreRan = true;
+            });
+            const auto raced = waitFor([](const juce::var& value) {
+                return value["samplerChooserStatus"].toString().contains("session state restored");
+            }, "Host restore between picker pre-check and locked install retires selection");
+            p->setSamplerPickerBeforeLockHookForTest({});
+            check(restoreRan, "Restore race hook ran between picker pre-check and locked install");
+            check(!static_cast<bool>(raced["samplers"][7]["hasClip"])
+                      && !static_cast<bool>(raced["samplers"][7]["playing"]),
+                  "Restore race cannot install a stale picker selection");
+            for (unsigned n = 0; n < 4; ++n) pump();
+            check(!static_cast<bool>(samplerState(7)["hasClip"]),
+                  "Retired restore-race selection does not install on a later tick");
+            check(energy(2) < 1e-6, "Restore race leaves no stale picker audio");
+        }
     }
 
     // Saturated sampler resources refuse the project adoption before mutating

@@ -493,6 +493,149 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert(await evaluate(`document.getElementById('ws-loops').classList.contains('active')`));
   console.log('PASS: LIVE master + InputId 0 strips reuse original markup, masterGain and InputMixer routing');
  }
+ // Reference sampler pads: preserved markup/IDs, native handlers only, and
+ // every edit reaches the one native sampler owner through the shared request.
+ // Snapshot reconciliation covers load/clear/stopAll/one-shot and keeps the
+ // unrelated loop clip identities and history untouched.
+ {
+  const pads=await evaluate(`(()=>{const list=[...document.querySelectorAll('#samplers-content .sampler-track')];return {
+   count:list.length,ids:list.map(e=>e.id),
+   handlers:[...document.querySelectorAll('#samplers-content *')].flatMap(e=>[...e.attributes].filter(a=>/^on/i.test(a.name))).length,
+   playDisabled:document.querySelector('[data-sampler-action="0"]').disabled,
+   vuDisabled:document.getElementById('sampler-vu-0').getAttribute('aria-disabled'),
+   transforms:[...document.querySelectorAll('.sampler-transform-button')].map(b=>({disabled:b.disabled,title:b.title}))};})()`);
+  assert.equal(pads.count,10,'All ten reference sampler pads are rendered: '+JSON.stringify(pads));
+  assert.deepEqual(pads.ids,Array.from({length:10},(_,i)=>`sampler-track-${i}`),'Pads keep the reference IDs and order');
+  assert.equal(pads.handlers,0,'Sampler pads use native handlers only');
+  assert(pads.playDisabled&&pads.vuDisabled==='true','Empty pads disable playback and declare the missing meter');
+  assert(pads.transforms.every(t=>t.disabled&&t.title.includes('not available')),'Unported sampler transforms stay disabled with truthful titles: '+JSON.stringify(pads.transforms.slice(0,2)));
+  const samplerSnapshot=async()=>await evaluate(`AionNative.request({operation:'snapshot'})`);
+  const waitSampler=async(predicate,label)=>{for(let n=0;n<160;++n){const value=await samplerSnapshot();if(predicate(value))return value;await delay(50);}assert.fail('Timed out: '+label);};
+  const padDom=async id=>await evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const canvas=document.getElementById('samp-wave-${id}');let drawn=0;if(canvas){const d=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;for(let i=3;i<d.length;i+=4)if(d[i])drawn++;}const q=s=>root.querySelector(s);return {
+   state:root.dataset.state,
+   status:q('[data-sampler-status]')?.textContent,
+   action:q('[data-sampler-action]')?.textContent,
+   actionDisabled:q('[data-sampler-action]')?.disabled,
+   actionPressed:q('[data-sampler-action]')?.getAttribute('aria-pressed'),
+   mute:q('[data-sampler-mute]')?.textContent,
+   mutePressed:q('[data-sampler-mute]')?.getAttribute('aria-pressed'),
+   muteActive:q('[data-sampler-mute]')?.classList.contains('is-active'),
+   soloPressed:q('[data-sampler-solo]')?.getAttribute('aria-pressed'),
+   soloActive:q('[data-sampler-solo]')?.classList.contains('is-active'),
+   loopPressed:q('[data-sampler-loop]')?.getAttribute('aria-pressed'),
+   loopActive:q('[data-sampler-loop]')?.classList.contains('is-active'),
+   loopDisabled:q('[data-sampler-loop]')?.disabled,
+   badgeHidden:q('[data-sampler-loop-badge]')?.hidden,
+   duration:q('[data-sampler-duration]')?.textContent,
+   name:q('[data-sampler-name]')?.value,
+   volume:document.getElementById('samp_vol_${id}')?.textContent,
+   pan:document.getElementById('samp_pan_${id}')?.textContent,
+   speed:document.getElementById('samp_spd_${id}')?.textContent,
+   drawn};})()`);
+  const waitPad=async(id,predicate,label)=>{for(let n=0;n<160;++n){const value=await padDom(id);if(predicate(value))return value;await delay(50);}assert.fail('Timed out: '+label+' '+JSON.stringify(await padDom(id)));};
+  const initial=await samplerSnapshot();
+  const original0=initial.samplers[0];
+  assert(initial.audioReady&&Number.isFinite(initial.sampleRate)&&initial.sampleRate>0,'Sampler UI native audio ready');
+  const setPad=async(selector,value)=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const samplerRequest=async(payload)=>await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({...${JSON.stringify(payload)},generation:s.generation,expiresAt:Date.now()+4000});})()`);
+  // Existing per-pad controls dispatch absolute or toggle actions and reconcile.
+  await evaluate(`document.querySelector('[data-sampler-mute="0"]').click()`);
+  await waitSampler(s=>s.samplers[0].muted!==original0.muted,'Pad mute dispatches');
+  await waitPad(0,d=>d.mute===(original0.muted?'MUTE':'UNMUTE')&&d.mutePressed===String(!original0.muted)&&d.muteActive===!original0.muted,'Mute button reconciles from the snapshot');
+  await evaluate(`document.querySelector('[data-sampler-mute="0"]').click()`);
+  await waitSampler(s=>s.samplers[0].muted===original0.muted,'Pad mute restores');
+  await waitPad(0,d=>d.mute===(original0.muted?'UNMUTE':'MUTE')&&d.mutePressed===String(original0.muted)&&d.muteActive===original0.muted,'Mute button restores');
+  await evaluate(`document.querySelector('[data-sampler-solo="1"]').click()`);
+  await waitSampler(s=>s.samplers[1].solo&&!s.samplers[0].solo,'Pad solo is exclusive');
+  await waitPad(1,d=>d.soloPressed==='true'&&d.soloActive,'Pad solo button reconciles');
+  await evaluate(`document.querySelector('[data-sampler-solo="1"]').click()`);
+  await waitSampler(s=>s.soloId===-1,'Pad solo restores');
+  await waitPad(1,d=>d.soloPressed==='false'&&!d.soloActive,'Pad solo button clears');
+  await setPad('[data-sampler-param="volume"][data-sampler-id="0"]','0.33');
+  await waitSampler(s=>Math.abs(s.samplers[0].volume-0.33)<1e-6,'Pad volume dispatches');
+  await waitPad(0,d=>d.volume==='0.33','Pad volume output reconciles');
+  await setPad('[data-sampler-param="volume"][data-sampler-id="0"]',String(original0.volume));
+  await waitSampler(s=>Math.abs(s.samplers[0].volume-original0.volume)<1e-6,'Pad volume restores');
+  await setPad('[data-sampler-param="pan"][data-sampler-id="0"]','7');
+  await waitSampler(s=>s.samplers[0].pan===7,'Pad pan dispatches');
+  await waitPad(0,d=>d.pan==='7','Pad pan output reconciles');
+  await setPad('[data-sampler-param="pan"][data-sampler-id="0"]',String(original0.pan));
+  await waitSampler(s=>s.samplers[0].pan===original0.pan,'Pad pan restores');
+  await setPad('[data-sampler-param="speed"][data-sampler-id="0"]','1.5');
+  await waitSampler(s=>Math.abs(s.samplers[0].speed-1.5)<1e-6,'Pad speed dispatches');
+  await waitPad(0,d=>d.speed==='1.50','Pad speed output reconciles');
+  await setPad('[data-sampler-param="speed"][data-sampler-id="0"]',String(original0.speed));
+  await waitSampler(s=>Math.abs(s.samplers[0].speed-original0.speed)<1e-6,'Pad speed restores');
+  await setPad('[data-sampler-name="0"]','Pad A');
+  await waitSampler(s=>s.samplers[0].name==='Pad A','Pad name dispatches');
+  await waitPad(0,d=>d.name==='Pad A','Pad name reconciles');
+  await setPad('[data-sampler-name="0"]',original0.name);
+  await waitSampler(s=>s.samplers[0].name===original0.name,'Pad name restores');
+  // Real native WAV decode into two pads; the UI refreshes waveform/duration.
+  const samplerDir=fs.mkdtempSync(path.join(output,'sampler-ui-'));
+  const makeWav=(name,frames,leftAmp,rightAmp)=>{
+   const dataBytes=frames*4, buffer=Buffer.alloc(44+dataBytes);
+   buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
+   buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
+   buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(initial.sampleRate,24);buffer.writeUInt32LE(initial.sampleRate*4,28);
+   buffer.writeUInt16LE(4,32);buffer.writeUInt16LE(16,34);
+   buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
+   for(let i=0;i<frames;++i){const t=i/initial.sampleRate;
+    buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*440*t)*leftAmp*32767),44+i*4);
+    buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*660*t)*rightAmp*32767),46+i*4);}
+   const file=path.join(samplerDir,name);fs.writeFileSync(file,buffer);return file;
+  };
+  const frames=Math.round(initial.sampleRate*0.30);
+  const fileA=makeWav('sA.wav',frames,0.55,0.35), fileB=makeWav('sB.wav',frames,0.30,0.60);
+  const durationLabel=`${(frames/initial.sampleRate).toFixed(2)} SEC`;
+  const beforeLoops=await samplerSnapshot();
+  const loopFingerprint=s=>JSON.stringify(s.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount})));
+  const baselineLoops=loopFingerprint(beforeLoops);
+  const loadOk=await samplerRequest({operation:'sampler',action:'load',id:0,path:fileA});
+  assert(loadOk?.ok,'Native WAV load accepted for sampler 1: '+JSON.stringify(loadOk));
+  let loaded=await waitSampler(s=>s.samplers[0].hasClip&&s.samplers[0].clipFrames===frames&&s.samplers[0].name==='sA.wav'&&Array.isArray(s.samplers[0].waveformPeaks)&&s.samplers[0].waveformPeaks.length===64&&s.samplers[0].waveformPeaks.some(p=>p>0.1),'Sampler 1 loaded snapshot reconciles');
+  assert(!loaded.samplers[0].playing&&loaded.samplers[0].state==='stopped'&&loaded.samplers[0].clipId>0,'Loaded sampler reports stopped/identity');
+  let domLoaded=await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled&&!d.loopDisabled&&d.duration===durationLabel&&d.drawn>100,'Loaded pad reconciles waveform/state');
+  assert.equal(domLoaded.name,'sA.wav','Loaded pad name is the decoded filename');
+  assert((await samplerRequest({operation:'sampler',action:'load',id:1,path:fileB}))?.ok,'Native WAV load accepted for sampler 2');
+  await waitSampler(s=>s.samplers[1].hasClip&&s.samplers[1].clipFrames===frames&&s.samplers[1].name==='sB.wav','Sampler 2 loaded snapshot reconciles');
+  await waitPad(1,d=>d.state==='stopped'&&d.status==='READY'&&d.duration===durationLabel&&d.drawn>100,'Sampler 2 pad reconciles');
+  // Play/stop through the pad action; one-shot completion must clear playing.
+  await evaluate(`document.querySelector('[data-sampler-action="0"]').click()`);
+  await waitSampler(s=>s.samplers[0].playing,'Pad play dispatches');
+  await waitPad(0,d=>d.state==='playing'&&d.status==='PLAYING'&&d.action==='STOP'&&d.actionPressed==='true','Playing pad reconciles');
+  await evaluate(`document.querySelector('[data-sampler-action="0"]').click()`);
+  await waitSampler(s=>!s.samplers[0].playing,'Pad stop dispatches');
+  await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&d.actionPressed==='false','Stopped pad reconciles');
+  await evaluate(`document.querySelector('[data-sampler-loop="0"]').click()`);
+  await waitSampler(s=>!s.samplers[0].looping,'Pad loop off dispatches');
+  await waitPad(0,d=>d.loopPressed==='false'&&d.badgeHidden===true,'Loop button/badge reconcile');
+  const oneShotStart=await samplerSnapshot();
+  await evaluate(`document.querySelector('[data-sampler-action="0"]').click()`);
+  const completed=await waitSampler(s=>!s.samplers[0].playing&&s.samplers[0].hasClip&&s.samplers[0].clipId===oneShotStart.samplers[0].clipId,'One-shot completion clears playing without dropping the clip');
+  assert(completed.samplers[0].state==='stopped','Completed one-shot reports stopped');
+  await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&d.actionPressed==='false','One-shot pad leaves no stale playing state');
+  await evaluate(`document.querySelector('[data-sampler-loop="0"]').click()`);
+  await waitSampler(s=>s.samplers[0].looping,'Pad loop restores');
+  // stopAll reconciles both pads and clears only explicit clear.
+  await evaluate(`document.querySelector('[data-sampler-action="0"]').click()`);
+  await evaluate(`document.querySelector('[data-sampler-action="1"]').click()`);
+  await waitSampler(s=>s.samplers[0].playing&&s.samplers[1].playing,'Both pads playing');
+  const stopAllReply=await samplerRequest({operation:'sampler',action:'stopAll'});
+  assert(stopAllReply?.ok,'Native stopAll accepted');
+  await waitSampler(s=>!s.samplers[0].playing&&!s.samplers[1].playing&&s.samplers[0].hasClip&&s.samplers[1].hasClip,'stopAll clears both playing flags');
+  await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 1 reconcilies after stopAll');
+  await waitPad(1,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 2 reconcilies after stopAll');
+  assert((await samplerRequest({operation:'sampler',action:'clear',id:0}))?.ok,'Native clear accepted');
+  let cleared=await waitSampler(s=>!s.samplers[0].hasClip&&s.samplers[0].state==='empty'&&s.samplers[1].hasClip,'Clear reconciles hasClip empty');
+  assert(!cleared.samplers[0].playing,'Cleared pad stops playing');
+  await waitPad(0,d=>d.state==='empty'&&d.status==='EMPTY'&&d.action==='PLAY'&&d.actionDisabled&&d.loopDisabled&&d.duration==='NO SAMPLE'&&d.drawn===0,'Cleared pad reconciles disabled empty state');
+  await waitSampler(s=>!s.samplers[0].hasClip,'Clear snapshot settled');
+  await waitPad(0,d=>d.state==='empty'&&d.status==='EMPTY'&&d.actionDisabled&&d.duration==='NO SAMPLE'&&d.drawn===0,'Cleared pad DOM settled');
+  assert(loopFingerprint(await samplerSnapshot())===baselineLoops,'Sampler controls never alter loop clip identity or history');
+  fs.rmSync(samplerDir,{recursive:true,force:true});
+  console.log('PASS: reference sampler pads reuse original markup and dispatch mute/solo/volume/pan/speed/name, decode WAV into waveform, reconcile load/clear/stopAll/one-shot and preserve loop clip identity/history');
+ }
  // Exercise the original sync controls through APVTS and coherent audio snapshots.
  const timingBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert(await evaluate(`!document.getElementById('countInAudio').disabled`),'Original SOUND checkbox enabled');

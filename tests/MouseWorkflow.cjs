@@ -120,6 +120,262 @@ let socket;
     for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
+    if(process.argv.includes('--sampler-only')){
+        // Real 64/128 pointer workflow through the production Engine: the shared
+        // native sampler owner drives pad controls while loop clip/history stay
+        // untouched. Output capture reads the production stereo master PCM.
+        const fs=require('node:fs'), nodePath=require('node:path');
+        const samplerDir=pcmDirectory;
+        const rate=48000, frames=Math.round(rate*0.25);
+        const makeWav=(name,leftAmp,rightAmp)=>{
+            const bytes=frames*4, buffer=Buffer.alloc(44+bytes);
+            buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+bytes,4);buffer.write('WAVE',8,'ascii');
+            buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
+            buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(rate,24);buffer.writeUInt32LE(rate*4,28);
+            buffer.writeUInt16LE(4,32);buffer.writeUInt16LE(16,34);
+            buffer.write('data',36,'ascii');buffer.writeUInt32LE(bytes,40);
+            for(let i=0;i<frames;++i){
+                const t=i/rate;
+                buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*440*t)*leftAmp*32767),44+i*4);
+                buffer.writeInt16LE(Math.round(Math.sin(2*Math.PI*660*t)*rightAmp*32767),46+i*4);
+            }
+            const file=nodePath.join(samplerDir,name);fs.writeFileSync(file,buffer);return file;
+        };
+        const fileA=makeWav('sA.wav',0.5,0.0), fileB=makeWav('sB.wav',0.0,0.4);
+        const padDom=async id=>evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const q=s=>root.querySelector(s);return {
+            state:root.dataset.state,status:q('[data-sampler-status]')?.textContent,
+            action:q('[data-sampler-action]')?.textContent,actionDisabled:q('[data-sampler-action]')?.disabled,actionPressed:q('[data-sampler-action]')?.getAttribute('aria-pressed'),
+            mute:q('[data-sampler-mute]')?.textContent,mutePressed:q('[data-sampler-mute]')?.getAttribute('aria-pressed'),muteActive:q('[data-sampler-mute]')?.classList.contains('is-active'),
+            soloPressed:q('[data-sampler-solo]')?.getAttribute('aria-pressed'),soloActive:q('[data-sampler-solo]')?.classList.contains('is-active'),
+            loopPressed:q('[data-sampler-loop]')?.getAttribute('aria-pressed'),loopActive:q('[data-sampler-loop]')?.classList.contains('is-active'),
+            badgeHidden:q('[data-sampler-loop-badge]')?.hidden,
+            name:q('[data-sampler-name]')?.value,
+            volume:document.getElementById('samp_vol_${id}')?.textContent,
+            pan:document.getElementById('samp_pan_${id}')?.textContent};})()`);
+        const waitPad=async(id,predicate,label)=>{let value;for(let n=0;n<160;++n){value=await padDom(id);if(predicate(value))return value;await delay(40);}assert.fail('Timed out: '+label+' '+JSON.stringify(value));};
+        const padRequest=async payload=>evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({...${JSON.stringify(payload)},generation:s.generation,expiresAt:Date.now()+4000});})()`);
+        const capturePcm=async label=>{
+            const names=['output-capture.json','output-capture.bin','output-capture-started','output-capture-armed','output-capture-stop','output-capture-rejected.json'];
+            for(const name of names)try{fs.unlinkSync(nodePath.join(samplerDir,name));}catch{}
+            const serial=(Date.now()%900000000)+1;
+            fs.writeFileSync(nodePath.join(samplerDir,'output-capture-start'),String(serial));
+            let armed=false;
+            for(let n=0;n<200;++n){if(fs.existsSync(nodePath.join(samplerDir,'output-capture-armed'))){armed=true;break;}await delay(20);}
+            assert(armed,'Output capture armed: '+label);
+            await delay(320);
+            fs.writeFileSync(nodePath.join(samplerDir,'output-capture-stop'),'1');
+            let report=null;
+            for(let n=0;n<300;++n){try{report=JSON.parse(fs.readFileSync(nodePath.join(samplerDir,'output-capture.json'),'utf8'));if(report.serial===serial)break;report=null;}catch{}await delay(20);}
+            assert(report&&report.wrote&&report.frames>0&&!report.truncated&&!report.discontinuous,label+' capture evidence: '+JSON.stringify(report));
+            const raw=fs.readFileSync(nodePath.join(samplerDir,'output-capture.bin'));
+            assert.equal(raw.length,report.frames*2*4,label+' capture length');
+            const samples=new Float32Array(raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.length));
+            let peakLeft=0,peakRight=0,rmsLeft=0,rmsRight=0;
+            for(let i=0;i<report.frames;++i){
+                const left=samples[i*2],right=samples[i*2+1];
+                peakLeft=Math.max(peakLeft,Math.abs(left));peakRight=Math.max(peakRight,Math.abs(right));
+                rmsLeft+=left*left;rmsRight+=right*right;
+            }
+            return {report,peakLeft,peakRight,rmsLeft:Math.sqrt(rmsLeft/report.frames),rmsRight:Math.sqrt(rmsRight/report.frames)};
+        };
+        const dragSlider=async(selector,fromFraction,toFraction)=>{
+            const box=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing slider '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=e.getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height};})()`);
+            const y=box.top+box.height/2;
+            const x0=box.left+box.width*fromFraction, x1=box.left+box.width*toFraction;
+            await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:x0,y});
+            await call('Input.dispatchMouseEvent',{type:'mousePressed',x:x0,y,button:'left',clickCount:1});
+            for(let step=1;step<=4;++step)await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:x0+(x1-x0)*step/4,y,button:'left',buttons:1});
+            await delay(30);
+            await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:x1,y,button:'left',clickCount:1});
+        };
+        const injectPicker=async file=>{
+            for(const name of ['sampler-picker.json','sampler-picker-ack'])try{fs.unlinkSync(nodePath.join(samplerDir,name));}catch{}
+            fs.writeFileSync(nodePath.join(samplerDir,'sampler-picker.json'),JSON.stringify({path:file}));
+            for(let n=0;n<200;++n){if(fs.existsSync(nodePath.join(samplerDir,'sampler-picker-ack')))return;await delay(20);}
+            assert.fail('Mouse host accepted the sampler picker destination');
+        };
+        const setPadValue=async(selector,value)=>{
+            await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        };
+        const initial=await snapshot();
+        assert(initial.samplers[0].state==='empty'&&initial.samplers[1].state==='empty','Sampler pointer test starts from empty pads');
+        await evaluate(`document.querySelectorAll('.main-tab-btn')[2].click()`);
+        assert(await evaluate(`document.getElementById('ws-tracker').classList.contains('active')&&document.querySelector('#samplers-content .sampler-track').getBoundingClientRect().height>0`),'Sampler pads are visible in the existing SONG TRACKER tab');
+        const baselineLoops=JSON.stringify(initial.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount,muted:t.muted,solo:t.solo})));
+        const baselineRequest=initial.lastRequestId;
+        const assertNormalGlobalStatus=async label=>{
+            const text=await evaluate(`document.getElementById('native-status')?.textContent||''`);
+            assert(text.startsWith('INPUT ')&&!text.includes('Choose a WAV file'),label+': '+text);
+        };
+        // Native WAV decoder load through actual LOAD pointer clicks; the test
+        // host injects only the chooser destination, never decoded PCM/state.
+        // A cancelled picker prompt must not pin the shared global status/error.
+        await injectPicker(nodePath.join(samplerDir,'missing-sampler.wav'));
+        await click('#sampler-track-0 [data-sampler-load="0"]');
+        await wait(s=>!s.samplerChooserOpen&&s.samplerChooserStatus==='Sampler file selection cancelled','Sampler LOAD cancel reported');
+        assert(!(await snapshot()).samplers[0].hasClip,'Cancelled LOAD leaves pad empty');
+        await waitPad(0,d=>d.state==='empty'&&d.status==='Sampler file selection cancelled'&&d.actionDisabled,'Sampler 0 pad shows LOAD cancel feedback');
+        await assertNormalGlobalStatus('Sampler LOAD cancel leaves normal global status');
+        const corruptFile=nodePath.join(samplerDir,'corrupt.wav');
+        fs.writeFileSync(corruptFile,Buffer.from('not a RIFF/WAVE file - corrupt sampler fixture'));
+        await injectPicker(corruptFile);
+        await click('#sampler-track-0 [data-sampler-load="0"]');
+        const rejected=await wait(s=>!s.samplerChooserOpen&&s.samplerChooserStatus.startsWith('Sample rejected:'),'Sampler corrupt WAV rejected with visible status');
+        assert(!rejected.samplers[0].hasClip&&rejected.samplers[0].state==='empty','Rejected LOAD leaves pad empty');
+        await waitPad(0,d=>d.state==='empty'&&d.status===rejected.samplerChooserStatus&&d.actionDisabled,'Sampler 0 pad shows LOAD error feedback');
+        await assertNormalGlobalStatus('Sampler LOAD error leaves normal global status');
+        await injectPicker(fileA);
+        await click('#sampler-track-0 [data-sampler-load="0"]');
+        let loadedA=await wait(s=>s.samplers[0].hasClip&&s.samplers[0].clipFrames===frames&&s.samplers[0].name==='sA.wav'&&s.samplers[0].clipSampleRate===rate,'Sampler 0 LOAD click installs decoded WAV');
+        assert(loadedA.samplers[0].waveformPeaks?.length===64&&loadedA.samplers[0].waveformPeaks.some(v=>v>0.1),'LOAD click publishes waveform peaks');
+        assert.equal(loadedA.samplers[0].state,'stopped','LOAD click leaves pad stopped and loaded');
+        await waitPad(0,d=>d.status==='Sampler 1 loaded','Sampler 0 pad shows LOAD success notice');
+        await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled,'Sampler 0 pad reconciles loaded state');
+        await assertNormalGlobalStatus('Sampler LOAD success leaves normal global status');
+        await injectPicker(fileB);
+        await click('#sampler-track-1 [data-sampler-load="1"]');
+        const loadedB=await wait(s=>s.samplers[1].hasClip&&s.samplers[1].clipFrames===frames&&s.samplers[1].name==='sB.wav','Sampler 1 LOAD click installs decoded WAV');
+        assert.equal(loadedB.samplers[1].state,'stopped','Sampler 1 loaded stopped');
+        await waitPad(1,d=>d.status==='Sampler 2 loaded','Sampler 1 pad shows LOAD success notice');
+        await waitPad(1,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&!d.actionDisabled,'Sampler 1 pad reconciles loaded state');
+        // Play/stop through the pad action button; silence after stop is measured
+        // from the production master output rather than inferred from UI text.
+        await click('#sampler-track-0 [data-sampler-action="0"]');
+        const playing0=await wait(s=>s.samplers[0].playing,'Sampler 0 action PLAY pointer');
+        assert.equal(playing0.samplers[0].state,'playing');await waitPad(0,d=>d.state==='playing'&&d.status==='PLAYING'&&d.action==='STOP'&&d.actionPressed==='true','Playing pad 0 reconciles');
+        const pcmLeftOnly=await capturePcm('left-only sampler 0 active');
+        assert(pcmLeftOnly.peakLeft>0.03&&pcmLeftOnly.peakRight<0.002,'Center-panned left-only sampler PCM is stereo-separated: '+JSON.stringify({left:pcmLeftOnly.peakLeft,right:pcmLeftOnly.peakRight}));
+        await click('#sampler-track-0 [data-sampler-action="0"]');
+        await wait(s=>!s.samplers[0].playing,'Sampler 0 action STOP pointer');
+        await waitPad(0,d=>d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY'&&d.actionPressed==='false','Stopped pad 0 reconciles');
+        await wait(s=>s.outputPeak<0.002,'Sampler 0 STOP silences output');
+        const silentCapture=await capturePcm('sampler 0 stopped silence');
+        assert(silentCapture.peakLeft<0.002&&silentCapture.peakRight<0.002,'Stopped sampler produces no stale PCM: '+JSON.stringify({left:silentCapture.peakLeft,right:silentCapture.peakRight}));
+        // Both playing at center: left-only A in left channel, right-only B in right.
+        await click('#sampler-track-0 [data-sampler-action="0"]');
+        await click('#sampler-track-1 [data-sampler-action="1"]');
+        await wait(s=>s.samplers[0].playing&&s.samplers[1].playing,'Both sampler pads play');
+        await delay(80);
+        let both=await capturePcm('both samplers active');
+        assert(both.peakLeft>0.03&&both.peakRight>0.03,'Both samplers produce stereo PCM: '+JSON.stringify({left:both.peakLeft,right:both.peakRight}));
+        // Mute sampler 1: right energy disappears while left keeps sounding.
+        await click('#sampler-track-1 [data-sampler-mute="1"]');
+        await wait(s=>s.samplers[1].muted,'Mute sampler 1 pointer');
+        await waitPad(1,d=>d.mute==='UNMUTE'&&d.mutePressed==='true'&&d.muteActive,'Muted pad 1 reconciles');
+        await delay(80);
+        const muteRight=await capturePcm('sampler 1 muted');
+        assert(muteRight.peakLeft>0.03&&muteRight.peakRight<0.002,'Mute isolates sampler 1 while sampler 0 stays audible: '+JSON.stringify({left:muteRight.peakLeft,right:muteRight.peakRight}));
+        await click('#sampler-track-1 [data-sampler-mute="1"]');
+        await wait(s=>!s.samplers[1].muted,'Unmute sampler 1 pointer');
+        await waitPad(1,d=>d.mute==='MUTE'&&d.mutePressed==='false'&&!d.muteActive,'Unmuted pad 1 reconciles');
+        await click('#sampler-track-0 [data-sampler-mute="0"]');
+        await wait(s=>s.samplers[0].muted,'Mute sampler 0 pointer');
+        await waitPad(0,d=>d.mute==='UNMUTE'&&d.mutePressed==='true','Muted pad 0 reconciles');
+        await delay(80);
+        const muteLeft=await capturePcm('sampler 0 muted');
+        assert(muteLeft.peakLeft<0.002&&muteLeft.peakRight>0.03,'Mute isolates sampler 0 while sampler 1 stays audible: '+JSON.stringify({left:muteLeft.peakLeft,right:muteLeft.peakRight}));
+        await click('#sampler-track-0 [data-sampler-mute="0"]');
+        await wait(s=>!s.samplers[0].muted,'Unmute sampler 0 pointer');
+        await waitPad(0,d=>d.mute==='MUTE'&&d.mutePressed==='false','Unmuted pad 0 reconciles');
+        // Solo isolation: only sampler 0 audible, then only sampler 1.
+        await click('#sampler-track-0 [data-sampler-solo="0"]');
+        await wait(s=>s.samplers[0].solo&&!s.samplers[1].solo&&s.soloId===0,'Solo sampler 0 pointer');
+        await waitPad(0,d=>d.soloPressed==='true'&&d.soloActive,'Soloed pad 0 reconciles');
+        await waitPad(1,d=>d.soloPressed==='false'&&!d.soloActive,'Non-solo pad 1 reconciles');
+        await delay(80);
+        const solo0=await capturePcm('sampler 0 soloed');
+        assert(solo0.peakLeft>0.03&&solo0.peakRight<0.002,'Solo isolates sampler 0 from sampler 1: '+JSON.stringify({left:solo0.peakLeft,right:solo0.peakRight}));
+        await click('#sampler-track-1 [data-sampler-solo="1"]');
+        await wait(s=>s.samplers[1].solo&&!s.samplers[0].solo&&s.soloId===1,'Transfer solo to sampler 1 pointer');
+        await waitPad(0,d=>d.soloPressed==='false'&&!d.soloActive,'Former solo pad 0 reconciles');
+        await waitPad(1,d=>d.soloPressed==='true'&&d.soloActive,'Soloed pad 1 reconciles');
+        await delay(80);
+        const solo1=await capturePcm('sampler 1 soloed');
+        assert(solo1.peakLeft<0.002&&solo1.peakRight>0.03,'Solo isolates sampler 1 from sampler 0: '+JSON.stringify({left:solo1.peakLeft,right:solo1.peakRight}));
+        await click('#sampler-track-1 [data-sampler-solo="1"]');
+        await wait(s=>s.soloId===-1&&!s.samplers[0].solo&&!s.samplers[1].solo,'Release sampler solo pointer');
+        await waitPad(0,d=>d.soloPressed==='false'&&!d.soloActive,'Pad 0 solo clears');
+        await waitPad(1,d=>d.soloPressed==='false'&&!d.soloActive,'Pad 1 solo clears');
+        // Pan isolation: drag the real range slider for left-only sampler 0 from
+        // center to hard right, then back to center.
+        await click('#sampler-track-1 [data-sampler-action="1"]');
+        await wait(s=>!s.samplers[1].playing,'Stop sampler 1 for pan check');
+        await delay(80);
+        const center=await capturePcm('sampler 0 centered');
+        assert(center.peakLeft>0.03&&center.peakRight<0.002,'Center pan preserves left-only channel separation: '+JSON.stringify({left:center.peakLeft,right:center.peakRight}));
+        await dragSlider('#sampler-track-0 input[data-sampler-param="pan"]',0.5,0.99);
+        const panned=await wait(s=>s.samplers[0].pan===10,'Pan slider pointer drag reaches hard right 10');
+        await waitPad(0,d=>d.pan==='10','Pan output reconciles to 10');
+        await delay(80);
+        const hardRight=await capturePcm('sampler 0 hard right');
+        assert(hardRight.peakLeft<0.002&&hardRight.peakRight>0.03,'Hard-right pan moves sampler 0 energy to the right channel: '+JSON.stringify({left:hardRight.peakLeft,right:hardRight.peakRight}));
+        await dragSlider('#sampler-track-0 input[data-sampler-param="pan"]',0.99,0.5);
+        await wait(s=>s.samplers[0].pan===5,'Pan slider pointer drag returns to center 5');
+        await waitPad(0,d=>d.pan==='5','Pan output reconciles to 5');
+        await delay(80);
+        const recentered=await capturePcm('sampler 0 recentered');
+        assert(recentered.peakLeft>0.03&&recentered.peakRight<0.002,'Center pan restores channel separation: '+JSON.stringify({left:recentered.peakLeft,right:recentered.peakRight}));
+        const afterSamplerOps=await snapshot();
+        assert.equal(afterSamplerOps.lastRequestId,baselineRequest,'Sampler controls never dispatch loop commands');
+        await evaluate('document.activeElement?.blur()');
+        // Metadata + project open: save non-default names/volume/pan, mutate and
+        // play the old take, then open the archive and reconcile metadata/old PCM.
+        await click('#sampler-track-0 [data-sampler-action="0"]');
+        await wait(s=>!s.samplers[0].playing&&!s.samplers[1].playing,'Stop both pads before metadata edits');
+        await setPadValue('[data-sampler-name="0"]','Pad Left');
+        await setPadValue('[data-sampler-param="volume"][data-sampler-id="0"]','0.42');
+        await setPadValue('[data-sampler-param="pan"][data-sampler-id="0"]','4');
+        let savedMeta=await wait(s=>s.samplers[0].name==='Pad Left'&&Math.abs(s.samplers[0].volume-0.42)<1e-6&&s.samplers[0].pan===4,'Saved non-default sampler 0 metadata accepted');
+        await setPadValue('[data-sampler-name="1"]','Pad Right');
+        await setPadValue('[data-sampler-param="volume"][data-sampler-id="1"]','0.55');
+        await setPadValue('[data-sampler-param="pan"][data-sampler-id="1"]','8');
+        savedMeta=await wait(s=>s.samplers[1].name==='Pad Right'&&Math.abs(s.samplers[1].volume-0.55)<1e-6&&s.samplers[1].pan===8,'Saved non-default sampler 1 metadata accepted');
+        await waitPad(0,d=>d.name==='Pad Left'&&d.volume==='0.42'&&d.pan==='4','Pad 0 metadata reconciles before save');
+        const projectPath=nodePath.join(samplerDir,'sampler-pointer.aionp');
+        try{fs.unlinkSync(projectPath);}catch{}
+        let saveReply=null;
+        for(let n=0;n<60;++n){
+            const current=await snapshot();
+            saveReply=await evaluate(`AionNative.request(${JSON.stringify({operation:'project',action:'save',path:projectPath,overwrite:true,projectName:'Sampler Pointer',generation:current.generation,expiresAt:Date.now()+4000})})`);
+            if(saveReply?.ok&&saveReply.queued)break;
+            await delay(50);
+        }
+        assert(saveReply?.ok&&saveReply.queued,'Sampler pointer project save admitted: '+JSON.stringify(saveReply));
+        const saved=await wait(s=>s.projectSaveState==='saved'&&!s.projectSaveBusy,'Sampler pointer project save completes',12000);
+        assert(fs.existsSync(projectPath)&&fs.statSync(projectPath).size>44,'Sampler project archive written');
+        // Mutate live state and make the old take audible before replacement.
+        await setPadValue('[data-sampler-name="0"]','Live Old');
+        await setPadValue('[data-sampler-param="volume"][data-sampler-id="0"]','0.9');
+        await setPadValue('[data-sampler-param="pan"][data-sampler-id="0"]','10');
+        await wait(s=>s.samplers[0].name==='Live Old'&&Math.abs(s.samplers[0].volume-0.9)<1e-6&&s.samplers[0].pan===10,'Live pre-open mutation accepted');
+        await click('#sampler-track-0 [data-sampler-action="0"]');
+        await wait(s=>s.samplers[0].playing&&s.outputPeak>0.02,'Old take audible before project open');
+        await waitPad(0,d=>d.state==='playing'&&d.name==='Live Old'&&d.pan==='10','Live pre-open pad reconciles');
+        const oldClip=await snapshot();
+        let openReply=null;
+        for(let n=0;n<80;++n){
+            const current=await snapshot();
+            const openRequest={operation:'project',action:'open',path:projectPath,replace:true,generation:current.generation,expiresAt:Date.now()+4000};
+            openReply=await evaluate(`AionNative.request(${JSON.stringify(openRequest)})`);
+            if(openReply?.ok&&openReply.queued)break;
+            if(!String(openReply?.error||'').includes('settling'))break;
+            await delay(50);
+        }
+        assert(openReply?.ok&&openReply.queued,'Sampler pointer project open admitted: '+JSON.stringify(openReply));
+        await wait(s=>s.projectOpenState==='opened'&&!s.projectOpenBusy,'Sampler pointer project open completes',12000);
+        const reopened=await wait(s=>s.samplers[0].hasClip&&s.samplers[0].name==='Pad Left'&&Math.abs(s.samplers[0].volume-0.42)<1e-6&&s.samplers[0].pan===4&&!s.samplers[0].playing&&s.samplers[1].hasClip&&s.samplers[1].name==='Pad Right'&&Math.abs(s.samplers[1].volume-0.55)<1e-6&&s.samplers[1].pan===8,'Project open restores sampler metadata and stops old take');
+        assert(reopened.samplers[0].clipId!==oldClip.samplers[0].clipId,'Project open republishes restored sampler PCM with a fresh identity');
+        await waitPad(0,d=>d.name==='Pad Left'&&d.volume==='0.42'&&d.pan==='4'&&d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 0 reconciles restored metadata');
+        await waitPad(1,d=>d.name==='Pad Right'&&d.volume==='0.55'&&d.pan==='8'&&d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 1 reconciles restored metadata');
+        const afterOpen=await capturePcm('restored project silence');
+        assert(afterOpen.peakLeft<0.002&&afterOpen.peakRight<0.002,'Project open retires old sampler PCM: '+JSON.stringify({left:afterOpen.peakLeft,right:afterOpen.peakRight}));
+        const final=await snapshot();
+        assert.equal(JSON.stringify(final.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount,muted:t.muted,solo:t.solo}))),baselineLoops,'Sampler pointer workflow never alters loop clip identity/history');
+        assert.deepEqual(await evaluate('window.mouseErrors'),[],'No browser errors during sampler pointer workflow');
+        assert.deepEqual(runtimeErrors,[],'No runtime exceptions during sampler pointer workflow');
+        console.log('PASS: real '+process.argv[2]+'-sample pointer workflow loaded two native sampler WAVs through LOAD clicks, showed visible cancel/load-error/loaded pad feedback while keeping normal global status, observed play/stop/mute/solo isolation/pan and nonzero production PCM, preserved loop clip identity/history and project-open restored metadata while retiring old PCM');
+        ws.close();return;
+    }
     if(process.argv.includes('--tap-tempo-only')){
         const tapDom=()=>evaluate(`(()=>{const e=document.getElementById('tapTempo');return e?{status:e.dataset.status??'',bpm:Number(e.dataset.bpm??'NaN'),title:e.title,disabled:e.disabled,value:document.getElementById('bpmInput').value}:null;})()`);
         await parameter('#bpmInput',120);await wait(s=>s.syncBpm===120,'TAP fixture reset to 120 BPM');

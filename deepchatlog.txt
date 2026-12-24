@@ -21084,4 +21084,79 @@ ACCEPTANCE CHECKLIST:
 - The checks it blocked rerun and pass: master-record 64/128, incremental-full-preset-build, full-preset-ui-64/128, full-preset-standalone.
 - Re-run aion_core_tests --sampler (and the default core path) on Windows because the profile does not execute the core sampler tests; keep the embedded sampler processor tests passing at 64/128.
 - Fresh independent audio/state/concurrency review of sampler ownership before any guarded commit/push.
-Do not commit or publish from this audit; the report is independent and read-only.
+Do not commit or publish from this audit; the report is independent and read-only.AUTHOR: independent audit (SubQ Savant 1.4 Free), 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native UI wiring for the preserved reference sampler pads.
+SOURCE CHECKPOINT: main cd14a58489ce + the accepted native sampler foundation (audit report audit-cd6635ec306645f885c80ccaf425eae3).
+ACTIVE ASSIGNMENT: Connect the preserved reference sampler pad controls to the native sampler request path through the shared GUI/CLI request layer: load via the native WAV decoder, play/stop/toggle, volume/pan/mute/solo, loop/speed, per-pad name and waveform. Reuse the existing reference markup and controls; do not add, relocate or relabel visible controls (owner UI freeze) - if a pad is not already visible, stop and request owner approval before surfacing it. Map each pad's existing handlers onto operation 'sampler' actions and reconcile displayed state from the snapshot 'samplers' array. Keep the single native state owner; do not duplicate DSP.
+ACCEPTANCE CHECKLIST:
+- Reference sampler markup/controls reused unchanged; no new visible controls or layout change without owner approval.
+- Pad actions dispatch the existing native sampler commands; out-of-range values are rejected without mutation.
+- Real 64/128 pointer tests observe play/stop, mute, solo isolation, pan and nonzero PCM through the production Engine while loop clip identity/history stay unchanged.
+- Snapshot reconciliation shows name/state/playing/hasClip after load, clear, stopAll and project open, and one-shot completion leaves no stale 'playing'.
+- Host/project state reload restores metadata and retires old PCM; the project archive roundtrip stays bit-exact.
+- Focused regressions (SamplerTests, embedded SamplerProcessorTests, ProjectSave/Open) pass on Windows and through the isolated Linux project-contract gate.
+- Fresh independent audio/state/concurrency review before any guarded commit/push.CANDIDATE HANDOFF (DeepSeek V4.1 Flash 1214, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native UI wiring for the preserved reference sampler pads.
+SOURCE CHECKPOINT: main 1c84632c1c057543f7dfea7a3dd459a4533ba599 + uncommitted task changes; unrelated protected Harmony/Vocal worktree edits untouched and unstaged.
+ACTIVE ASSIGNMENT: Done pending deterministic validation and fresh independent review.
+OUTCOME:
+- Preserved reference sampler pads (10 IDs/classes/labels/order) render in the existing SONG TRACKER #mod-samplers location with native handlers only; no new, relocated or relabelled visible controls.
+- Pad LOAD uses native sampler `choose` picker ownership and the shared native WAV decoder service path; load/mute/solo/loop/volume/pan/speed/name/play-stop actions use shared operation:'sampler' requests; displayed state (name/status/playing/enabled/loop/slider outputs/64-bin waveform peaks) reconciles from snapshot `samplers`.
+- Added sampler picker ownership/cancellation on editor close/owner destruction, one-picker intent, stale-completion filtering, and restore/reconfigure epoch cancellation so host restore/project open/reconfigure cannot install an old selection. Waveform peaks cache by clip identity; no callback work or DSP change.
+- Tests cover real 64/128 pointer LOAD/play/stop/mute/solo isolation/pan with captured production stereo PCM, one-shot completion, stopAll/clear/one-shot reconciliation, host-state stale-picker cancellation, project-open metadata restore/old-PCM retirement, exact archive roundtrip and loop clip identity/history preservation.
+CHANGED FILES (task only):
+resources/native/loop-view.js, resources/native/looper.js, source/plugin/Processor.cpp, source/plugin/Processor.h, source/ui/WebEditor.cpp, tests/NativeUiSmoke.cjs, tests/SamplerProcessorTests.cpp, tests/MouseWorkflowHost.cpp, tests/MouseWorkflow.cjs, tools/TestMouseWorkflow.ps1.
+LOCAL EVIDENCE (focused, passing):
+- build/windows/Release/aion_dusk_processor_tests.exe --sampler 64 and 128: build/agent-automation/logs/sampler-processor-64-final-20261224T010941432776Z-f5cc5579.log, sampler-processor-128-final-20261224T011718540369Z-bd837d54.log
+- mapped native-ui-smoke: build/agent-automation/logs/sampler-native-ui-smoke-20261224T005619720061Z-300cb10e.log
+- real pointer aion_mouse_host 64/128: build/agent-automation/logs/sampler-pointer-64-20261224T005849986307Z-53102372.log, sampler-pointer-128-20261224T010249028391Z-7e766968.log (tools/TestMouseWorkflow.ps1 -Blocks 64/128 -SamplerOnly)
+- build logs sampler-ui-build-20261224T003656171557Z-b267c10a.log, sampler-ui-relink-20261224T005127981031Z-34ac1c30.log, sampler-processor-rebuild-20261224T010354276118Z-49c3791d.log; node --check and git diff --check pass.
+REMAINING FOR DETERMINISTIC VALIDATION/AUDIT:
+- Coordinator configured Windows/Linux 64/128 acceptance (SamplerTests, ProjectSave/Open and Linux isolated project-contract gate) not rerun locally.
+- The real 64/128 pointer sampler gate is NOT mapped as a step in config profiles (TestMouseWorkflow.ps1 -SamplerOnly); run/retain it explicitly. No OS dialog or physical listening/device claim; VU/reverse/normalize/keyboard sampler shortcuts remain unported.
+CANDIDATE HANDOFF (DeepSeek V4.1 Flash 1214, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler pad picker/session-restore concurrency fence and LOAD status presentation.
+SOURCE CHECKPOINT: main 1c84632c1c057543f7dfea7a3dd459a4533ba599 + uncommitted sampler task changes; unrelated protected owner/Harmony files untouched and unstaged; do not edit AGENTS.md or opencode.jsonc owner policy updates.
+ACTIVE ASSIGNMENT: Repair the two audit findings and close the sampler validation mapping gap.
+FINDINGS TO FIX:
+1. source/plugin/Processor.cpp serviceSamplers (~line 9571) consumes samplerChoicePath under midiSettingsMutex, but the restore fence (samplerChooserRestoreEpoch vs samplerPickerRestoreEpoch) is checked only in serviceSamplerPicker (~line 9515) before that lock. A host setStateInformation() on another thread (Processor.h:805; used concurrently in Arp/Eq/Compressor tests) can increment the epoch and replace samplerSession after the check and before the lock, so the old completed selection installs into the restored session and the restore fence is bypassed. Recheck the current restore epoch under midiSettingsMutex before installing (skip/retire the selection on mismatch; keep native dialog teardown/cancel outside the lock), and add a deterministic regression or test seam proving a restore between serviceSamplerPicker and the locked install cannot load the stale selection.
+2. resources/native/looper.js (~line 2574) LOAD handler calls notify(reply.chooserStatus || ...). notify() sets the persistent global error and refresh (~line 2079) displays error over normal status, so after clicking LOAD the status bar stays stuck on 'Choose a WAV file for Sampler N' after cancel or successful load and suppresses normal audio/recording status. Do not route an accepted choose prompt through error state; the pad status already mirrors snapshot.samplerChooserStatus while open. Add a focused assertion that LOAD click does not leave global error/status stuck.
+3. Validation coverage: aion_dusk_processor_tests --sampler 64/128 and TestMouseWorkflow.ps1 -Blocks 64/128 -SamplerOnly are absent from the validation receipt (--project-save does not call samplerProcessorTests; -SamplerOnly is not mapped in profiles). After the fixes, run and retain both 64/128 checks and map them into the deterministic validation profile so the new Processor picker/restore and real pointer paths are covered by the receipt.
+ACCEPTANCE CHECKLIST:
+- Restore epoch rechecked under midiSettingsMutex before samplerChoicePath install; concurrent host restore cannot install a stale picker selection; project-open/reconfigure fences and no callback allocation/DSP behavior preserved.
+- LOAD click no longer sets/leaves global error status; pad status/array/markup unchanged and no new visible controls or labels.
+- Passing exact-input evidence: aion_dusk_processor_tests.exe --sampler 64 and 128; NativeUiSmoke sampler block; tools/TestMouseWorkflow.ps1 -Blocks 64/128 -SamplerOnly (aion_mouse_host real pointer, production stereo PCM, loop identity/history preserved); node --check resources/native/looper.js; git diff --check; configured Windows/Linux project save/open contracts.
+- Fresh independent HIGH audit accepts; protected owner/private paths remain untouched.CANDIDATE HANDOFF (DeepSeek V4.1 Flash 1214, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler picker/session-restore fence and LOAD status.
+SOURCE CHECKPOINT: main 1c84632 + uncommitted sampler changes; protected owner/Harmony paths untouched; validation config edited only under ignored build/agent-automation/config.json.
+OUTCOME:
+- serviceSamplers rechecks samplerPickerRestoreEpoch under midiSettingsMutex before installing samplerChoicePath; mismatch retires selection; setSamplerPickerBeforeLockHookForTest plus concurrent host-thread restore regression in SamplerProcessorTests.
+- Sampler LOAD click no longer routes chooserStatus through notify; pad keeps samplerChooserStatus; MouseWorkflow sampler-only asserts normal global status after cancel and load.
+- config.json maps sampler-processor (--sampler 64/128) and sampler-ui (TestMouseWorkflow -Blocks 64/128 -SamplerOnly), reusing deduplicated builds.
+CHANGED: source/plugin/Processor.{cpp,h}; resources/native/looper.js; tests/SamplerProcessorTests.cpp; tests/MouseWorkflow.cjs; build/agent-automation/config.json.
+EVIDENCE (exit 0): build/agent-automation/runs/dev-sampler-fix-20261224/ logs frontend-logic, looper-syntax, diff-check, sampler-processor-build/64/128, sampler-ui-build, sampler-mouse-64/128.
+REMAINING: coordinator deterministic validation (including native-ui-smoke, project save/open, Linux contracts, sampler profiles) and fresh independent audit. No listening/device/OS-dialog claim.
+CANDIDATE HANDOFF (DeepSeek V4.1 Flash 1214, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler LOAD status and error feedback after picker completion/cancel.
+SOURCE CHECKPOINT: main 1c84632 + uncommitted sampler changes; protected owner/Harmony paths untouched; validation config only under ignored build/agent-automation/config.json.
+ACTIVE ASSIGNMENT: Fix sampler pad LOAD result/error visibility in resources/native/looper.js so post-close samplerChooserStatus (Loading, Sampler N loaded, cancelled, corrupt/invalid WAV errors) is surfaced on the pad or shared global status without pinning the normal global status or adding a new widget. Smallest reproducer: click #sampler-track-0 [data-sampler-load="0"], choose a corrupt/non-WAV file (or cancel); snapshot.samplerChooserStatus changes but [data-sampler-status] remains EMPTY/READY and #native-status stays normal. Add focused DOM regression in tests/NativeUiSmoke.cjs or tests/MouseWorkflow.cjs covering visible cancel and load-error feedback plus normal post-load status. Rebuild/rerun affected sampler processor and UI profiles (including mouse-sampler 64/128 and native-ui-smoke) and obtain fresh independent audit.
+ACCEPTANCE CHECKLIST:
+- post-close sampler load/cancel/error status visibly rendered truthfully
+- normal global status preserved
+- existing pad state/load/play/mute/solo/pan/speed/name and project-open behavior preserved
+- focused regression passes
+- fresh independent review approves.
+REMAINING: coordinator deterministic validation and fresh independent audit. No listening/device/OS-dialog claim.
+CANDIDATE HANDOFF (DeepSeek V4.1 Flash 1214, 24 Dec 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Native sampler LOAD status and error feedback after picker completion/cancel.
+SOURCE CHECKPOINT: main 1c84632 + uncommitted sampler changes (including this fix); protected owner/Harmony paths and coordinator config untouched.
+OUTCOME: resources/native/looper.js now surfaces post-close/open samplerChooserStatus on the owning pad's existing [data-sampler-status] (prompt, Loading, Sampler N loaded, cancelled, corrupt/invalid WAV rejection) as a 4s notice, then restores normal EMPTY/READY/PLAYING label; shared #native-status is never pinned/overwritten. tests/MouseWorkflow.cjs --sampler-only covers visible cancel, corrupt-file error, successful load notice and return to normal READY with normal global status.
+CHANGED: resources/native/looper.js, tests/MouseWorkflow.cjs (plus ignored build outputs).
+EVIDENCE: manual incremental Release build AionLooper_Standalone + aion_mouse_host passed; FrontendTests passed; focused real pointer logs: build/agent-automation/runs/sampler-status-fix/mouse-sampler-64-20261224T102121382323Z-9491f89c.log and mouse-sampler-128-20261224T102158993111Z-7013c743.log (both PASS).
+REMAINING: coordinator deterministic validation and fresh independent audit. No listening/device/OS-dialog claim.

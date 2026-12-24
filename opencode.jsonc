@@ -23,7 +23,7 @@
     "aion-reader": {
       "description": "Read-only source and contract explorer",
       "mode": "subagent",
-      "model": "opencode-go/subq-savant-1.4-free#high",
+      "model": "opencode-go/deepseek-v4.1-flash#high",
       "permissions": [
         {
           "action": "*",
@@ -156,12 +156,12 @@
           "effect": "deny"
         }
       ],
-      "system": "You are a read-only source and contract explorer. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, run shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise report with file:line references and flag uncertainty. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
+      "system": "You are a read-only source and contract explorer. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, run shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise report with file:line references and flag uncertainty. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/deepseek-v4.1-flash#high; do not override it."
     },
     "aion-test-plan": {
       "description": "Read-only focused test and risk planner",
       "mode": "subagent",
-      "model": "opencode-go/subq-savant-1.4-free#high",
+      "model": "opencode-go/deepseek-v4.1-flash#high",
       "permissions": [
         {
           "action": "*",
@@ -294,7 +294,7 @@
           "effect": "deny"
         }
       ],
-      "system": "You are a read-only focused test and risk planner. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, build, run suites, execute shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise plan naming exact existing tests and risks with file:line references. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
+      "system": "You are a read-only focused test and risk planner. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, build, run suites, execute shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise plan naming exact existing tests and risks with file:line references. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/deepseek-v4.1-flash#high; do not override it."
     }
   }
 }

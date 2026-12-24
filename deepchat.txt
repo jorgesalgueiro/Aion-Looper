@@ -1,13 +1,10 @@
-AUTHOR: independent audit (SubQ Savant 1.4 Free), 23 December 2026.
+NEXT ASSIGNMENT (audit-accepted handoff, 24 Dec 2026 UTC)
 TASK TYPE: implementation
-FEATURE IDENTITY: Native UI wiring for the preserved reference sampler pads.
-SOURCE CHECKPOINT: main cd14a58489ce + the accepted native sampler foundation (audit report audit-cd6635ec306645f885c80ccaf425eae3).
-ACTIVE ASSIGNMENT: Connect the preserved reference sampler pad controls to the native sampler request path through the shared GUI/CLI request layer: load via the native WAV decoder, play/stop/toggle, volume/pan/mute/solo, loop/speed, per-pad name and waveform. Reuse the existing reference markup and controls; do not add, relocate or relabel visible controls (owner UI freeze) - if a pad is not already visible, stop and request owner approval before surfacing it. Map each pad's existing handlers onto operation 'sampler' actions and reconcile displayed state from the snapshot 'samplers' array. Keep the single native state owner; do not duplicate DSP.
+FEATURE IDENTITY: Native sampler REVERSE and NORMALIZE using the existing reference pad controls.
+SOURCE CHECKPOINT: main 1c84632 + accepted uncommitted sampler candidate; protected owner/Harmony paths and coordinator config untouched.
+ACTIVE ASSIGNMENT: Implement native sampler reverse and normalize commands (processor + SamplerBank + shared request/CLI/state path) and enable the existing disabled REVERSE/NORMALIZE buttons on each pad without adding or relocating UI. Apply transforms to the immutable clip through the audio owner with the same bounded storage/ownership rules, preserve existing load/clear/project-open/saved-state compatibility, and keep reverse/normalize unavailable guards truthful until wired.
 ACCEPTANCE CHECKLIST:
-- Reference sampler markup/controls reused unchanged; no new visible controls or layout change without owner approval.
-- Pad actions dispatch the existing native sampler commands; out-of-range values are rejected without mutation.
-- Real 64/128 pointer tests observe play/stop, mute, solo isolation, pan and nonzero PCM through the production Engine while loop clip identity/history stay unchanged.
-- Snapshot reconciliation shows name/state/playing/hasClip after load, clear, stopAll and project open, and one-shot completion leaves no stale 'playing'.
-- Host/project state reload restores metadata and retires old PCM; the project archive roundtrip stays bit-exact.
-- Focused regressions (SamplerTests, embedded SamplerProcessorTests, ProjectSave/Open) pass on Windows and through the isolated Linux project-contract gate.
-- Fresh independent audio/state/concurrency review before any guarded commit/push.
+- Exact reverse and peak-normalize audio behavior verified against focused processor PCM tests at 64/128, including mono/stereo, idle/stopped clips and no-op guards.
+- Shared sampler request path, CLI access, saved project archive roundtrip and legacy state loading remain compatible.
+- Actual pointer tests at 64/128 click the existing enabled buttons and observe reconciled pad state/waveform with loop clip identity/history untouched.
+- Fresh independent audit of the focused diff and retained deterministic evidence before commit/push.

@@ -697,6 +697,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             : ['queued','stopping'].includes(t.state)?'stop'
             : t.state === 'playing' ? (mode === 'normal' ? 'stop' : mode) : 'finish';
         const notify = message => {error=String(message); status.textContent=error;};
+        // Declared here so refresh() can never observe it in its temporal dead
+        // zone; createSamplerUi is a hoisted declaration later in this scope.
+        const samplerUi = createSamplerUi();
         if(saveProjectButton)saveProjectButton.addEventListener('click',async()=>{
             if(!snapshot)return notify('Audio is not ready to save');
             try{
@@ -1862,6 +1865,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             afx.update();
             fullPreset.update();
             droneUi.refresh();
+            samplerUi.refresh();
             const active=enabled();
             syncInputFxPresetOptions(snapshot.mixer?.presets,active);
             if(document.activeElement!==master)master.value=snapshot.masterGain;
@@ -2520,6 +2524,152 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             return { refresh };
         }
         const droneUi = createDroneUi();
+        // Reference sampler pads (resources/ui/Modules/loopTracks.js markup)
+        // bound to the one native sampler owner. The pads are presentation only:
+        // every action is the shared 'sampler' request the CLI also uses.
+        function createSamplerUi() {
+            const container = document.getElementById('samplers-content');
+            if (!container) return { refresh: () => {} };
+            const pads = [];
+            const notices = new Map();
+            const NOTICE_MS = 4000;
+            let lastChooser = '';
+            let built = false;
+            const drawWaveform = (id, sampler) => {
+                const canvas = document.getElementById(`samp-wave-${id}`);
+                if (!canvas) return;
+                const context = canvas.getContext('2d');
+                const width = canvas.width, height = canvas.height;
+                context.clearRect(0, 0, width, height);
+                const peaks = sampler.waveformPeaks || [];
+                if (!peaks.length) return;
+                context.fillStyle = window.AionSamplerMeta(sampler).color;
+                for (let x = 0; x < width; ++x) {
+                    const index = Math.floor(x / width * peaks.length);
+                    const magnitude = Math.max(0, Math.min(1, Number(peaks[index]) || 0));
+                    const bar = Math.max(1, magnitude * height);
+                    context.fillRect(x, (height - bar) / 2, 1, bar);
+                }
+            };
+            const request = async (payload, id) => {
+                if (!enabled()) { notify('Audio is not ready'); return null; }
+                error = '';
+                try {
+                    const reply = await rpc({ operation: 'sampler', generation: snapshot.generation,
+                        expiresAt: Date.now() + 3000, ...payload });
+                    if (!reply.ok) throw Error(reply.error || 'Sampler action unavailable');
+                    return reply;
+                } catch (e) { notify(e.message); return null; }
+            };
+            const bindPad = id => {
+                const root = document.getElementById(`sampler-track-${id}`);
+                if (!root) return;
+                const action = root.querySelector(`[data-sampler-action="${id}"]`);
+                const load = root.querySelector(`[data-sampler-load="${id}"]`);
+                const name = root.querySelector(`[data-sampler-name="${id}"]`);
+                const mute = root.querySelector(`[data-sampler-mute="${id}"]`);
+                const solo = root.querySelector(`[data-sampler-solo="${id}"]`);
+                const loop = root.querySelector(`[data-sampler-loop="${id}"]`);
+                const parameters = [...root.querySelectorAll('[data-sampler-param]')];
+                action.addEventListener('click', () => request({ action: 'toggle', id }));
+                load.addEventListener('click', async () => {
+                    await request({ action: 'choose', id });
+                });
+                mute.addEventListener('click', () => request({ action: 'mute', id }));
+                solo.addEventListener('click', () => request({ action: 'solo', id }));
+                loop.addEventListener('click', () => request({ action: 'loop', id }));
+                name.addEventListener('keydown', event => {
+                    event.stopPropagation();
+                    if (event.key === 'Enter') { event.preventDefault(); name.blur(); }
+                });
+                name.addEventListener('change', () => request({ action: 'name', id, value: name.value }));
+                for (const input of parameters) {
+                    const parameter = input.dataset.samplerParam;
+                    const output = root.querySelector(`#samp_${parameter === 'volume' ? 'vol' : parameter === 'pan' ? 'pan' : 'spd'}_${id}`);
+                    const apply = () => {
+                        if (output) output.textContent = parameter === 'pan' ? input.value : Number(input.value).toFixed(2);
+                        // Reference controls apply on oninput; coalesce the
+                        // browser's duplicate change event at the same value.
+                        if (input._samplerLastSent === input.value) return;
+                        input._samplerLastSent = input.value;
+                        const pending = request({ action: parameter, id, value: Number(input.value) });
+                        if (pending) pending.then(reply => { if (!reply) input._samplerLastSent = null; });
+                    };
+                    input.addEventListener('input', apply);
+                    input.addEventListener('change', apply);
+                }
+                pads[id] = { root, action, load, name, mute, solo, loop, parameters };
+            };
+            const refresh = () => {
+                const list = snapshot?.samplers;
+                if (!list) return;
+                if (!built) {
+                    container.innerHTML = window.AionSamplerMarkup(list);
+                    list.forEach((_, id) => bindPad(id));
+                    built = true;
+                }
+                const chooserOpen = !!snapshot.samplerChooserOpen;
+                const chooserId = Number(snapshot.samplerChooserId);
+                const chooserStatus = typeof snapshot.samplerChooserStatus === 'string' ? snapshot.samplerChooserStatus : '';
+                // A post-close LOAD result stays readable on its own pad for a
+                // short notice, then the pad returns to its normal state label.
+                // The shared global status is never overwritten by this notice.
+                const key = `${chooserOpen ? 1 : 0}:${chooserId}:${chooserStatus}`;
+                if (key !== lastChooser) {
+                    const id = Number.isInteger(chooserId) && chooserId >= 0 && chooserId < list.length ? chooserId : -1;
+                    if (id >= 0) {
+                        if (!chooserStatus) notices.delete(id);
+                        else notices.set(id, { text: chooserStatus, until: chooserOpen ? Infinity : Date.now() + NOTICE_MS });
+                    }
+                    if (!chooserStatus) notices.clear();
+                    lastChooser = key;
+                }
+                const now = Date.now();
+                for (const [id, notice] of notices) if (notice.until <= now) notices.delete(id);
+                list.forEach((sampler, id) => {
+                    const pad = pads[id];
+                    if (!pad) return;
+                    const meta = window.AionSamplerMeta(sampler);
+                    pad.root.dataset.state = meta.state;
+                    pad.root.style.setProperty('--sampler-color', meta.color);
+                    pad.root.classList.toggle('is-muted', !!sampler.muted);
+                    pad.root.classList.toggle('is-solo', !!sampler.solo);
+                    const status = pad.root.querySelector('[data-sampler-status]');
+                    const chooser = chooserOpen && chooserId === id ? chooserStatus : '';
+                    const notice = notices.get(id);
+                    const shownStatus = chooser || notice?.text || meta.label;
+                    if (status && status.textContent !== shownStatus) status.textContent = shownStatus;
+                    pad.action.textContent = meta.action;
+                    pad.action.disabled = !meta.canPlay;
+                    pad.action.setAttribute('aria-label', `${meta.action} sampler ${id + 1}`);
+                    pad.action.setAttribute('aria-pressed', String(meta.active));
+                    if (document.activeElement !== pad.name) pad.name.value = sampler.name;
+                    const duration = pad.root.querySelector('[data-sampler-duration]');
+                    if (duration) duration.textContent = meta.duration > 0 ? `${meta.duration.toFixed(2)} SEC` : 'NO SAMPLE';
+                    const badge = pad.root.querySelector('[data-sampler-loop-badge]');
+                    if (badge) badge.hidden = !sampler.looping;
+                    pad.mute.classList.toggle('is-active', !!sampler.muted);
+                    pad.mute.setAttribute('aria-pressed', String(!!sampler.muted));
+                    pad.mute.textContent = sampler.muted ? 'UNMUTE' : 'MUTE';
+                    pad.solo.classList.toggle('is-active', !!sampler.solo);
+                    pad.solo.setAttribute('aria-pressed', String(!!sampler.solo));
+                    pad.loop.classList.toggle('is-active', !!sampler.looping);
+                    pad.loop.setAttribute('aria-pressed', String(!!sampler.looping));
+                    pad.loop.disabled = !meta.canPlay;
+                    for (const input of pad.parameters) {
+                        if (document.activeElement === input) continue;
+                        const parameter = input.dataset.samplerParam;
+                        const value = parameter === 'volume' ? sampler.volume : parameter === 'pan' ? sampler.pan : sampler.speed;
+                        input.value = value;
+                        input._samplerLastSent = input.value;
+                        const output = pad.root.querySelector(`#samp_${parameter === 'volume' ? 'vol' : parameter === 'pan' ? 'pan' : 'spd'}_${id}`);
+                        if (output) output.textContent = parameter === 'pan' ? String(sampler.pan) : Number(value).toFixed(2);
+                    }
+                    drawWaveform(id, sampler);
+                });
+            };
+            return { refresh };
+        }
         async function poll() {
             try {
                 const snapshotFence=inputFxMutationSerial;

@@ -420,6 +420,60 @@ const effectColors = {
     window.AionLoopEffectsMarkup=(track,prefix)=>UIManager.generateEffectsControlsHTML({effects:{},signalChain:'QCATFODBVKZGH'},track,prefix);
     window.AionLiveLoopMarkup=snapshot=>snapshot.tracks.map((t,i)=>UIManager.generateLiveLoopHTML({...t,name:'',effects:{reverse:!!t.reverse},signalChain:t.signalChain??'QCATFODBVKZG'},i));
     window.AionLivePanelState=snapshot=>{state.loops=snapshot.tracks;UIManager.updateLivePerformanceState();};
+    // Preserved reference sampler pad markup (resources/ui/Modules/loopTracks.js
+    // SamplerManager.renderUI) with native data-attribute handlers. Only the
+    // already-rendered reference controls are reproduced: same IDs, classes,
+    // labels and order. Reverse/normalize have no native sampler command yet and
+    // stay disabled; the VU tap has no native sampler meter yet.
+    const samplerKeys = ['A','S','D','F','G','H','J','K','L','Ç'];
+    const samplerMeta = sampler => {
+        if (!sampler.hasClip) return {label:'EMPTY', color:'#555', action:'PLAY', state:'empty'};
+        if (sampler.playing) return {label:'PLAYING', color:'#0f0', action:'STOP', state:'playing'};
+        return {label:'READY', color:'#08f', action:'PLAY', state:'stopped'};
+    };
+    window.AionSamplerMeta = sampler => {
+        const meta = samplerMeta(sampler);
+        const duration = sampler.hasClip && sampler.clipSampleRate > 0 ? sampler.clipFrames / sampler.clipSampleRate : 0;
+        return {...meta, active:meta.state === 'playing', canPlay:!!sampler.hasClip, duration};
+    };
+    window.AionSamplerMarkup = samplers => samplers.map(sampler => {
+        const id = sampler.id, meta = window.AionSamplerMeta(sampler);
+        const escape = SamplerManager.escapeHTML;
+        const disabled = meta.canPlay ? '' : 'disabled';
+        const durationLabel = meta.duration > 0 ? `${meta.duration.toFixed(2)} SEC` : 'NO SAMPLE';
+        return `<article class="sampler-track" id="sampler-track-${id}" data-state="${meta.state}" style="--sampler-color:${meta.color};">
+            <header class="sampler-track-header">
+                <button type="button" class="sampler-play-toggle" data-sampler-action="${id}" ${disabled} aria-label="${meta.action} sampler ${id + 1}" aria-pressed="${meta.active}">${meta.action}</button>
+                <div class="sampler-track-identity">
+                    <input type="text" data-sampler-name="${id}" value="${escape(sampler.name)}" maxlength="48" aria-label="Sampler ${id + 1} name">
+                </div>
+                <button type="button" data-sampler-load="${id}" class="small btn-orange sampler-load-button" title="Load audio into sampler ${id + 1}">LOAD</button>
+                <div class="sampler-track-status" aria-live="polite"><span class="sampler-key">[S${id + 1} · ${samplerKeys[id]}]</span><span>STATE</span><strong data-sampler-status>${meta.label}</strong></div>
+            </header>
+            <div class="sampler-track-body">
+                <div class="sampler-wave-wrap">
+                    <div class="track-signal-pair sampler-signal">
+                        <canvas id="samp-wave-${id}" width="180" height="24" aria-label="Sampler ${id + 1} waveform"></canvas>
+                        <div id="sampler-vu-${id}" class="ascii-vu-meter" aria-label="Sampler ${id + 1} output level is not available in the native build" aria-disabled="true"></div>
+                    </div>
+                    <div class="sampler-wave-meta"><span data-sampler-duration>${durationLabel}</span><span class="sampler-loop-badge" data-sampler-loop-badge ${sampler.looping ? '' : 'hidden'}>LOOP</span></div>
+                </div>
+                <div class="sampler-parameter-grid">
+                    <label class="sampler-parameter">VOL <output id="samp_vol_${id}">${sampler.volume.toFixed(2)}</output><input id="samp-vol-slider-${id}" data-sampler-param="volume" data-sampler-id="${id}" type="range" min="0" max="2" step="0.01" value="${sampler.volume}" aria-label="Sampler ${id + 1} volume"></label>
+                    <label class="sampler-parameter">PAN <output id="samp_pan_${id}">${sampler.pan}</output><input data-sampler-param="pan" data-sampler-id="${id}" type="range" min="0" max="10" step="1" value="${sampler.pan}" aria-label="Sampler ${id + 1} pan"></label>
+                    <label class="sampler-parameter">SPEED <output id="samp_spd_${id}">${sampler.speed.toFixed(2)}</output><input data-sampler-param="speed" data-sampler-id="${id}" type="range" min="0.1" max="4.0" step="0.01" value="${sampler.speed}" aria-label="Sampler ${id + 1} speed"></label>
+                </div>
+                <div class="sampler-action-grid">
+                    <button type="button" class="small sampler-mode-control ${sampler.muted ? 'is-active' : ''}" data-sampler-mute="${id}" aria-pressed="${sampler.muted}">${sampler.muted ? 'UNMUTE' : 'MUTE'}</button>
+                    <button type="button" class="small sampler-mode-control ${sampler.solo ? 'is-active' : ''}" data-sampler-solo="${id}" aria-pressed="${sampler.solo}">SOLO</button>
+                    <button type="button" class="small sampler-mode-control ${sampler.looping ? 'is-active' : ''}" data-sampler-loop="${id}" ${disabled} aria-pressed="${sampler.looping}">LOOP</button>
+                    <button type="button" class="small sampler-transform-button" disabled title="Reverse is not available in the native sampler">REVERSE</button>
+                    <button type="button" class="small sampler-transform-button" disabled title="Normalize is not available in the native sampler">NORMALIZE</button>
+                </div>
+            </div>
+        </article>`;
+    }).join('');
+    window.AionSamplerKeys = samplerKeys;
     window.AionSyncMarkup = snapshot => {
         state.syncEnabled=snapshot.syncMode!==0;state.bars=snapshot.syncBars;state.timeSig={num:snapshot.syncNum};
         SyncMarkup.renderTimelineMarkers();
