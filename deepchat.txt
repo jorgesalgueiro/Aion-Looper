@@ -1,11 +1,10 @@
-AUTHOR: independent audit (25 December 2026 UTC)
+AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
 TASK TYPE: implementation
-FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
-SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus accepted drone-stem candidate
-ACTIVE ASSIGNMENT: Extend the shared RECORD MASTER / EXP ALL transaction to write sample-aligned DRY/WET stems for each active committed native sampler track at admission, reusing the existing sampler audio pass and bounded inventory without new DSP or live-sound changes.
+FEATURE IDENTITY: Sampler regular track FX chain with Reverse and shared loop-track UI and controls
+ACTIVE ASSIGNMENT: After guarded acceptance and push of HEAD 74d5e793e9b83a85787816dd47c7a6b0f47bbe26 plus the sampler-stem slice, implement the owner-approved sampler regular effects chain per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt. Reuse regular loop-track chain-letter ordering, colored effect hyperlinks and checkboxes, FX, CHAIN PRESET, FULL and global presets, named per-sampler Effects Controls tabs with back-to-source navigation, and regular non-destructive chain Reverse while preserving the existing destructive sample Reverse. Route through shared native effect kernels and shared GUI/CLI/state owners, and integrate actual pre-FX DRY and post-FX WET sampler stem taps so EXP ALL stems are no longer identical placeholders when FX are present. Keep one writer, exact scaled evidence, fresh independent audio/state/concurrency review and guarded publish.
 ACCEPTANCE CHECKLIST:
-- Existing input 0, loop and drone strips remain exact and Windows/Linux 64/128 regressions stay green
-- Sampler stems derive from the existing native sampler pass with exact oracle alignment and documented tap policy
-- Stable sampler identities/paths, explicit overwrite, rollback, cancel and device-release cleanup are covered
-- No audio-callback allocation, I/O or live sound/saved-state change
-- Deterministic validation and fresh independent audio/state/concurrency audit pass
+- Sampler chain UI reuses regular loop-track controls and determines effect order and membership, with isolated sampler targets, presets and back navigation.
+- Regular effects including non-destructive chain Reverse process stereo sampler audio through shared native kernels while preserving the existing destructive sample Reverse and legacy project loading.
+- GUI and CLI share the validated native command and state path, and chain and full presets roundtrip with atomic rejection of invalid requests.
+- EXP ALL sampler DRY and WET stems tap before and after the actual sampler FX chain and remain sample-aligned inside the existing atomic RECORD MASTER transaction, with no permanent identical placeholder pair.
+- Retain bounded callback work and zero callback allocation/free, run focused affected Windows and Linux 64/128 audio, state, GUI, CLI and export regressions, then obtain fresh independent review before guarded push.

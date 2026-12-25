@@ -411,7 +411,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                 masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),
                 masterDroneStemWetLeft.data(),masterDroneStemWetRight.data())
             : drones->render(frame);
-        const auto samplerSample = samplers->render(frame);
+        const auto samplerStemMask=masterRecorder.activeSamplerStemMask();
+        const auto samplerSample = samplerStemMask
+            ? samplers->renderWithStems(frame,samplerStemMask,
+                masterSamplerStemDryLeft.data(),masterSamplerStemDryRight.data(),
+                masterSamplerStemWetLeft.data(),masterSamplerStemWetRight.data())
+            : samplers->render(frame);
         const float droneLeft = droneSample.left + samplerSample.left;
         const float droneRight = droneSample.right + samplerSample.right;
         for (int c = 0; c < count; ++c) {
@@ -454,7 +459,9 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
             masterLoopStemDryLeft.data(),masterLoopStemDryRight.data(),
             masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),
             masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),
-            masterDroneStemWetLeft.data(),masterDroneStemWetRight.data(),frame);
+            masterDroneStemWetLeft.data(),masterDroneStemWetRight.data(),
+            masterSamplerStemDryLeft.data(),masterSamplerStemDryRight.data(),
+            masterSamplerStemWetLeft.data(),masterSamplerStemWetRight.data(),frame);
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;

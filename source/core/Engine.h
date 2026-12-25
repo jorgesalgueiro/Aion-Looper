@@ -379,16 +379,25 @@ public:
     bool startMasterRecord(std::uint64_t token,LoopTrackMask loopStems,DroneStemMask droneStems) noexcept {
         return masterRecorder.enqueueStart(token,generation(),loopStems,droneStems);
     }
+    bool startMasterRecord(std::uint64_t token,LoopTrackMask loopStems,DroneStemMask droneStems,
+                           SamplerStemMask samplerStems) noexcept {
+        return masterRecorder.enqueueStart(token,generation(),loopStems,droneStems,samplerStems);
+    }
     bool prepareMasterRecordLoopStems(LoopTrackMask loopStems) {
         return masterRecorder.prepareLoopStems(loopStems);
     }
     bool prepareMasterRecordDroneStems(DroneStemMask droneStems) {
         return masterRecorder.prepareDroneStems(droneStems);
     }
+    bool prepareMasterRecordSamplerStems(SamplerStemMask samplerStems) {
+        return masterRecorder.prepareSamplerStems(samplerStems);
+    }
     void discardPreparedMasterRecordLoopStems() noexcept { masterRecorder.discardPreparedLoopStems(); }
     void discardPreparedMasterRecordDroneStems() noexcept { masterRecorder.discardPreparedDroneStems(); }
+    void discardPreparedMasterRecordSamplerStems() noexcept { masterRecorder.discardPreparedSamplerStems(); }
     void retireMasterRecordLoopStems(std::uint64_t token) noexcept { masterRecorder.retireLoopStems(token); }
     void retireMasterRecordDroneStems(std::uint64_t token) noexcept { masterRecorder.retireDroneStems(token); }
+    void retireMasterRecordSamplerStems(std::uint64_t token) noexcept { masterRecorder.retireSamplerStems(token); }
     void retireMasterRecordStems(std::uint64_t token) noexcept { masterRecorder.retireStems(token); }
     void noteMasterRecordEvent(const MasterRecordEvent& event) noexcept { masterRecorder.noteEvent(event); }
     bool stopMasterRecord(std::uint64_t token) noexcept { return masterRecorder.enqueueStop(token,generation()); }
@@ -420,6 +429,22 @@ public:
         return masterRecorder.drainAllWithDroneStems(left,right,dryLeft,dryRight,wetLeft,wetRight,
             loopDryLeft,loopDryRight,loopWetLeft,loopWetRight,loopSlots,
             droneDryLeft,droneDryRight,droneWetLeft,droneWetRight,droneSlots,capacity,frames);
+    }
+    bool drainMasterRecordWithAllStems(float* left,float* right,float* dryLeft,float* dryRight,
+            float* wetLeft,float* wetRight,
+            float* const* loopDryLeft,float* const* loopDryRight,
+            float* const* loopWetLeft,float* const* loopWetRight,
+            unsigned loopSlots,
+            float* const* droneDryLeft,float* const* droneDryRight,
+            float* const* droneWetLeft,float* const* droneWetRight,
+            unsigned droneSlots,
+            float* const* samplerDryLeft,float* const* samplerDryRight,
+            float* const* samplerWetLeft,float* const* samplerWetRight,
+            unsigned samplerSlots,unsigned capacity,unsigned& frames) noexcept {
+        return masterRecorder.drainAllWithDroneAndSamplerStems(left,right,dryLeft,dryRight,wetLeft,wetRight,
+            loopDryLeft,loopDryRight,loopWetLeft,loopWetRight,loopSlots,
+            droneDryLeft,droneDryRight,droneWetLeft,droneWetRight,droneSlots,
+            samplerDryLeft,samplerDryRight,samplerWetLeft,samplerWetRight,samplerSlots,capacity,frames);
     }
     void discardMasterRecord() noexcept { masterRecorder.discard(); }
     std::uint64_t availableMasterRecord() const noexcept { return masterRecorder.available(); }
@@ -809,6 +834,10 @@ private:
     // Audio-owned EXP ALL drone stem tap scratch, filled only for selected drones.
     std::array<float,droneCapacity> masterDroneStemDryLeft{},masterDroneStemDryRight{};
     std::array<float,droneCapacity> masterDroneStemWetLeft{},masterDroneStemWetRight{};
+    // Audio-owned EXP ALL sampler stem tap scratch, filled only for selected samplers.
+    static_assert(samplerCapacity <= samplerStemTrackCapacity);
+    std::array<float,samplerCapacity> masterSamplerStemDryLeft{},masterSamplerStemDryRight{};
+    std::array<float,samplerCapacity> masterSamplerStemWetLeft{},masterSamplerStemWetRight{};
     SpscQueue<LoopBank::LoadRequest*,2> loadRequests; // Message owner -> audio adoption.
     void clearPendingLoads() noexcept; // Stopped lifecycle only.
     bool exportOutstanding=false; // Message thread only, retained across prepare.

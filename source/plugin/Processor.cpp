@@ -1565,6 +1565,10 @@ juce::File masterRecordDroneStemTarget(const juce::File& master,unsigned droneId
     return master.getParentDirectory().getChildFile(master.getFileNameWithoutExtension()
         +".drone"+juce::String(static_cast<int>(droneId))+"-"+tap+".wav");
 }
+juce::File masterRecordSamplerStemTarget(const juce::File& master,unsigned samplerId,const char* tap){
+    return master.getParentDirectory().getChildFile(master.getFileNameWithoutExtension()
+        +".sampler"+juce::String(static_cast<int>(samplerId))+"-"+tap+".wav");
+}
 bool audibleCommittedLoopForMasterStem(const aion::LoopView& loop){
     if(!loop.length||!loop.waveformId)return false;
     switch(loop.state){
@@ -1584,6 +1588,12 @@ bool activeDroneForMasterStem(const aion::DroneRenderSettings& drone){
     // intent until their grid boundary; a stop request clears it immediately,
     // so stopping/stopped drones are excluded like stopped loops.
     return drone.playing;
+}
+bool activeSamplerForMasterStem(bool playing,bool hasCommittedClip){
+    // The message-owned sampler model publishes the latest transport intent and
+    // the immutable committed clip identity. A stopped/empty Sampler is
+    // excluded; an armed start is the native sampler's immediate play intent.
+    return playing&&hasCommittedClip;
 }
 } // namespace
 bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
@@ -1943,8 +1953,9 @@ juce::Array<juce::var> AionProcessor::masterRecordStemSnapshot() const{
         auto* object=new juce::DynamicObject();
         if(output.loopStem)object->setProperty("trackId",static_cast<int>(output.trackId));
         else if(output.droneStem)object->setProperty("droneId",static_cast<int>(output.trackId));
+        else if(output.samplerStem)object->setProperty("samplerId",static_cast<int>(output.trackId));
         else object->setProperty("inputId",static_cast<int>(aion::primaryInputId));
-        const bool dry=output.loopStem||output.droneStem?output.dryTap:i==inputDryOutput;
+        const bool dry=output.loopStem||output.droneStem||output.samplerStem?output.dryTap:i==inputDryOutput;
         object->setProperty("tap",dry?"dry":"wet");
         object->setProperty("path",output.path);
         stems.add(juce::var(object));
@@ -1972,6 +1983,7 @@ bool AionProcessor::beginMasterRecordChooser(std::uint32_t generation,juce::Stri
     masterRecordGeneration=generation;
     masterRecordLoopMask=0;masterRecordLoopTrackCount=0;
     masterRecordDroneMask=0;masterRecordDroneTrackCount=0;
+    masterRecordSamplerMask=0;masterRecordSamplerTrackCount=0;
     masterRecordOutputs.resize(3);
     masterRecordChunkLeft.resize(3);masterRecordChunkRight.resize(3);
     for(auto& output:masterRecordOutputs){output.path.clear();output.target=juce::File();}
@@ -2055,17 +2067,22 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         return fail("RECORD MASTER destination folder does not exist");
     if(target.existsAsFile()&&!overwriteAuthorized)
         return fail("RECORD MASTER destination exists; authorize overwrite");
-    // EXP ALL loop/drone slices: capture only committed loop tracks and active
-    // committed drone tracks at admission. Loop dry/wet taps ignore loop
-    // fader/pan/mute/solo; drone dry/wet reuse the existing native per-drone
-    // pre-FX/post-FX bus taps (their existing pre-FX volume/pan/mute controls
-    // remain part of that bus, unlike post-FX loop fader/pan/mute).
+    // EXP ALL loop/drone/sampler slices: capture only committed loop tracks,
+    // active committed drone tracks and active committed native sampler tracks
+    // at admission. Loop dry/wet taps ignore loop fader/pan/mute/solo; drone
+    // dry/wet reuse the existing native per-drone pre-FX/post-FX bus taps (their
+    // existing pre-FX volume/pan/mute controls remain part of that bus); sampler
+    // dry/wet reuse the existing native sampler voice pass with its documented
+    // pre-gain/pan/mute/solo source-bus tap policy.
     aion::LoopTrackMask loopMask=0;
     std::array<unsigned,aion::loopTrackMaskCount> loopTracks{};
     unsigned loopTrackCount=0;
     aion::DroneStemMask droneMask=0;
     std::array<unsigned,aion::droneCapacity> droneTracks{};
     unsigned droneTrackCount=0;
+    aion::SamplerStemMask samplerMask=0;
+    std::array<unsigned,aion::samplerCapacity> samplerTracks{};
+    unsigned samplerTrackCount=0;
     {
         std::lock_guard guard(midiSettingsMutex);
         aion::EngineView view{};
@@ -2083,11 +2100,18 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
             droneMask|=(aion::DroneStemMask{1}<<id);
             droneTracks[droneTrackCount++]=id;
         }
+        for(unsigned id=0;id<aion::samplerCapacity;++id){
+            if(!activeSamplerForMasterStem(samplerSession.samplers[id].playing,
+                    engine.samplerBank().hasAdoptedClip(id)))continue;
+            samplerMask|=(aion::SamplerStemMask{1}<<id);
+            samplerTracks[samplerTrackCount++]=id;
+        }
     }
     const std::size_t loopStart=3;
     const std::size_t droneStart=loopStart+static_cast<std::size_t>(loopTrackCount)*2;
+    const std::size_t samplerStart=droneStart+static_cast<std::size_t>(droneTrackCount)*2;
     std::vector<juce::File> targets;
-    targets.reserve(droneStart+static_cast<std::size_t>(droneTrackCount)*2);
+    targets.reserve(samplerStart+static_cast<std::size_t>(samplerTrackCount)*2);
     targets.push_back(target);
     targets.push_back(masterRecordStemTarget(target,"dry"));
     targets.push_back(masterRecordStemTarget(target,"wet"));
@@ -2099,10 +2123,15 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         targets.push_back(masterRecordDroneStemTarget(target,droneTracks[n],"dry"));
         targets.push_back(masterRecordDroneStemTarget(target,droneTracks[n],"wet"));
     }
+    for(unsigned n=0;n<samplerTrackCount;++n){
+        targets.push_back(masterRecordSamplerStemTarget(target,samplerTracks[n],"dry"));
+        targets.push_back(masterRecordSamplerStemTarget(target,samplerTracks[n],"wet"));
+    }
     for(std::size_t i=1;i<targets.size();++i){
         const bool loopStem=i>=loopStart&&i<droneStart;
-        const bool droneStem=i>=droneStart;
-        const char* kind=droneStem?"drone":(loopStem?"loop":"input");
+        const bool droneStem=i>=droneStart&&i<samplerStart;
+        const bool samplerStem=i>=samplerStart;
+        const char* kind=samplerStem?"sampler":(droneStem?"drone":(loopStem?"loop":"input"));
         if(targets[i].isDirectory()||!targets[i].getParentDirectory().isDirectory()){
             const juce::String message=juce::String("RECORD MASTER ")+kind+" stem destination folder does not exist";
             return fail(message.toRawUTF8());
@@ -2118,6 +2147,7 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
     const auto abortAdmission=[this]{
         engine.discardPreparedMasterRecordLoopStems();
         engine.discardPreparedMasterRecordDroneStems();
+        engine.discardPreparedMasterRecordSamplerStems();
         discardMasterRecordOutputs();
         masterRecordState=MasterRecordState::failed;
     };
@@ -2130,34 +2160,41 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
             abortAdmission();
             return fail("RECORD MASTER unavailable: previous drone stem audio is still stopping");
         }
+        if(samplerMask&&!engine.prepareMasterRecordSamplerStems(samplerMask)){
+            abortAdmission();
+            return fail("RECORD MASTER unavailable: previous sampler stem audio is still stopping");
+        }
         masterRecordOutputs.resize(targets.size());
         masterRecordChunkLeft.resize(targets.size());
         masterRecordChunkRight.resize(targets.size());
         for(std::size_t i=0;i<masterRecordOutputs.size();++i){
             auto& output=masterRecordOutputs[i];
             const bool loopStem=i>=loopStart&&i<droneStart;
-            const bool droneStem=i>=droneStart;
-            const std::size_t stemIndex=loopStem?i-loopStart:(droneStem?i-droneStart:0);
+            const bool droneStem=i>=droneStart&&i<samplerStart;
+            const bool samplerStem=i>=samplerStart;
+            const std::size_t stemIndex=loopStem?i-loopStart:(droneStem?i-droneStart:(samplerStem?i-samplerStart:0));
             output.loopStem=loopStem;
             output.droneStem=droneStem;
-            output.dryTap=(loopStem||droneStem)?(stemIndex%2==0):(i==inputDryOutput);
-            output.trackId=loopStem?loopTracks[stemIndex/2]:(droneStem?droneTracks[stemIndex/2]:0);
+            output.samplerStem=samplerStem;
+            output.dryTap=(loopStem||droneStem||samplerStem)?(stemIndex%2==0):(i==inputDryOutput);
+            output.trackId=loopStem?loopTracks[stemIndex/2]:(droneStem?droneTracks[stemIndex/2]:
+                (samplerStem?samplerTracks[stemIndex/2]:0));
             output.target=targets[i];
             output.path=targets[i].getFullPathName();
             output.temp=std::make_unique<juce::TemporaryFile>(targets[i]);
             if(output.temp->getFile()==juce::File{}){
                 abortAdmission();
+                const char* kind=samplerStem?"sampler":(droneStem?"drone":(loopStem?"loop":"input"));
                 const juce::String message=i==masterOutput?"RECORD MASTER failed: destination is not writable":
-                    juce::String("RECORD MASTER failed: ")+(droneStem?"drone":(loopStem?"loop":"input"))
-                        +" stem destination is not writable";
+                    juce::String("RECORD MASTER failed: ")+kind+" stem destination is not writable";
                 return fail(message.toRawUTF8());
             }
             output.writer=std::make_unique<aion::WavFloat32StreamWriter>();
             if(!output.writer->open(output.temp->getFile().getFullPathName().toStdString(),rate)){
                 abortAdmission();
+                const char* kind=samplerStem?"sampler":(droneStem?"drone":(loopStem?"loop":"input"));
                 const juce::String message=i==masterOutput?"RECORD MASTER failed: could not open the destination":
-                    juce::String("RECORD MASTER failed: could not open the ")+(droneStem?"drone":(loopStem?"loop":"input"))
-                        +" stem destination";
+                    juce::String("RECORD MASTER failed: could not open the ")+kind+" stem destination";
                 return fail(message.toRawUTF8());
             }
             masterRecordChunkLeft[i].assign(16384,0.0f);
@@ -2166,7 +2203,7 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         auto token=++masterRecordToken;
         if(!token)token=++masterRecordToken;
         engine.discardMasterRecord();
-        if(!engine.startMasterRecord(token,loopMask,droneMask)){
+        if(!engine.startMasterRecord(token,loopMask,droneMask,samplerMask)){
             abortAdmission();return fail("RECORD MASTER unavailable: audio start queue is full");
         }
         masterRecordToken=token;
@@ -2179,6 +2216,9 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         masterRecordDroneMask=droneMask;
         masterRecordDroneTracks=droneTracks;
         masterRecordDroneTrackCount=droneTrackCount;
+        masterRecordSamplerMask=samplerMask;
+        masterRecordSamplerTracks=samplerTracks;
+        masterRecordSamplerTrackCount=samplerTrackCount;
         masterRecordFrames=0;
         masterRecordStartFrame=0;
         masterRecordAudioStopped=false;
@@ -2189,7 +2229,9 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
             +(loopTrackCount?juce::String(" + ")+juce::String(static_cast<int>(loopTrackCount))
                 +" loop track DRY/WET stem pairs":"")
             +(droneTrackCount?juce::String(" + ")+juce::String(static_cast<int>(droneTrackCount))
-                +" drone DRY/WET stem pairs":"");
+                +" drone DRY/WET stem pairs":"")
+            +(samplerTrackCount?juce::String(" + ")+juce::String(static_cast<int>(samplerTrackCount))
+                +" sampler DRY/WET stem pairs":"");
         startTimer(25);
         return true;
     } catch(...) {
@@ -2217,6 +2259,7 @@ void AionProcessor::abortMasterRecord(const juce::String& status,bool userCancel
     masterRecordCancelRequested=true;
     engine.discardPreparedMasterRecordLoopStems();
     engine.discardPreparedMasterRecordDroneStems();
+    engine.discardPreparedMasterRecordSamplerStems();
     engine.retireMasterRecordStems(masterRecordToken);
     discardMasterRecordOutputs();
     masterRecordChooserOpen=false;
@@ -2263,6 +2306,19 @@ bool AionProcessor::drainMasterRecordWriter(){
         droneWetLeft[slot]=masterRecordChunkLeft[wetIndex].data();
         droneWetRight[slot]=masterRecordChunkRight[wetIndex].data();
     }
+    const auto samplerStart=droneStart+static_cast<std::size_t>(droneSlots)*2;
+    if(masterRecordOutputs.size()<samplerStart)return false;
+    std::array<float*,aion::samplerStemTrackCapacity> samplerDryLeft{},samplerDryRight{},
+        samplerWetLeft{},samplerWetRight{};
+    const auto samplerSlots=masterRecordSamplerTrackCount;
+    if(samplerSlots&&masterRecordOutputs.size()<samplerStart+static_cast<std::size_t>(samplerSlots)*2)return false;
+    for(unsigned slot=0;slot<samplerSlots;++slot){
+        const auto dryIndex=samplerStart+static_cast<std::size_t>(slot)*2,wetIndex=dryIndex+1;
+        samplerDryLeft[slot]=masterRecordChunkLeft[dryIndex].data();
+        samplerDryRight[slot]=masterRecordChunkRight[dryIndex].data();
+        samplerWetLeft[slot]=masterRecordChunkLeft[wetIndex].data();
+        samplerWetRight[slot]=masterRecordChunkRight[wetIndex].data();
+    }
     for(;;){
         auto available=engine.availableMasterRecord();
         if(!available)return true;
@@ -2275,6 +2331,8 @@ bool AionProcessor::drainMasterRecordWriter(){
                 loopSlots,
                 droneDryLeft.data(),droneDryRight.data(),droneWetLeft.data(),droneWetRight.data(),
                 droneSlots,
+                samplerDryLeft.data(),samplerDryRight.data(),samplerWetLeft.data(),samplerWetRight.data(),
+                samplerSlots,
                 static_cast<unsigned>(masterRecordChunkLeft[masterOutput].size()),frames)||!frames)return true;
         for(std::size_t i=0;i<masterRecordOutputs.size();++i){
             if(!masterRecordOutputs[i].writer->append(masterRecordChunkLeft[i].data(),
@@ -2293,6 +2351,7 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord(output.loopStem
                 ?"RECORD MASTER failed: loop stem frame count mismatch":
                 output.droneStem?"RECORD MASTER failed: drone stem frame count mismatch":
+                output.samplerStem?"RECORD MASTER failed: sampler stem frame count mismatch":
                 "RECORD MASTER failed: input stem frame count mismatch");
             return;
         }
@@ -2321,6 +2380,11 @@ void AionProcessor::finishMasterRecordWriter(){
         abortMasterRecord("RECORD MASTER failed: could not finalize the drone stem WAV header");
         return;
     }
+    if(masterRecordFailureInjection.load(std::memory_order_acquire)==11){
+        masterRecordFailureInjection.store(0,std::memory_order_release);
+        abortMasterRecord("RECORD MASTER failed: could not finalize the sampler stem WAV header");
+        return;
+    }
     const auto overwriteAllowed=[&](std::size_t i){
         return i==masterOutput?masterRecordOverwrite:masterRecordStemOverwrite;
     };
@@ -2331,6 +2395,7 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: destination appeared during recording":
                 output.loopStem?"RECORD MASTER failed: loop stem destination appeared during recording":
                 output.droneStem?"RECORD MASTER failed: drone stem destination appeared during recording":
+                output.samplerStem?"RECORD MASTER failed: sampler stem destination appeared during recording":
                 "RECORD MASTER failed: input stem destination appeared during recording");
             return;
         }
@@ -2341,6 +2406,7 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: could not write the WAV file":
                 output.loopStem?"RECORD MASTER failed: could not write the loop stem WAV file":
                 output.droneStem?"RECORD MASTER failed: could not write the drone stem WAV file":
+                output.samplerStem?"RECORD MASTER failed: could not write the sampler stem WAV file":
                 "RECORD MASTER failed: could not write the input stem WAV file");
             return;
         }
@@ -2366,6 +2432,7 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: destination appeared during recording":
                 output.loopStem?"RECORD MASTER failed: loop stem destination appeared during recording":
                 output.droneStem?"RECORD MASTER failed: drone stem destination appeared during recording":
+                output.samplerStem?"RECORD MASTER failed: sampler stem destination appeared during recording":
                 "RECORD MASTER failed: input stem destination appeared during recording");
             return;
         }
@@ -2399,11 +2466,19 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord("RECORD MASTER failed: could not publish the drone stem WAV file");
             return;
         }
+        if(masterRecordFailureInjection.load(std::memory_order_acquire)==12&&output.samplerStem
+            &&output.dryTap){
+            masterRecordFailureInjection.store(0,std::memory_order_release);
+            rollback();
+            abortMasterRecord("RECORD MASTER failed: could not publish the sampler stem WAV file");
+            return;
+        }
         if(!output.temp->overwriteTargetFileWithTemporary()){
             rollback();
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: could not publish the WAV file":
                 output.loopStem?"RECORD MASTER failed: could not publish the loop stem WAV file":
                 output.droneStem?"RECORD MASTER failed: could not publish the drone stem WAV file":
+                output.samplerStem?"RECORD MASTER failed: could not publish the sampler stem WAV file":
                 "RECORD MASTER failed: could not publish the input stem WAV file");
             return;
         }
@@ -2420,7 +2495,9 @@ void AionProcessor::finishMasterRecordWriter(){
         +(masterRecordLoopTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordLoopTrackCount))
             +" loop track DRY/WET stem pairs":"")
         +(masterRecordDroneTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordDroneTrackCount))
-            +" drone DRY/WET stem pairs":"");
+            +" drone DRY/WET stem pairs":"")
+        +(masterRecordSamplerTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordSamplerTrackCount))
+            +" sampler DRY/WET stem pairs":"");
     masterRecordCancelRequested=false;
 }
 void AionProcessor::serviceMasterRecord(){
@@ -2450,6 +2527,8 @@ void AionProcessor::serviceMasterRecord(){
                             +" loop track DRY/WET stem pairs":"")
                         +(masterRecordDroneTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordDroneTrackCount))
                             +" drone DRY/WET stem pairs":"")
+                        +(masterRecordSamplerTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordSamplerTrackCount))
+                            +" sampler DRY/WET stem pairs":"")
                         +"): "+masterRecordOutputs[masterOutput].target.getFileName();
                 }
                 break;

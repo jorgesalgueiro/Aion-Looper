@@ -5488,6 +5488,523 @@ static void droneMasterStemProcessorTests(int block){
     p.reset();
     masterCheck(root.deleteRecursively(),"drone stem temp cleanup");
 }
+static void samplerMasterStemProcessorTests(int block){
+    using namespace aion;
+    masterCheck(block==64||block==128,"sampler master stem block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-sampler-master-stems-"+juce::Uuid().toString());
+    masterCheck(root.createDirectory().wasOk(),"sampler master stem temp directory");
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+        root.getChildFile("recovery"));
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::AudioBuffer<float> flush(2,0);
+    juce::MidiBuffer midi;
+    p->processBlock(flush,midi);midi.clear();
+    auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto call=[&](const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        juce::var value(object);
+        build(*object);
+        return p->request({value});
+    };
+    const auto initial=snapshot();
+    const auto generation=initial.getProperty("generation",{});
+    auto stamp=[&](juce::DynamicObject& object){
+        object.setProperty("generation",generation);
+        object.setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis()+4000));
+    };
+    auto setParameter=[&](const char* id,double value){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","setParameter");
+            object.setProperty("id",id);
+            object.setProperty("value",value);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"sampler master stem parameter");
+        return reply;
+    };
+    auto samplerCommand=[&](const char* action,unsigned id,juce::var value={}){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","sampler");
+            object.setProperty("action",action);
+            object.setProperty("id",static_cast<int>(id));
+            if(!value.isVoid())object.setProperty("value",std::move(value));
+            stamp(object);
+        });
+    };
+    auto loadClip=[&](unsigned id,const juce::File& file){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","sampler");
+            object.setProperty("action","load");
+            object.setProperty("id",static_cast<int>(id));
+            object.setProperty("path",file.getFullPathName());
+            stamp(object);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+            reply.getProperty("error",{}).toString().toRawUTF8());
+        return reply;
+    };
+    auto droneCommand=[&](const char* action,unsigned id){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","drone");
+            object.setProperty("action",action);
+            object.setProperty("id",static_cast<int>(id));
+            stamp(object);
+        });
+    };
+    auto waitState=[&](const char* wanted,const char* why,bool audioFlush=false){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            if(audioFlush){p->processBlock(flush,midi);midi.clear();}
+            observed=snapshot();
+            const auto state=observed.getProperty("masterRecordState",{}).toString();
+            if(state==wanted)return observed;
+            if(state=="failed"&&juce::String(wanted)!="failed")
+                masterCheck(false,(juce::String(why)+": state failed").toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+        return observed;
+    };
+    auto startTake=[&](const juce::File& target,bool overwrite=false){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",target.getFullPathName());
+            if(overwrite)object.setProperty("overwrite",true);
+            object.setProperty("generation",generation);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+            reply.getProperty("error",{}).toString().toRawUTF8());
+        return reply;
+    };
+    auto stopTakeRequest=[&]{
+        auto reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"sampler master take stop accepted");
+        return reply;
+    };
+    auto stopTake=[&]{
+        (void)stopTakeRequest();
+        p->processBlock(flush,midi);midi.clear();
+        return waitState("saved","sampler master take finalizes");
+    };
+    auto processBlocks=[&](int frames,bool watchAllocation){
+        for(int n=0;n<frames;n+=block){
+            audio.clear();
+           #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+            if(watchAllocation){
+                const auto before=operations;watching=true;
+                p->processBlock(audio,midi);watching=false;midi.clear();
+                masterCheck(operations==before,"sampler master stems zero callback allocation/free");
+            }else{p->processBlock(audio,midi);midi.clear();}
+           #else
+            (void)watchAllocation;p->processBlock(audio,midi);midi.clear();
+           #endif
+        }
+    };
+    auto pumpUnwatched=[&](int frames){
+        for(int n=0;n<frames;n+=block){
+            audio.clear();p->processBlock(audio,midi);midi.clear();
+        }
+    };
+    auto decodeStem=[&](const juce::File& file,int frames,const char* why){
+        const auto bytes=readMasterFile(file);
+        WavData decoded;
+        masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            8000.0,static_cast<std::uint32_t>(frames),decoded)==WavDecodeStatus::ok,why);
+        masterCheck(decoded.channels==2&&decoded.left.size()==static_cast<std::size_t>(frames)
+            &&decoded.right.size()==static_cast<std::size_t>(frames),why);
+        return decoded;
+    };
+    auto stemFile=[&](const juce::var& observed,const char* key,unsigned id,const char* tap){
+        auto* list=observed.getProperty("masterRecordStems",{}).getArray();
+        if(!list)return juce::File{};
+        for(const auto& entry:*list){
+            const auto value=entry.getProperty(key,{});
+            if(!value.isVoid()&&static_cast<unsigned>(static_cast<int>(value))==id
+                &&entry.getProperty("tap",{}).toString()==tap)
+                return juce::File(entry.getProperty("path",{}).toString());
+        }
+        return juce::File{};
+    };
+    auto energy=[&](const WavData& data){
+        double total=0;
+        for(std::size_t i=0;i<data.left.size();++i)
+            total+=std::abs(static_cast<double>(data.left[i]))
+                +std::abs(static_cast<double>(data.right[i]));
+        return total;
+    };
+    auto makeClip=[&](std::size_t frames,float start,float step){
+        std::vector<float> left(frames),right(frames);
+        for(std::size_t i=0;i<frames;++i){
+            left[i]=start+step*std::sin(static_cast<float>(i)*0.19f);
+            right[i]=-start*0.7f+step*std::cos(static_cast<float>(i)*0.13f);
+        }
+        return std::pair<std::vector<float>,std::vector<float>>{std::move(left),std::move(right)};
+    };
+    const auto clipA=makeClip(73,0.23f,0.17f);
+    const auto clipB=makeClip(53,-0.31f,0.11f);
+    const auto clipAFile=root.getChildFile("clip-a.wav");
+    const auto clipBFile=root.getChildFile("clip-b.wav");
+    {
+        const auto wavA=encodeWav(clipA.first,clipA.second,8000.0,2,WavEncoding::float32);
+        masterCheck(clipAFile.replaceWithData(wavA.data(),wavA.size()),"sampler clip A written");
+        const auto wavB=encodeWav(clipB.first,clipB.second,8000.0,2,WavEncoding::float32);
+        masterCheck(clipBFile.replaceWithData(wavB.data(),wavB.size()),"sampler clip B written");
+    }
+    setParameter("syncMode",0.0);
+    setParameter("masterGain",1.0);
+    pumpUnwatched(8*block); // Drain the initial sampler control publication.
+    // Take 1: one active committed sampler. DRY/WET are the identical native
+    // per-track source bus before gain/pan/mute/solo; master is its performed
+    // hard-left monophonic fold at volume 1.0.
+    masterCheck(static_cast<bool>(loadClip(0,clipAFile).getProperty("ok",{})),"sampler0 clip A loads");
+    masterCheck(static_cast<bool>(samplerCommand("volume",0,1.0).getProperty("ok",{})),"sampler0 volume");
+    masterCheck(static_cast<bool>(samplerCommand("pan",0,0.0).getProperty("ok",{})),"sampler0 pan");
+    pumpUnwatched(16*block);
+    masterCheck(static_cast<bool>(samplerCommand("play",0).getProperty("ok",{})),"sampler0 play");
+    const auto exactTarget=root.getChildFile("sampler-exact.wav");
+    startTake(exactTarget,false);
+    const auto exactActive=waitState("recording","sampler exact take records",true);
+    auto* exactActiveStems=exactActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(exactActiveStems&&exactActiveStems->size()==4,
+        "active sampler snapshot exposes input and one sampler stem pair");
+    masterCheck(stemFile(exactActive,"samplerId",0,"dry")==root.getChildFile("sampler-exact.sampler0-dry.wav")
+        &&stemFile(exactActive,"samplerId",0,"wet")==root.getChildFile("sampler-exact.sampler0-wet.wav"),
+        "sampler stem stable samplerId/tap identities and derived sibling paths");
+    masterCheck(stemFile(exactActive,"samplerId",1,"dry")==juce::File{},
+        "inactive sampler is excluded from stem entries");
+    const int exactFrames=20*block;
+    processBlocks(exactFrames,true);
+    const auto exactSaved=stopTake();
+    masterCheck(stemFile(exactSaved,"samplerId",0,"dry").existsAsFile()
+        &&stemFile(exactSaved,"samplerId",0,"wet").existsAsFile(),
+        "saved snapshot retains sampler stem paths");
+    masterCheck(exactSaved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "sampler DRY/WET stem pairs"),"saved status reports sampler stem pairs");
+    const auto exactMaster=decodeStem(exactTarget,exactFrames,"sampler exact master decodes");
+    const auto exactDry=decodeStem(root.getChildFile("sampler-exact.sampler0-dry.wav"),exactFrames,
+        "sampler exact dry stem decodes");
+    const auto exactWet=decodeStem(root.getChildFile("sampler-exact.sampler0-wet.wav"),exactFrames,
+        "sampler exact wet stem decodes");
+    for(int i=0;i<exactFrames;++i){
+        const auto sourceIndex=static_cast<std::size_t>(i)%clipA.first.size();
+        const auto index=static_cast<std::size_t>(i);
+        masterCheck(exactDry.left[index]==clipA.first[sourceIndex]
+            &&exactDry.right[index]==clipA.second[sourceIndex]
+            &&exactWet.left[index]==clipA.first[sourceIndex]
+            &&exactWet.right[index]==clipA.second[sourceIndex],
+            "sampler dry/wet stems exactly match the native source-bus oracle");
+        const auto expectedLeft=static_cast<float>(
+            static_cast<double>(clipA.first[sourceIndex])+static_cast<double>(clipA.second[sourceIndex]));
+        masterCheck(exactMaster.left[index]==expectedLeft&&exactMaster.right[index]==0.0f,
+            "sampler master equals the aligned performed hard-left output");
+    }
+    masterCheck(energy(exactDry)>0&&energy(exactWet)>0&&exactDry.left==exactWet.left
+        &&exactDry.right==exactWet.right,"sampler dry/wet pair is audible and source-identical");
+    // Combined existing drone strip + sampler strip: stable array order after
+    // input/loop/drone groups and exact sampler oracle beside a live drone bus.
+    masterCheck(static_cast<bool>(samplerCommand("stop",0).getProperty("ok",{})),"sampler0 stops for combined take");
+    pumpUnwatched(16*block);
+    masterCheck(static_cast<bool>(call([&](juce::DynamicObject& object){
+        object.setProperty("operation","drone");
+        object.setProperty("action","param");
+        object.setProperty("id",0);
+        object.setProperty("key","release");
+        object.setProperty("value",0.01);
+        stamp(object);
+    }).getProperty("ok",{})),"combined drone short release");
+    masterCheck(static_cast<bool>(droneCommand("play",0).getProperty("ok",{})),"combined drone play");
+    bool dronePlaying=false;
+    for(unsigned n=0;n<20000&&!dronePlaying;++n){
+        pumpUnwatched(block);
+        const auto observed=snapshot();
+        const auto drones=observed.getProperty("drones",{});
+        if(drones.isArray()&&drones.size()>0
+            &&drones[0].getProperty("state",{}).toString()=="playing")dronePlaying=true;
+        if(!dronePlaying)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    masterCheck(dronePlaying,"combined drone reaches playing");
+    masterCheck(static_cast<bool>(samplerCommand("play",0).getProperty("ok",{})),"combined sampler0 play");
+    const auto combinedTarget=root.getChildFile("sampler-combined.wav");
+    startTake(combinedTarget,false);
+    const auto combinedActive=waitState("recording","combined sampler/drone take records",true);
+    auto* combinedStems=combinedActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(combinedStems&&combinedStems->size()==6
+        &&stemFile(combinedActive,"droneId",0,"dry")==root.getChildFile("sampler-combined.drone0-dry.wav")
+        &&stemFile(combinedActive,"samplerId",0,"dry")==root.getChildFile("sampler-combined.sampler0-dry.wav")
+        &&stemFile(combinedActive,"samplerId",0,"wet")==root.getChildFile("sampler-combined.sampler0-wet.wav"),
+        "combined input/drone/sampler stems retain stable names and identities");
+    masterCheck((*combinedStems)[2].getProperty("path",{}).toString()
+            ==root.getChildFile("sampler-combined.drone0-dry.wav").getFullPathName()
+        &&(*combinedStems)[4].getProperty("path",{}).toString()
+            ==root.getChildFile("sampler-combined.sampler0-dry.wav").getFullPathName()
+        &&(*combinedStems)[5].getProperty("path",{}).toString()
+            ==root.getChildFile("sampler-combined.sampler0-wet.wav").getFullPathName(),
+        "drone stems precede sampler stems in the stable snapshot order");
+    const int combinedFrames=4*block;
+    processBlocks(combinedFrames,true);
+    const auto combinedSaved=stopTake();
+    masterCheck(combinedSaved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "drone DRY/WET stem pairs")&&combinedSaved.getProperty("masterRecordStatus",{})
+            .toString().containsIgnoreCase("sampler DRY/WET stem pairs"),
+        "combined saved status reports drone and sampler stem counts");
+    const auto combinedDry=decodeStem(stemFile(combinedSaved,"samplerId",0,"dry"),combinedFrames,
+        "combined sampler dry decodes");
+    const auto combinedWet=decodeStem(stemFile(combinedSaved,"samplerId",0,"wet"),combinedFrames,
+        "combined sampler wet decodes");
+    for(int i=0;i<combinedFrames;++i){
+        const auto sourceIndex=static_cast<std::size_t>(i)%clipA.first.size();
+        masterCheck(combinedDry.left[static_cast<std::size_t>(i)]==clipA.first[sourceIndex]
+            &&combinedDry.right[static_cast<std::size_t>(i)]==clipA.second[sourceIndex]
+            &&combinedWet.left[static_cast<std::size_t>(i)]==clipA.first[sourceIndex]
+            &&combinedWet.right[static_cast<std::size_t>(i)]==clipA.second[sourceIndex],
+            "combined sampler stems retain exact source oracle beside the drone");
+    }
+    masterCheck(stemFile(combinedSaved,"droneId",0,"dry").existsAsFile()
+        &&stemFile(combinedSaved,"droneId",0,"wet").existsAsFile(),
+        "combined drone stems publish alongside sampler stems");
+    masterCheck(static_cast<bool>(droneCommand("stop",0).getProperty("ok",{})),"combined drone stop");
+    bool droneStopped=false;
+    for(unsigned n=0;n<20000&&!droneStopped;++n){
+        pumpUnwatched(block);
+        const auto observed=snapshot();
+        const auto drones=observed.getProperty("drones",{});
+        if(drones.isArray()&&drones.size()>0
+            &&drones[0].getProperty("state",{}).toString()=="stopped")droneStopped=true;
+        if(!droneStopped)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    masterCheck(droneStopped,"combined drone returns to stopped");
+    // Take 2: two active samplers with distinct pans/volumes. Stems remain the
+    // independent raw source buses; the performed master equals their existing
+    // gain/pan contribution.
+    masterCheck(static_cast<bool>(samplerCommand("stop",0).getProperty("ok",{})),"sampler0 stops for pair");
+    masterCheck(static_cast<bool>(loadClip(1,clipBFile).getProperty("ok",{})),"sampler1 clip B loads");
+    masterCheck(static_cast<bool>(samplerCommand("volume",0,0.5).getProperty("ok",{})),"sampler0 pair volume");
+    masterCheck(static_cast<bool>(samplerCommand("pan",0,0.0).getProperty("ok",{})),"sampler0 pair pan");
+    masterCheck(static_cast<bool>(samplerCommand("volume",1,2.0).getProperty("ok",{})),"sampler1 pair volume");
+    masterCheck(static_cast<bool>(samplerCommand("pan",1,0.0).getProperty("ok",{})),"sampler1 pair pan");
+    pumpUnwatched(16*block);
+    masterCheck(static_cast<bool>(samplerCommand("play",0).getProperty("ok",{}))
+        &&static_cast<bool>(samplerCommand("play",1).getProperty("ok",{})),"pair plays");
+    const auto pairTarget=root.getChildFile("sampler-pair.wav");
+    startTake(pairTarget,false);
+    const auto pairActive=waitState("recording","sampler pair take records",true);
+    auto* pairActiveStems=pairActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(pairActiveStems&&pairActiveStems->size()==6,
+        "two active samplers expose both independent stem pairs beside input stems");
+    masterCheck(stemFile(pairActive,"samplerId",0,"dry")==root.getChildFile("sampler-pair.sampler0-dry.wav")
+        &&stemFile(pairActive,"samplerId",1,"wet")==root.getChildFile("sampler-pair.sampler1-wet.wav"),
+        "per-sampler stable stem names remain isolated");
+    const int pairFrames=8*block;
+    processBlocks(pairFrames,true);
+    const auto pairSaved=stopTake();
+    const auto pairMaster=decodeStem(pairTarget,pairFrames,"sampler pair master decodes");
+    const auto pairDry0=decodeStem(stemFile(pairSaved,"samplerId",0,"dry"),pairFrames,"pair sampler0 dry");
+    const auto pairWet0=decodeStem(stemFile(pairSaved,"samplerId",0,"wet"),pairFrames,"pair sampler0 wet");
+    const auto pairDry1=decodeStem(stemFile(pairSaved,"samplerId",1,"dry"),pairFrames,"pair sampler1 dry");
+    const auto pairWet1=decodeStem(stemFile(pairSaved,"samplerId",1,"wet"),pairFrames,"pair sampler1 wet");
+    for(int i=0;i<pairFrames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        const auto a=index%clipA.first.size();
+        const auto b=index%clipB.first.size();
+        masterCheck(pairDry0.left[index]==clipA.first[a]&&pairDry0.right[index]==clipA.second[a]
+            &&pairWet0.left[index]==clipA.first[a]&&pairWet0.right[index]==clipA.second[a]
+            &&pairDry1.left[index]==clipB.first[b]&&pairDry1.right[index]==clipB.second[b]
+            &&pairWet1.left[index]==clipB.first[b]&&pairWet1.right[index]==clipB.second[b],
+            "two sampler stem pairs exactly match independent native source oracles");
+        const auto track0=static_cast<double>(clipA.first[a])+static_cast<double>(clipA.second[a]);
+        const auto track1=static_cast<double>(clipB.first[b])+static_cast<double>(clipB.second[b]);
+        const auto expectedLeft=static_cast<float>(track0*0.5+track1*2.0);
+        masterCheck(pairMaster.left[index]==expectedLeft&&pairMaster.right[index]==0.0f,
+            "performed master equals the aligned post-volume sampler mix");
+    }
+    masterCheck(energy(pairDry0)>0&&energy(pairDry1)>0,"both sampler stem pairs carry audible source");
+    // Existing sampler mute/solo stay on the live output only: an active
+    // muted/solo-excluded track still writes nonzero raw stems while the
+    // performed master is exact silence.
+    masterCheck(static_cast<bool>(samplerCommand("stop",0).getProperty("ok",{}))
+        &&static_cast<bool>(samplerCommand("stop",1).getProperty("ok",{})),"pair stops for mute/solo");
+    masterCheck(static_cast<bool>(samplerCommand("mute",1,true).getProperty("ok",{})),"sampler1 mute");
+    masterCheck(static_cast<bool>(samplerCommand("solo",1).getProperty("ok",{})),"sampler1 solo");
+    pumpUnwatched(16*block);
+    masterCheck(static_cast<bool>(samplerCommand("play",0).getProperty("ok",{}))
+        &&static_cast<bool>(samplerCommand("play",1).getProperty("ok",{})),"mute/solo pair plays");
+    const auto mutedTarget=root.getChildFile("sampler-muted.wav");
+    startTake(mutedTarget,false);
+    waitState("recording","sampler mute/solo take records",true);
+    const int mutedFrames=4*block;
+    processBlocks(mutedFrames,true);
+    const auto mutedSaved=stopTake();
+    const auto mutedMaster=decodeStem(mutedTarget,mutedFrames,"muted sampler master decodes");
+    const auto mutedDry0=decodeStem(stemFile(mutedSaved,"samplerId",0,"dry"),mutedFrames,"muted sampler0 dry");
+    const auto mutedWet1=decodeStem(stemFile(mutedSaved,"samplerId",1,"wet"),mutedFrames,"muted sampler1 wet");
+    masterCheck(energy(mutedDry0)>0&&energy(mutedWet1)>0,
+        "sampler mute/solo does not gate the raw DRY/WET stems");
+    masterCheck(energy(mutedMaster)==0,"sampler mute/solo gates only the performed master");
+    for(int i=0;i<mutedFrames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        masterCheck(mutedDry0.left[index]==clipA.first[index%clipA.first.size()]
+            &&mutedDry0.right[index]==clipA.second[index%clipA.second.size()]
+            &&mutedWet1.left[index]==clipB.first[index%clipB.first.size()]
+            &&mutedWet1.right[index]==clipB.second[index%clipB.second.size()],
+            "muted/solo-excluded sampler stems remain exact raw source taps");
+    }
+    // Stopped/empty sampler exclusion at admission.
+    masterCheck(static_cast<bool>(samplerCommand("solo",1).getProperty("ok",{})),"solo clears");
+    masterCheck(static_cast<bool>(samplerCommand("mute",1,false).getProperty("ok",{})),"sampler1 unmutes");
+    masterCheck(static_cast<bool>(samplerCommand("stop",0).getProperty("ok",{}))
+        &&static_cast<bool>(samplerCommand("stop",1).getProperty("ok",{})),"samplers stop for exclusion");
+    pumpUnwatched(16*block);
+    masterCheck(static_cast<bool>(samplerCommand("play",0).getProperty("ok",{})),"sampler0 only plays");
+    const auto stoppedTarget=root.getChildFile("sampler-stopped.wav");
+    startTake(stoppedTarget,false);
+    const auto stoppedActive=waitState("recording","sampler stopped-exclusion take records",true);
+    auto* stoppedStems=stoppedActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(stoppedStems&&stoppedStems->size()==4
+        &&stemFile(stoppedActive,"samplerId",1,"dry")==juce::File{}
+        &&stemFile(stoppedActive,"samplerId",2,"dry")==juce::File{},
+        "stopped and empty samplers are excluded from stem entries");
+    processBlocks(block,true);
+    const auto stoppedSaved=stopTake();
+    masterCheck(!root.getChildFile("sampler-stopped.sampler1-dry.wav").existsAsFile()
+        &&!root.getChildFile("sampler-stopped.sampler1-wet.wav").existsAsFile(),
+        "stopped/empty samplers get no derived stem files");
+    // Transaction admission, explicit overwrite, rollback, header finalize,
+    // cancel and device-release cleanup include the complete sampler stem set.
+    const auto txDir=root.getChildFile("tx");
+    masterCheck(txDir.createDirectory().wasOk(),"sampler stem transaction directory");
+    const auto conflictTarget=txDir.getChildFile("conflict.wav");
+    const auto conflictSamplerDry=txDir.getChildFile("conflict.sampler0-dry.wav");
+    masterCheck(conflictSamplerDry.replaceWithText("previous-sampler-dry"),"sampler stem conflict fixture");
+    auto conflictReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",conflictTarget.getFullPathName());
+        object.setProperty("generation",generation);
+    });
+    masterCheck(!static_cast<bool>(conflictReply.getProperty("ok",{}))
+        &&conflictReply.getProperty("error",{}).toString().containsIgnoreCase(
+            "sampler stem destination exists; authorize overwrite"),
+        "existing derived sampler stem requires overwrite authorization");
+    masterCheck(!conflictTarget.existsAsFile()
+        &&!txDir.getChildFile("conflict.input0-dry.wav").existsAsFile()
+        &&!txDir.getChildFile("conflict.input0-wet.wav").existsAsFile()
+        &&!txDir.getChildFile("conflict.sampler0-wet.wav").existsAsFile()
+        &&conflictSamplerDry.loadFileAsString()=="previous-sampler-dry"
+        &&txDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+        "refused sampler stem conflict leaves previous files and no temporaries");
+    startTake(conflictTarget,true);
+    waitState("recording","sampler overwrite take records",true);
+    const int txFrames=4*block;
+    processBlocks(txFrames,true);
+    const auto overwriteSaved=stopTake();
+    masterCheck(conflictTarget.existsAsFile()
+        &&txDir.getChildFile("conflict.input0-dry.wav").existsAsFile()
+        &&txDir.getChildFile("conflict.input0-wet.wav").existsAsFile()
+        &&conflictSamplerDry.existsAsFile()
+        &&txDir.getChildFile("conflict.sampler0-wet.wav").existsAsFile()
+        &&txDir.getNumberOfChildFiles(juce::File::findFiles)==5,
+        "authorized overwrite publishes the complete sampler stem transaction set");
+    const auto overwrittenSamplerDry=decodeStem(stemFile(overwriteSaved,"samplerId",0,"dry"),txFrames,
+        "overwritten sampler dry stem decodes");
+    masterCheck(overwrittenSamplerDry.left.size()==static_cast<std::size_t>(txFrames)
+        &&energy(overwrittenSamplerDry)>0,
+        "authorized overwrite replaces derived sampler stem with real audio");
+    const auto rollbackDir=root.getChildFile("rollback");
+    masterCheck(rollbackDir.createDirectory().wasOk(),"sampler stem rollback directory");
+    const auto rollbackTarget=rollbackDir.getChildFile("rollback.wav");
+    const std::array<juce::File,5> rollbackFiles{
+        rollbackTarget,
+        rollbackDir.getChildFile("rollback.input0-dry.wav"),
+        rollbackDir.getChildFile("rollback.input0-wet.wav"),
+        rollbackDir.getChildFile("rollback.sampler0-dry.wav"),
+        rollbackDir.getChildFile("rollback.sampler0-wet.wav")};
+    const std::array<const char*,5> rollbackMarkers{
+        "previous-master","previous-input-dry","previous-input-wet",
+        "previous-sampler-dry","previous-sampler-wet"};
+    for(std::size_t i=0;i<rollbackFiles.size();++i)
+        masterCheck(rollbackFiles[i].replaceWithText(rollbackMarkers[i]),"sampler rollback fixture");
+    startTake(rollbackTarget,true);
+    waitState("recording","sampler rollback take records",true);
+    processBlocks(block,false);
+    (void)stopTakeRequest();
+    p->processBlock(flush,midi);midi.clear();
+    p->injectMasterRecordFailureForTest(12);
+    const auto rollbackFailed=waitState("failed","sampler stem publish failure reported",true);
+    masterCheck(rollbackFailed.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "could not publish the sampler stem WAV file"),
+        "sampler stem mid-publish failure status");
+    for(std::size_t i=0;i<rollbackFiles.size();++i)
+        masterCheck(rollbackFiles[i].existsAsFile()
+            &&rollbackFiles[i].loadFileAsString()==rollbackMarkers[i],
+            "sampler stem publish failure rolls back the complete previous set");
+    masterCheck(rollbackDir.getNumberOfChildFiles(juce::File::findFiles)==5,
+        "sampler stem rollback removes temporary and backup files");
+    startTake(rollbackTarget,true);
+    waitState("recording","sampler rollback overwrite publishes",true);
+    processBlocks(block,true);
+    const auto rollbackSaved=stopTake();
+    for(const auto& file:rollbackFiles)
+        masterCheck(file.existsAsFile(),"authorized sampler overwrite publishes complete rollback set");
+    const auto rollbackSamplerDry=decodeStem(stemFile(rollbackSaved,"samplerId",0,"dry"),block,
+        "overwritten rollback sampler dry decodes");
+    masterCheck(rollbackSamplerDry.left.size()==static_cast<std::size_t>(block)
+        &&energy(rollbackSamplerDry)>0,
+        "authorized sampler overwrite publishes real aligned stem audio");
+    const auto failDir=root.getChildFile("fail");
+    masterCheck(failDir.createDirectory().wasOk(),"sampler stem finalize failure directory");
+    const auto finalizeTarget=failDir.getChildFile("finalize.wav");
+    startTake(finalizeTarget,false);
+    waitState("recording","sampler finalize failure take records",true);
+    processBlocks(block,false);
+    (void)stopTakeRequest();
+    p->processBlock(flush,midi);midi.clear();
+    p->injectMasterRecordFailureForTest(11);
+    const auto finalizeFailed=waitState("failed","sampler stem finalize failure reported",true);
+    masterCheck(finalizeFailed.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "could not finalize the sampler stem WAV header"),
+        "sampler stem finalize failure status");
+    masterCheck(!finalizeTarget.existsAsFile()
+        &&failDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "failed sampler stem finalize removes master, input and sampler temporaries");
+    const auto cancelDir=root.getChildFile("cancel");
+    masterCheck(cancelDir.createDirectory().wasOk(),"sampler stem cancel directory");
+    const auto cancelTarget=cancelDir.getChildFile("cancel.wav");
+    startTake(cancelTarget,false);
+    waitState("recording","sampler cancel take records",true);
+    processBlocks(block,false);
+    auto cancelReply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","cancel");
+    });
+    masterCheck(static_cast<bool>(cancelReply.getProperty("ok",{})),"sampler stem cancel accepted");
+    waitState("cancelled","sampler stem cancel terminal",true);
+    masterCheck(!cancelTarget.existsAsFile()
+        &&cancelDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "cancelled sampler stem take publishes no files and leaves no temporaries");
+    const auto releaseDir=root.getChildFile("release");
+    masterCheck(releaseDir.createDirectory().wasOk(),"sampler stem release directory");
+    const auto releaseTarget=releaseDir.getChildFile("release.wav");
+    startTake(releaseTarget,false);
+    waitState("recording","sampler release take records",true);
+    processBlocks(block,false);
+    p->releaseResources();
+    const auto released=snapshot();
+    masterCheck(released.getProperty("masterRecordState",{}).toString()=="cancelled"
+        &&!releaseTarget.existsAsFile()
+        &&releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0
+        &&!static_cast<bool>(released.getProperty("masterRecordBusy",true)),
+        "device release cancels active sampler stem take and cleans temporaries");
+    p.reset();
+    masterCheck(root.deleteRecursively(),"sampler stem temp cleanup");
+}
 int masterRecordProcessorTests(int block){
     const auto mixerResult=inputMixerProcessorTests(block);
     if(mixerResult)return mixerResult;
@@ -5785,6 +6302,177 @@ int masterRecordProcessorTests(int block){
             "engine combined valid drone stem mask starts");
         masterCheck(e->startMasterRecord(token+2,0,0),
             "engine accepts zero drone stem mask when no ring staged");
+    }
+    // Direct MasterRecorder sampler-stem ring coverage: selected bounded mask,
+    // isolated per-sampler fields, ring wrap and cumulative take counters.
+    {
+        constexpr std::uint32_t ringFrames=256;
+        MasterRecorder recorder;
+        recorder.prepare(48000.0,ringFrames,100000);
+        const SamplerStemMask maskA=(SamplerStemMask{1}<<0)|(SamplerStemMask{1}<<9);
+        const unsigned tracksA[2]{0,9};
+        const SamplerStemMask maskB=SamplerStemMask{1}<<3;
+        const unsigned tracksB[1]{3};
+        const std::uint64_t tokenA=301,tokenB=302,generation=11;
+        masterCheck(recorder.prepareSamplerStems(0),"zero sampler stem mask prepare accepted");
+        for(unsigned bit=samplerCapacity;bit<samplerStemTrackCapacity;++bit){
+            const SamplerStemMask invalid=SamplerStemMask{1}<<bit;
+            masterCheck(!recorder.prepareSamplerStems(invalid),
+                "out-of-inventory sampler stem prepare rejected");
+            masterCheck(!recorder.prepareSamplerStems(invalid|(SamplerStemMask{1}<<0)),
+                "mixed out-of-inventory sampler stem prepare rejected");
+            masterCheck(!recorder.enqueueStart(303,generation,0,0,invalid),
+                "out-of-inventory sampler stem start rejected");
+        }
+        masterCheck(recorder.activeSamplerStemMask()==0&&recorder.available()==0,
+            "rejected sampler stem masks leave active and ring state untouched");
+        masterCheck(!recorder.enqueueStart(303,generation,0,0,maskB),
+            "rejected sampler stem masks stage no ring");
+        auto writeFrames=[&](std::uint64_t valueStart,int count,std::uint64_t frameStart){
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                std::array<float,samplerStemTrackCapacity> samplerDryLeft{},samplerDryRight{},
+                    samplerWetLeft{},samplerWetRight{};
+                for(unsigned track=0;track<samplerStemTrackCapacity;++track){
+                    const auto trackBase=base+static_cast<float>(track*13);
+                    samplerDryLeft[track]=trackBase;
+                    samplerDryRight[track]=trackBase+1.0f;
+                    samplerWetLeft[track]=trackBase+2.0f;
+                    samplerWetRight[track]=trackBase+3.0f;
+                }
+                recorder.write(base+900.0f,-(base+901.0f),base+902.0f,-(base+903.0f),
+                    base+904.0f,-(base+905.0f),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    samplerDryLeft.data(),samplerDryRight.data(),
+                    samplerWetLeft.data(),samplerWetRight.data(),
+                    frameStart+static_cast<std::uint64_t>(i));
+            }
+        };
+        auto drainAndVerify=[&](std::uint64_t valueStart,int count,unsigned trackCount,
+                const unsigned* tracks,const char* why){
+            std::array<float,128> left{},right{},dryLeft{},dryRight{},wetLeft{},wetRight{};
+            std::array<std::array<float,128>,2> samplerDryLeft{},samplerDryRight{},
+                samplerWetLeft{},samplerWetRight{};
+            std::array<float*,2> samplerDryLeftPtr{},samplerDryRightPtr{},
+                samplerWetLeftPtr{},samplerWetRightPtr{};
+            for(unsigned slot=0;slot<trackCount;++slot){
+                samplerDryLeftPtr[slot]=samplerDryLeft[slot].data();
+                samplerDryRightPtr[slot]=samplerDryRight[slot].data();
+                samplerWetLeftPtr[slot]=samplerWetLeft[slot].data();
+                samplerWetRightPtr[slot]=samplerWetRight[slot].data();
+            }
+            unsigned frames=0;
+            masterCheck(recorder.drainAllWithDroneAndSamplerStems(left.data(),right.data(),
+                dryLeft.data(),dryRight.data(),wetLeft.data(),wetRight.data(),
+                nullptr,nullptr,nullptr,nullptr,0,
+                nullptr,nullptr,nullptr,nullptr,0,
+                samplerDryLeftPtr.data(),samplerDryRightPtr.data(),
+                samplerWetLeftPtr.data(),samplerWetRightPtr.data(),trackCount,
+                static_cast<unsigned>(count),frames),why);
+            masterCheck(frames==static_cast<unsigned>(count),why);
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                const auto index=static_cast<std::size_t>(i);
+                masterCheck(left[index]==base+900.0f&&right[index]==-(base+901.0f)
+                    &&dryLeft[index]==base+902.0f&&dryRight[index]==-(base+903.0f)
+                    &&wetLeft[index]==base+904.0f&&wetRight[index]==-(base+905.0f),why);
+                for(unsigned slot=0;slot<trackCount;++slot){
+                    const auto trackBase=base+static_cast<float>(tracks[slot]*13);
+                    masterCheck(samplerDryLeft[slot][index]==trackBase
+                        &&samplerDryRight[slot][index]==trackBase+1.0f
+                        &&samplerWetLeft[slot][index]==trackBase+2.0f
+                        &&samplerWetRight[slot][index]==trackBase+3.0f,why);
+                }
+            }
+        };
+        auto nextEvent=[&](MasterRecordEventKind expected,std::uint64_t token,const char* why){
+            MasterRecordEvent event{};
+            masterCheck(recorder.popEvent(event),why);
+            masterCheck(event.kind==expected&&event.token==token,why);
+            recorder.noteEvent(event);
+        };
+        masterCheck(recorder.prepareSamplerStems(maskA),"direct sampler stem take A prepare");
+        masterCheck(recorder.enqueueStart(tokenA,generation,0,0,maskA),"direct sampler stem take A start");
+        recorder.applyRequests(0,generation);
+        nextEvent(MasterRecordEventKind::started,tokenA,"direct sampler stem take A started event");
+        masterCheck(recorder.activeSamplerStemMask()==maskA,"direct sampler stem take A active mask");
+        const int totalFrames=static_cast<int>(ringFrames)+5*block;
+        std::uint64_t value=0;
+        for(int offset=0;offset<totalFrames-block;offset+=block){
+            writeFrames(value,block,static_cast<std::uint64_t>(offset));
+            drainAndVerify(value,block,2,tracksA,
+                "wrapped sampler-stem take A aligns exact masked dry/wet stems");
+            value+=static_cast<std::uint64_t>(block);
+        }
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames-block));
+        masterCheck(recorder.enqueueStop(tokenA,generation),"direct sampler stem take A stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenA,"direct sampler stem take A stopped event");
+        masterCheck(recorder.activeSamplerStemMask()==0,
+            "accepted stop clears active sampler stem write ownership");
+        drainAndVerify(value,block,2,tracksA,
+            "final drain after stop preserves exact masked sampler stems");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct sampler stem take A drains every frame");
+        recorder.retireSamplerStems(tokenA);
+        masterCheck(recorder.prepareSamplerStems(maskB),"direct sampler stem take B prepare");
+        masterCheck(!recorder.prepareSamplerStems(SamplerStemMask{1}<<10),
+            "invalid sampler stem prepare leaves staged valid ring unchanged");
+        masterCheck(!recorder.enqueueStart(303,generation,0,0,SamplerStemMask{1}<<10),
+            "invalid sampler stem start rejected while valid ring staged");
+        masterCheck(recorder.enqueueStart(tokenB,generation,0,0,maskB),
+            "valid staged sampler stem ring remains startable after invalid requests");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::started,tokenB,"direct sampler stem take B started event");
+        masterCheck(recorder.activeSamplerStemMask()==maskB,"direct sampler stem take B active mask");
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames));
+        masterCheck(recorder.enqueueStop(tokenB,generation),"direct sampler stem take B stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames+block),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenB,"direct sampler stem take B stopped event");
+        drainAndVerify(value,block,1,tracksB,
+            "cumulative sampler take B after wrapped counters uses masked ring index");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct sampler stem take B drains every frame");
+        recorder.retireSamplerStems(tokenB);
+    }
+    // Public Engine master-record admission rejects out-of-inventory sampler
+    // masks before staging or queueing, while valid masks remain accepted.
+    {
+        auto e=std::make_unique<Engine>();
+        e->prepare(48000,4096);
+        const auto token=e->generation();
+        masterCheck(e->prepareMasterRecordSamplerStems(0),"engine zero sampler mask prepare accepted");
+        for(unsigned bit=samplerCapacity;bit<samplerStemTrackCapacity;++bit){
+            const SamplerStemMask invalid=SamplerStemMask{1}<<bit;
+            masterCheck(!e->prepareMasterRecordSamplerStems(invalid),
+                "engine prepare rejects out-of-inventory sampler stem mask");
+            masterCheck(!e->prepareMasterRecordSamplerStems(invalid|(SamplerStemMask{1}<<0)),
+                "engine prepare rejects mixed out-of-inventory sampler stem mask");
+        }
+        masterCheck(!e->startMasterRecord(token,0,0,SamplerStemMask{1}<<10),
+            "engine start rejects out-of-inventory sampler stem mask");
+        masterCheck(!e->startMasterRecord(token,0,0,SamplerStemMask{1}<<31),
+            "engine start rejects high out-of-inventory sampler stem mask");
+        masterCheck(e->prepareMasterRecordSamplerStems(SamplerStemMask{1}<<3),
+            "engine accepts valid in-inventory sampler stem mask");
+        masterCheck(!e->startMasterRecord(token,0,0,SamplerStemMask{1}<<10),
+            "engine invalid start leaves valid staged ring untouched");
+        masterCheck(!e->startMasterRecord(token,0,0,(SamplerStemMask{1}<<3)|(SamplerStemMask{1}<<10)),
+            "engine start rejects mixed out-of-inventory sampler stem mask");
+        masterCheck(e->startMasterRecord(token,0,0,SamplerStemMask{1}<<3),
+            "engine valid staged sampler stem mask still starts");
+        const SamplerStemMask combined=(SamplerStemMask{1}<<0)|(SamplerStemMask{1}<<9);
+        masterCheck(e->prepareMasterRecordSamplerStems(combined),
+            "engine accepts combined valid sampler stem mask");
+        masterCheck(e->startMasterRecord(token+1,0,0,combined),
+            "engine combined valid sampler stem mask starts");
+        masterCheck(e->startMasterRecord(token+2,0,0,0),
+            "engine accepts zero sampler stem mask when no ring staged");
     }
     MasterRecorder bounded;
     bounded.prepare(384000.0,4096,Engine::masterRecordMaxFramesForRate(384000.0));
@@ -6949,8 +7637,9 @@ int masterRecordProcessorTests(int block){
     p->setMasterRecordDestinationForTest({});
     cleanup();
     droneMasterStemProcessorTests(block);
+    samplerMasterStemProcessorTests(block);
     std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: exact start/stop performed input+loop mix,"
-        " sample-aligned InputId 0 DRY/WET EXP INPUT stems, loop and drone DRY/WET EXP ALL stems with exact native oracles,"
+        " sample-aligned InputId 0 DRY/WET EXP INPUT stems, loop, drone and sampler DRY/WET EXP ALL stems with exact native oracles,"
         " overwrite conflict/rollback/header-failure cleanup,"
         " finalize-only publication, disk failure, explicit cancel, chooser cancel/stale fencing,"
         " device release during chooser/start/record/stop with temporary cleanup and recovery,"

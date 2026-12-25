@@ -21461,3 +21461,60 @@ EVIDENCE:
 - master-record 128 exit 0: build/agent-automation/drone-mask-candidate/master-record-128-20261225T110506892078Z-abce44bd.log
 - git diff --check -- source/core/MasterRecorder.h tests/MasterRecordTests.cpp: clean (whole-tree diff --check reports pre-existing deepchatlog/CRLF noise only).
 REMAINING: deterministic coordinator incremental builds, processor --master-record 64/128, --project-save 64/128, Linux isolated project contracts and fresh independent audio/state/concurrency audit. Not run/claimed: Linux local build, device/listening/OS-dialog, packages or visible UI changes.
+AUTHOR: independent audit (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus accepted drone-stem candidate
+ACTIVE ASSIGNMENT: Extend the shared RECORD MASTER / EXP ALL transaction to write sample-aligned DRY/WET stems for each active committed native sampler track at admission, reusing the existing sampler audio pass and bounded inventory without new DSP or live-sound changes.
+ACCEPTANCE CHECKLIST:
+- Existing input 0, loop and drone strips remain exact and Windows/Linux 64/128 regressions stay green
+- Sampler stems derive from the existing native sampler pass with exact oracle alignment and documented tap policy
+- Stable sampler identities/paths, explicit overwrite, rollback, cancel and device-release cleanup are covered
+- No audio-callback allocation, I/O or live sound/saved-state change
+- Deterministic validation and fresh independent audio/state/concurrency audit pass
+AUTHOR: implementation session (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
+STATUS: CANDIDATE ONLY - uncommitted working tree at 74d5e793e9b83a85787816dd47c7a6b0f47bbe26 plus sampler-stem changes
+ACTIVE ASSIGNMENT: RESOLVED locally; awaiting deterministic validation and fresh independent audio/state/concurrency audit
+
+Outcome:
+- Explicit RECORD MASTER / EXP ALL now writes sample-aligned `.sampler<id>-dry.wav` / `-wet.wav` for active committed native samplers at admission (`playing` intent + available committed clip; ids 0..9; stopped/empty excluded). Snapshot/CLI `stems` append `{samplerId,tap,path}` after drone entries; status reports sampler pairs.
+- Policy (documented): native sampler has no FX chain, so DRY and WET are identical per-track source-bus taps after clip interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo. Muted/solo-excluded active samplers still write raw full-length stems; live master retains existing sampler amplitude/pan/mute/solo behavior. Existing input0/loop/drone taps and live sound unchanged.
+- Reuses existing SamplerBank voice pass, MasterRecorder bounded rings (off-audio allocation), full overwrite/backup/rollback/header-finalize/publish-failure/cancel/device-release cleanup, and shared GUI/CLI/state path. No DSP/schema/APVTS changes.
+- Changed files: source/core/SamplerBank.h, source/core/MasterRecorder.h, source/core/Engine.h, source/core/Engine.cpp, source/plugin/Processor.h, source/plugin/Processor.cpp, tests/MasterRecordTests.cpp, resources/native/looper.js, tools/aion.py, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md, docs/PERFORMANCE_RECORDING_EXPORT.md. Protected owner files untouched/unstaged.
+
+Local evidence (all via run_logged.py; focused build/tests only):
+- build/sampler-master-stems-local/build-3-20261225T122810908323Z-6385a7fc.log
+- build/sampler-master-stems-local/master64-3-20261225T123459571260Z-119235a1.log
+- build/sampler-master-stems-local/master128-1-20261225T123538512027Z-9972866c.log
+- build/sampler-master-stems-local/master-ui-1-20261225T123538511390Z-73590a9a.log
+- build/sampler-master-stems-local/build-core-1-20261225T123721072200Z-546a68e1.log
+- build/sampler-master-stems-local/core-sampler-1-20261225T124323708991Z-5d707d68.log
+- build/sampler-master-stems-local/sampler-proc64-1-20261225T124404898148Z-42cca1a8.log
+- build/sampler-master-stems-local/py-compile-20261225T124329026919Z-4b3a93a8.log
+Coverage adds direct MasterRecorder ring wrap + Engine invalid-mask rejection and 64/128 processor tests: exact single/paired sampler source oracles, hard-left/volume master alignment, combined drone+sampler order, mute/solo policy, stopped exclusion, overwrite conflict, publish rollback, header-finalize failure, cancel, device release, zero callback allocation.
+
+Remaining: coordinator mapped Windows/Linux 64/128 validation and fresh independent audit. Not run/claimed: Linux local build, physical device/listening, OS-dialog/manual audition, packages, push.
+AUTHOR: owner-directed provider-failure recovery (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
+SOURCE CHECKPOINT: uncommitted retained sampler-stem candidate on HEAD 74d5e793e9b83a85787816dd47c7a6b0f47bbe26; failed provider_error run 6a07903cdd464328aa0fb9bac9efc949 is preserved incomplete and unaccepted
+ACTIVE ASSIGNMENT: Independently finish and verify the retained uncommitted EXP ALL sampler-stem candidate as the sole fresh managed writer, then stop at a fresh completed candidate handoff for deterministic validation and a NEW independent audio/state/concurrency audit. Inspect the retained source and focused local evidence, own any necessary repair, and preserve all candidate changes.
+ACCEPTANCE CHECKLIST:
+- RECORD MASTER / EXP ALL writes sample-aligned .sampler<id>-dry.wav and -wet.wav stems for active committed native samplers at admission (playing intent plus available committed clip, ids 0..9), excludes stopped or empty samplers, and leaves existing input/loop/drone stems and the live master sound unchanged.
+- Shared native GUI/CLI/state paths report sampler stem pairs consistently: snapshot and CLI stems append samplerId/tap/path entries after drone entries and status reports sampler pairs, with the documented policy that sampler DRY/WET taps are identical raw per-track source-bus after clip interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo.
+- Focused direct checks cover ring wrap, invalid-mask rejection, single and paired sampler source oracles, hard-left/volume alignment, combined drone plus sampler order, mute/solo policy, stopped exclusion, overwrite conflict, publish rollback, header-finalize failure, cancel, device release and 64/128 processor zero-callback allocation; reuse or refresh exact local evidence paths.
+- Preserve existing input0/loop/drone taps, stable IDs, saved-state/APVTS schema compatibility, protected owner files, UI freeze, bounded off-audio allocation and prior accepted behavior; no package, version bump, manual commit, push or test weakening.
+- Update deepchat.txt through raw-archive-safe handoff with candidate outcome, changed files, exact local evidence and remaining validation/audit gates; the original failed run 6a07903cdd464328aa0fb9bac9efc949 and its receipt remain incomplete/unaccepted and are never acceptance evidence.
+
+This is a fresh managed writer checkpoint for the SAME retained feature after a provider endpoint failure; no acceptance is implied. After this sampler-stem task is independently accepted, the owner-directed next assignment is the approved sampler effects chain (including chain Reverse, shared loop UI and controls, chain presets and full/global presets) per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt; do not start that chain in this assignment.
+AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
+STATUS: CANDIDATE READY FOR DETERMINISTIC VALIDATION AND NEW INDEPENDENT AUDIT; uncommitted on HEAD 74d5e793e9b83a85787816dd47c7a6b0f47bbe26. Inspected and preserved retained candidate; no source edits needed this session. Failed run 6a07903cdd464328aa0fb9bac9efc949 and its receipt stay incomplete/unaccepted and are not evidence.
+OUTCOME: The retained candidate implements explicit RECORD MASTER / EXP ALL sampler DRY/WET stems for active committed native samplers at admission (playing intent + available committed clip, ids 0..9), excludes stopped/empty samplers, writes aligned `<master-base>.sampler<id>-dry.wav` / `-wet.wav` in the complete transactional set, and reports `{samplerId,tap,path}` after drone entries plus sampler stem counts/status. Sampler taps reuse the existing SamplerBank voice pass as identical raw per-track source-bus pairs after clip interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo; live master/input/loop/drone sound and prior stem taps are unchanged.
+CHANGED FILES (retained candidate, 11 task files): source/core/Engine.cpp, source/core/Engine.h, source/core/MasterRecorder.h, source/core/SamplerBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/MasterRecordTests.cpp, resources/native/looper.js, tools/aion.py, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md. Unrelated pre-existing working-tree changes left untouched.
+EVIDENCE (fresh preflight for current source): build/agent-automation/runs/preflight-b097137297ba4dc1addfd5357bfbbcd7/validation-7d9ebfe29e884fc9b9d66405ace4a2ad.json (status passed), including check-b0553f280c0f4b33925d928b539a09e7.log (master-record-64), check-97c24b95740b48229c194cdd9fc4d1e1.log (master-record-128), check-ed417c81843c41189fb9c6a015b95861.log / check-077da78ea01b4ada9f27ecef6b9c0ad.log (processor-project 64/128), check-c06222f25f2c44f0bfa6a1807bcabb8d.log (master-record-ui), check-527a1db2e86b491ea45bcdb022ae8c9a.log (Linux isolated project contracts). Retained focused local logs: build/sampler-master-stems-local/master64-3-*.log, master128-1-*.log, master-ui-1-*.log, core-sampler-1-*.log, sampler-proc64-1-*.log.
+COVERAGE: ring wrap, invalid masks, single/paired source oracles, hard-left/volume alignment, combined drone+sampler order, mute/solo, stopped exclusion, overwrite conflict, publish rollback, finalize failure, cancel, device release and 64/128 callback allocation checks are present and passing in the cited checks.
+REMAINING: deterministic post-candidate validation, NEW independent audio/state/concurrency audit, guarded acceptance/push. Physical listening/device/OS-dialog checks and hosted instrument tracks/mastering remain unverified/out of scope. After acceptance the next assignment is the approved sampler effects chain per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt; not started.

@@ -1,5 +1,6 @@
 #pragma once
 #include "core/DroneBank.h"
+#include "core/SamplerBank.h"
 #include "core/LoopTrackMask.h"
 #include "core/SpscQueue.h"
 #include <array>
@@ -15,13 +16,21 @@ inline constexpr DroneStemMask allDroneStemTracks =
 constexpr bool validDroneStemMask(DroneStemMask tracks) noexcept {
     return tracks != 0 && (tracks & ~allDroneStemTracks) == 0;
 }
-// Explicit RECORD MASTER + EXP INPUT + loop/drone EXP ALL ownership. The audio
+inline constexpr unsigned samplerStemTrackCapacity = 32;
+using SamplerStemMask = std::uint32_t;
+inline constexpr SamplerStemMask allSamplerStemTracks =
+    (SamplerStemMask{1} << samplerCapacity) - 1;
+constexpr bool validSamplerStemMask(SamplerStemMask tracks) noexcept {
+    return tracks != 0 && (tracks & ~allSamplerStemTracks) == 0;
+}
+static_assert(samplerCapacity < 32, "sampler stem mask shift must stay well-defined");
+// Explicit RECORD MASTER + EXP INPUT + loop/drone/sampler EXP ALL ownership. The audio
 // callback is the sole producer of the sample-aligned ring (performed master,
-// input 0 DRY/WET stems and selected audible loop/drone track DRY/WET stems)
-// and the sole authority for start/stop frames. The message thread consumes
-// bounded events and drains the ring to disk. All storage (ring, event/command
-// queues) is allocated off the audio path; the audio path never allocates,
-// frees, locks, waits or performs I/O.
+// input 0 DRY/WET stems and selected audible loop/drone/sampler track DRY/WET
+// stems) and the sole authority for start/stop frames. The message thread
+// consumes bounded events and drains the ring to disk. All storage (ring,
+// event/command queues) is allocated off the audio path; the audio path never
+// allocates, frees, locks, waits or performs I/O.
 enum class MasterRecordEventKind : std::uint8_t {
     started, stopped, cancelled, rejected, overflow, limitReached
 };
@@ -63,6 +72,12 @@ public:
         stagedDroneRing_.reset();
         for (auto& holder : droneRings_) holder = DroneRingHolder{};
         droneRingCount_ = 0;
+        activeSamplerRing_ = nullptr;
+        activeSamplerMask_ = 0;
+        publishedSamplerRing_.store(nullptr, std::memory_order_release);
+        stagedSamplerRing_.reset();
+        for (auto& holder : samplerRings_) holder = SamplerRingHolder{};
+        samplerRingCount_ = 0;
         MasterRecordEvent discard{};
         while (events_.pop(discard)) {}
         Command discardCommand{};
@@ -115,9 +130,33 @@ public:
         stagedDroneRing_ = std::move(ring);
         return true;
     }
+    // Message owner, before enqueueStart. Bounded sampler stem storage for the
+    // active committed sampler tracks selected for this take.
+    bool prepareSamplerStems(SamplerStemMask mask) {
+        if (mask == 0) {
+            stagedSamplerRing_.reset();
+            return true;
+        }
+        if (mask_ == 0 || !validSamplerStemMask(mask) || stagedSamplerRing_
+            || samplerRingCount_ >= samplerRings_.size()) return false;
+        auto ring = std::make_unique<SamplerStemRing>();
+        ring->mask = mask;
+        ring->ringFrames = mask_ + 1;
+        unsigned slot = 0;
+        for (unsigned track = 0; track < samplerCapacity; ++track) {
+            if (!(mask & (SamplerStemMask{1} << track))) continue;
+            ring->tracks[slot++] = static_cast<std::uint8_t>(track);
+        }
+        if (slot == 0) return false;
+        ring->count = slot;
+        ring->data.assign(static_cast<std::size_t>(ring->ringFrames) * slot * 4, 0.0f);
+        stagedSamplerRing_ = std::move(ring);
+        return true;
+    }
     // Admission failure before any start command was queued: safe to drop.
     void discardPreparedLoopStems() noexcept { stagedLoopRing_.reset(); }
     void discardPreparedDroneStems() noexcept { stagedDroneRing_.reset(); }
+    void discardPreparedSamplerStems() noexcept { stagedSamplerRing_.reset(); }
     // Message owner after the take is finalized/aborted and will never drain
     // this ring again. The ring is freed once the audio owner has also left it.
     void retireLoopStems(std::uint64_t token) noexcept {
@@ -146,9 +185,23 @@ public:
             ++i;
         }
     }
+    void retireSamplerStems(std::uint64_t token) noexcept {
+        for (unsigned i = 0; i < samplerRingCount_;) {
+            if (samplerRings_[i].token == token && !samplerRings_[i].messageDone) {
+                samplerRings_[i].messageDone = true;
+                clearPublishedSamplerRing(samplerRings_[i].ring.get());
+                if (samplerRings_[i].audioDone) {
+                    removeSamplerRing(i);
+                    continue;
+                }
+            }
+            ++i;
+        }
+    }
     void retireStems(std::uint64_t token) noexcept {
         retireLoopStems(token);
         retireDroneStems(token);
+        retireSamplerStems(token);
     }
     // Message owner forwards every popped audio event here. A newer token proves
     // all earlier commands (including a cancel/stop) were already applied.
@@ -177,6 +230,18 @@ public:
             }
             ++i;
         }
+        for (unsigned i = 0; i < samplerRingCount_;) {
+            auto& holder = samplerRings_[i];
+            if (event.token > holder.token) {
+                if (event.kind != MasterRecordEventKind::rejected) holder.audioDone = true;
+            } else if (event.token == holder.token)
+                holder.audioDone = event.kind != MasterRecordEventKind::started;
+            if (holder.audioDone && holder.messageDone) {
+                removeSamplerRing(i);
+                continue;
+            }
+            ++i;
+        }
     }
     bool enqueueStart(std::uint64_t token, std::uint32_t generation) noexcept {
         return enqueueStart(token, generation, 0, 0);
@@ -187,9 +252,15 @@ public:
     }
     bool enqueueStart(std::uint64_t token, std::uint32_t generation,
                       LoopTrackMask loopStems, DroneStemMask droneStems) noexcept {
+        return enqueueStart(token, generation, loopStems, droneStems, 0);
+    }
+    bool enqueueStart(std::uint64_t token, std::uint32_t generation,
+                      LoopTrackMask loopStems, DroneStemMask droneStems,
+                      SamplerStemMask samplerStems) noexcept {
         if (!token || !generation) return false;
         LoopStemRing* loopRing = nullptr;
         DroneStemRing* droneRing = nullptr;
+        SamplerStemRing* samplerRing = nullptr;
         if (loopStems == 0) {
             if (stagedLoopRing_) return false;
         } else {
@@ -206,12 +277,22 @@ public:
                 || droneRingCount_ >= droneRings_.size()) return false;
             droneRing = stagedDroneRing_.get();
         }
+        if (samplerStems == 0) {
+            if (stagedSamplerRing_) return false;
+        } else {
+            if (!validSamplerStemMask(samplerStems) || !stagedSamplerRing_
+                || stagedSamplerRing_->mask != samplerStems
+                || samplerRingCount_ >= samplerRings_.size()) return false;
+            samplerRing = stagedSamplerRing_.get();
+        }
         for (unsigned i = 0; i < loopRingCount_; ++i)
             if (loopRings_[i].token == token) return false;
         for (unsigned i = 0; i < droneRingCount_; ++i)
             if (droneRings_[i].token == token) return false;
+        for (unsigned i = 0; i < samplerRingCount_; ++i)
+            if (samplerRings_[i].token == token) return false;
         if (!commands_.push({token, generation, CommandKind::start, loopStems, loopRing,
-                droneStems, droneRing})) return false;
+                droneStems, droneRing, samplerStems, samplerRing})) return false;
         if (loopRing) {
             auto& holder = loopRings_[loopRingCount_++];
             holder.token = token;
@@ -225,6 +306,13 @@ public:
             holder.audioDone = false;
             holder.messageDone = false;
             holder.ring = std::move(stagedDroneRing_);
+        }
+        if (samplerRing) {
+            auto& holder = samplerRings_[samplerRingCount_++];
+            holder.token = token;
+            holder.audioDone = false;
+            holder.messageDone = false;
+            holder.ring = std::move(stagedSamplerRing_);
         }
         return true;
     }
@@ -257,7 +345,14 @@ public:
                             || command.droneRing->mask != command.droneStems
                             || command.droneRing->count == 0
                             || command.droneRing->count > droneCapacity))
-                    || (command.droneStems == 0 && command.droneRing != nullptr)) {
+                    || (command.droneStems == 0 && command.droneRing != nullptr)
+                    || (command.samplerStems != 0
+                        && (!validSamplerStemMask(command.samplerStems)
+                            || !command.samplerRing
+                            || command.samplerRing->mask != command.samplerStems
+                            || command.samplerRing->count == 0
+                            || command.samplerRing->count > samplerCapacity))
+                    || (command.samplerStems == 0 && command.samplerRing != nullptr)) {
                     publish(MasterRecordEventKind::rejected, command.token, generation, frame);
                     continue;
                 }
@@ -272,6 +367,9 @@ public:
                 activeDroneRing_ = command.droneRing;
                 activeDroneMask_ = command.droneStems;
                 publishedDroneRing_.store(command.droneRing, std::memory_order_release);
+                activeSamplerRing_ = command.samplerRing;
+                activeSamplerMask_ = command.samplerStems;
+                publishedSamplerRing_.store(command.samplerRing, std::memory_order_release);
                 publish(MasterRecordEventKind::started, command.token, generation, frame);
             } else if (command.kind == CommandKind::stop) {
                 if (active_ && command.token == token_) {
@@ -280,6 +378,8 @@ public:
                     activeLoopMask_ = 0;
                     activeDroneRing_ = nullptr;
                     activeDroneMask_ = 0;
+                    activeSamplerRing_ = nullptr;
+                    activeSamplerMask_ = 0;
                     publish(MasterRecordEventKind::stopped, command.token, generation, frame);
                 }
             } else {
@@ -290,6 +390,8 @@ public:
                     activeLoopMask_ = 0;
                     activeDroneRing_ = nullptr;
                     activeDroneMask_ = 0;
+                    activeSamplerRing_ = nullptr;
+                    activeSamplerMask_ = 0;
                 }
                 publish(MasterRecordEventKind::cancelled, command.token, generation, frame);
             }
@@ -323,6 +425,20 @@ public:
                const float* droneDryLeft, const float* droneDryRight,
                const float* droneWetLeft, const float* droneWetRight,
                std::uint64_t frame) noexcept {
+        write(left, right, dryLeft, dryRight, wetLeft, wetRight,
+            loopDryLeft, loopDryRight, loopWetLeft, loopWetRight,
+            droneDryLeft, droneDryRight, droneWetLeft, droneWetRight,
+            nullptr, nullptr, nullptr, nullptr, frame);
+    }
+    void write(float left, float right, float dryLeft, float dryRight,
+               float wetLeft, float wetRight,
+               const float* loopDryLeft, const float* loopDryRight,
+               const float* loopWetLeft, const float* loopWetRight,
+               const float* droneDryLeft, const float* droneDryRight,
+               const float* droneWetLeft, const float* droneWetRight,
+               const float* samplerDryLeft, const float* samplerDryRight,
+               const float* samplerWetLeft, const float* samplerWetRight,
+               std::uint64_t frame) noexcept {
         if (!active_) return;
         if (writtenFrames_ >= maxFrames_) {
             active_ = false;
@@ -330,6 +446,8 @@ public:
             activeLoopMask_ = 0;
             activeDroneRing_ = nullptr;
             activeDroneMask_ = 0;
+            activeSamplerRing_ = nullptr;
+            activeSamplerMask_ = 0;
             publish(MasterRecordEventKind::limitReached, token_, generation_, frame);
             return;
         }
@@ -341,6 +459,8 @@ public:
             activeLoopMask_ = 0;
             activeDroneRing_ = nullptr;
             activeDroneMask_ = 0;
+            activeSamplerRing_ = nullptr;
+            activeSamplerMask_ = 0;
             publish(MasterRecordEventKind::overflow, token_, generation_, frame);
             return;
         }
@@ -372,6 +492,19 @@ public:
                 base[offset + 3] = droneWetRight ? droneWetRight[track] : 0.0f;
             }
         }
+        if (activeSamplerMask_ != 0 && activeSamplerRing_ && activeSamplerRing_->count != 0) {
+            auto* ring = activeSamplerRing_;
+            auto* base = ring->data.data()
+                + static_cast<std::size_t>(index) * ring->count * 4;
+            for (unsigned slot = 0; slot < ring->count; ++slot) {
+                const auto track = ring->tracks[slot];
+                const auto offset = static_cast<std::size_t>(slot) * 4;
+                base[offset + 0] = samplerDryLeft ? samplerDryLeft[track] : 0.0f;
+                base[offset + 1] = samplerDryRight ? samplerDryRight[track] : 0.0f;
+                base[offset + 2] = samplerWetLeft ? samplerWetLeft[track] : 0.0f;
+                base[offset + 3] = samplerWetRight ? samplerWetRight[track] : 0.0f;
+            }
+        }
         writtenFrames_++;
         write_.store(writeCount + 1, std::memory_order_release);
     }
@@ -383,6 +516,7 @@ public:
         }
         return drainImpl(left, right, nullptr, nullptr, nullptr, nullptr,
             nullptr, nullptr, nullptr, nullptr, 0,
+            nullptr, nullptr, nullptr, nullptr, 0,
             nullptr, nullptr, nullptr, nullptr, 0, capacity, frames);
     }
     bool drainStems(float* left, float* right, float* dryLeft, float* dryRight,
@@ -393,6 +527,7 @@ public:
             return true;
         }
         return drainImpl(left, right, dryLeft, dryRight, wetLeft, wetRight,
+            nullptr, nullptr, nullptr, nullptr, 0,
             nullptr, nullptr, nullptr, nullptr, 0,
             nullptr, nullptr, nullptr, nullptr, 0, capacity, frames);
     }
@@ -407,6 +542,7 @@ public:
         }
         return drainImpl(left, right, dryLeft, dryRight, wetLeft, wetRight,
             loopDryLeft, loopDryRight, loopWetLeft, loopWetRight, loopSlots,
+            nullptr, nullptr, nullptr, nullptr, 0,
             nullptr, nullptr, nullptr, nullptr, 0, capacity, frames);
     }
     bool drainAllWithDroneStems(float* left, float* right, float* dryLeft, float* dryRight,
@@ -424,7 +560,28 @@ public:
         return drainImpl(left, right, dryLeft, dryRight, wetLeft, wetRight,
             loopDryLeft, loopDryRight, loopWetLeft, loopWetRight, loopSlots,
             droneDryLeft, droneDryRight, droneWetLeft, droneWetRight,
-            droneSlots, capacity, frames);
+            droneSlots, nullptr, nullptr, nullptr, nullptr, 0, capacity, frames);
+    }
+    bool drainAllWithDroneAndSamplerStems(float* left, float* right, float* dryLeft, float* dryRight,
+                  float* wetLeft, float* wetRight,
+                  float* const* loopDryLeft, float* const* loopDryRight,
+                  float* const* loopWetLeft, float* const* loopWetRight,
+                  unsigned loopSlots,
+                  float* const* droneDryLeft, float* const* droneDryRight,
+                  float* const* droneWetLeft, float* const* droneWetRight,
+                  unsigned droneSlots,
+                  float* const* samplerDryLeft, float* const* samplerDryRight,
+                  float* const* samplerWetLeft, float* const* samplerWetRight,
+                  unsigned samplerSlots, unsigned capacity, unsigned& frames) noexcept {
+        if (!left || !right || !dryLeft || !dryRight || !wetLeft || !wetRight || !capacity) {
+            frames = 0;
+            return true;
+        }
+        return drainImpl(left, right, dryLeft, dryRight, wetLeft, wetRight,
+            loopDryLeft, loopDryRight, loopWetLeft, loopWetRight, loopSlots,
+            droneDryLeft, droneDryRight, droneWetLeft, droneWetRight,
+            droneSlots, samplerDryLeft, samplerDryRight, samplerWetLeft, samplerWetRight,
+            samplerSlots, capacity, frames);
     }
     void discard() noexcept {
         const auto writeCount = write_.load(std::memory_order_acquire);
@@ -441,6 +598,7 @@ public:
     std::uint64_t framesWritten() const noexcept { return writtenFrames_; }
     LoopTrackMask activeLoopStemMask() const noexcept { return active_ ? activeLoopMask_ : 0; }
     DroneStemMask activeDroneStemMask() const noexcept { return active_ ? activeDroneMask_ : 0; }
+    SamplerStemMask activeSamplerStemMask() const noexcept { return active_ ? activeSamplerMask_ : 0; }
 private:
     struct Frame {
         float left = 0, right = 0, dryLeft = 0, dryRight = 0, wetLeft = 0, wetRight = 0;
@@ -471,6 +629,19 @@ private:
         bool messageDone = false;
         std::unique_ptr<DroneStemRing> ring;
     };
+    struct SamplerStemRing {
+        SamplerStemMask mask = 0;
+        std::uint32_t ringFrames = 0;
+        std::array<std::uint8_t, samplerStemTrackCapacity> tracks{};
+        unsigned count = 0;
+        std::vector<float> data;
+    };
+    struct SamplerRingHolder {
+        std::uint64_t token = 0;
+        bool audioDone = false;
+        bool messageDone = false;
+        std::unique_ptr<SamplerStemRing> ring;
+    };
     void clearPublishedRing(LoopStemRing* ring) noexcept {
         if (!ring) return;
         auto expected = ring;
@@ -481,6 +652,12 @@ private:
         if (!ring) return;
         auto expected = ring;
         (void)publishedDroneRing_.compare_exchange_strong(expected, nullptr,
+            std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    void clearPublishedSamplerRing(SamplerStemRing* ring) noexcept {
+        if (!ring) return;
+        auto expected = ring;
+        (void)publishedSamplerRing_.compare_exchange_strong(expected, nullptr,
             std::memory_order_acq_rel, std::memory_order_acquire);
     }
     void removeRing(unsigned index) noexcept {
@@ -495,6 +672,12 @@ private:
             droneRings_[j - 1] = std::move(droneRings_[j]);
         droneRings_[--droneRingCount_] = DroneRingHolder{};
     }
+    void removeSamplerRing(unsigned index) noexcept {
+        clearPublishedSamplerRing(samplerRings_[index].ring.get());
+        for (unsigned j = index + 1; j < samplerRingCount_; ++j)
+            samplerRings_[j - 1] = std::move(samplerRings_[j]);
+        samplerRings_[--samplerRingCount_] = SamplerRingHolder{};
+    }
     bool drainImpl(float* left, float* right, float* dryLeft, float* dryRight,
                    float* wetLeft, float* wetRight,
                    float* const* loopDryLeft, float* const* loopDryRight,
@@ -502,7 +685,10 @@ private:
                    unsigned loopSlots,
                    float* const* droneDryLeft, float* const* droneDryRight,
                    float* const* droneWetLeft, float* const* droneWetRight,
-                   unsigned droneSlots, unsigned capacity, unsigned& frames) noexcept {
+                   unsigned droneSlots,
+                   float* const* samplerDryLeft, float* const* samplerDryRight,
+                   float* const* samplerWetLeft, float* const* samplerWetRight,
+                   unsigned samplerSlots, unsigned capacity, unsigned& frames) noexcept {
         frames = 0;
         const auto readCount = read_.load(std::memory_order_relaxed);
         const auto writeCount = write_.load(std::memory_order_acquire);
@@ -517,6 +703,10 @@ private:
         const bool copyDrones = droneRing && droneSlots == droneRing->count
             && droneDryLeft && droneDryRight && droneWetLeft && droneWetRight;
         const auto droneStride = droneRing ? static_cast<std::size_t>(droneRing->count) * 4 : 0;
+        const auto* samplerRing = publishedSamplerRing_.load(std::memory_order_acquire);
+        const bool copySamplers = samplerRing && samplerSlots == samplerRing->count
+            && samplerDryLeft && samplerDryRight && samplerWetLeft && samplerWetRight;
+        const auto samplerStride = samplerRing ? static_cast<std::size_t>(samplerRing->count) * 4 : 0;
         for (unsigned i = 0; i < count; ++i) {
             const auto index = static_cast<std::uint32_t>(readCount + i) & mask_;
             const auto& frame = frames_[index];
@@ -548,6 +738,17 @@ private:
                     droneWetRight[slot][i] = base[offset + 3];
                 }
             }
+            if (copySamplers) {
+                const auto* base = samplerRing->data.data()
+                    + static_cast<std::size_t>(index) * samplerStride;
+                for (unsigned slot = 0; slot < samplerRing->count; ++slot) {
+                    const auto offset = static_cast<std::size_t>(slot) * 4;
+                    samplerDryLeft[slot][i] = base[offset + 0];
+                    samplerDryRight[slot][i] = base[offset + 1];
+                    samplerWetLeft[slot][i] = base[offset + 2];
+                    samplerWetRight[slot][i] = base[offset + 3];
+                }
+            }
         }
         read_.store(readCount + count, std::memory_order_release);
         frames = count;
@@ -562,6 +763,8 @@ private:
         LoopStemRing* loopRing = nullptr;
         DroneStemMask droneStems = 0;
         DroneStemRing* droneRing = nullptr;
+        SamplerStemMask samplerStems = 0;
+        SamplerStemRing* samplerRing = nullptr;
     };
     void publish(MasterRecordEventKind kind, std::uint64_t token, std::uint32_t generation,
                  std::uint64_t frame) noexcept {
@@ -596,5 +799,11 @@ private:
     std::unique_ptr<DroneStemRing> stagedDroneRing_;
     std::array<DroneRingHolder, 2> droneRings_{};
     unsigned droneRingCount_ = 0;
+    SamplerStemRing* activeSamplerRing_ = nullptr; // Audio owner write-side only.
+    SamplerStemMask activeSamplerMask_ = 0;
+    std::atomic<SamplerStemRing*> publishedSamplerRing_{nullptr}; // Start publishes; message drains/retires.
+    std::unique_ptr<SamplerStemRing> stagedSamplerRing_;
+    std::array<SamplerRingHolder, 2> samplerRings_{};
+    unsigned samplerRingCount_ = 0;
 };
 }

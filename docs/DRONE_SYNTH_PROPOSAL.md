@@ -173,7 +173,9 @@ decide whether the instrument has the desired character.
   transaction (`<master-base>.drone<id>-dry.wav` / `-wet.wav`). Existing drone
   volume/pan/mute remain pre-FX on that native bus, so stems inherit them and
   muted active drones write silence; this documented difference preserves live
-  playback and the isolated drone dry/wet export behavior. Sampler/hosted tracks
-  remain outside EXP ALL; full details are in
-  `docs/PERFORMANCE_RECORDING_EXPORT.md`.
+  playback and the isolated drone dry/wet export behavior. Active committed
+  sampler tracks join the same transaction with `<master-base>.sampler<id>-dry.wav`
+  / `-wet.wav` source-bus pairs (see `docs/PERFORMANCE_RECORDING_EXPORT.md`);
+  hosted/external instruments and other tracks remain outside EXP ALL. Full
+  details are in `docs/PERFORMANCE_RECORDING_EXPORT.md`.
 

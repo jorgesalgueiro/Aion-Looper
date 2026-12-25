@@ -535,9 +535,23 @@ stems, the existing native drone synth applies its volume, pan and mute controls
 on that bus before the FX chain and has no separate post-FX fader/pan/mute/solo;
 therefore both stems inherit the existing pre-FX volume/pan and a muted active
 drone writes aligned silence, preserving unchanged live drone playback and
-sample-exact drone export behavior. EXP ALL beyond drone tracks (samplers,
-hosted instrument tracks), mastering/normalization, `.trk` replay, a common
-multi-export timeline and physical device/listening checks remain separate.
+sample-exact drone export behavior.
+
+Active committed native sampler tracks (`playing` transport intent and an
+immutable committed clip at admission; stopped/empty samplers excluded) also get
+sibling stems `<master-base>.sampler<samplerId>-dry.wav` and
+`<master-base>.sampler<samplerId>-wet.wav` for stable zero-based `samplerId`
+(0..9). `masterRecordStems`/`stems` appends `{samplerId, tap, path}` entries after
+drone entries, and all files join the same exact take frame range, hard cut and
+complete transactional overwrite/failure/rollback/cleanup set. Sampler stems
+reuse the existing native sampler voice pass: the sampler has no native FX chain,
+so DRY and WET are an identical per-track source-bus pair captured after clip
+interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo. Sampler
+volume, pan, mute and solo remain live-output controls and still write full-length
+unaffected source stems, matching the loop/input remixable-stem contract. EXP ALL
+beyond these sampler tracks and hosted instrument tracks, mastering/normalization,
+`.trk` replay, a common multi-export timeline and physical device/listening checks
+remain separate.
 
 ### Native drone dry/wet WAV export
 

@@ -731,3 +731,43 @@ and physical-device checks are not established by software regressions.
   common multi-export timeline and physical device/listening/OS-dialog checks
   remain separate. Stems use the existing master-take float32 WAV writer, not a
   separate PCM16 stem format.
+
+## EXP ALL sampler track dry/wet stems — candidate 25 December 2026
+
+- The existing explicit RECORD MASTER / EXP ALL transaction now also writes
+  sample-aligned DRY/WET stems for each active committed native sampler track at
+  admission (`playing` transport intent and an available committed clip; stopped,
+  empty and out-of-inventory samplers excluded). Stable zero-based `samplerId`
+  identities derive sibling paths
+  `<master-base>.sampler<samplerId>-dry.wav` and
+  `<master-base>.sampler<samplerId>-wet.wav` beside the master, and snapshot
+  `masterRecordStems`/CLI `stems` append `{samplerId, tap, path}` after drone
+  entries. Saved/recording status text reports the sampler stem count.
+- Sampler stems derive from the existing audio-owned `SamplerBank` voice pass in
+  the same callback frames as the performed master, input, loop and drone stems;
+  no second DSP graph, render pass or background recorder is added. The native
+  sampler has no FX chain, so the documented policy is a source-bus pair: DRY
+  and WET both capture the per-track source bus after clip interpolation/rate/
+  loop/start and before the existing 20 ms gain ramp, volume, pan, mute and solo
+  stage. Because there is no sampler FX chain they are sample-identical; live
+  sampler volume/pan/mute/solo remain audible on the performed master only, and a
+  muted or solo-excluded active sampler still writes full-length raw stems,
+  preserving live playback and the approved remixable-stem contract. No live
+  sound, saved schema/IDs, state or isolated sampler export behavior changed.
+- Sampler stems join the complete temporary write, header finalize, overwrite
+  backup, atomic publish, rollback and failure/cancel/device-release cleanup set
+  with master, input, loop and drone stems. Existing derived sampler stem
+  destinations require explicit overwrite authorization; frame counts must match
+  exactly. `SamplerBank` source taps, `MasterRecorder` sampler rings and processor
+  scratch are bounded/prepared off audio; callback allocation/free and file I/O
+  remain zero.
+- Focused production-processor tests at 64/128 cover exact isolated and paired
+  sampler source-oracle floats, dry/wet identity, live hard-left/volume master
+  alignment, mute/solo ignored by stems, stopped/empty exclusion, stable snapshot
+  naming/order beside drone stems, overwrite conflict, sampler publish rollback,
+  sampler header finalize failure, cancel, device release and zero callback
+  allocation/free, plus direct ring wrap and Engine mask validation. Honest
+  limits: hosted/external instrument tracks still have no native stem path, so
+  EXP ALL is not complete; mastering/normalization, `.trk` replay, common
+  multi-export timeline and physical device/listening/OS-dialog checks remain
+  separate. Stems use the existing master-take float32 WAV writer.

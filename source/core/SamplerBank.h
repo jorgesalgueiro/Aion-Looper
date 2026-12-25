@@ -403,6 +403,36 @@ public:
     // bounded command application that render() performs.
     void beginBlock() noexcept {}
     Sample render(std::uint64_t frame) noexcept {
+        return renderInternal(frame, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    // EXP ALL sampler capture taps selected samplers on the same existing
+    // voice pass without a second render or new DSP. The native sampler has no
+    // FX chain, so both stems are the per-track source bus: post clip
+    // interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo.
+    // Inactive/uncommitted tracks stay zero; the performed mix is bit-identical
+    // to render(frame).
+    Sample renderWithStems(std::uint64_t frame, std::uint32_t stemMask,
+                           float* dryLeft, float* dryRight,
+                           float* wetLeft, float* wetRight) noexcept {
+        return renderInternal(frame, stemMask, dryLeft, dryRight, wetLeft, wetRight);
+    }
+    std::uint64_t adoptedClipId(unsigned track) const noexcept {
+        return track < capacity ? adoptedClip[track].load(std::memory_order_acquire) : 0;
+    }
+    bool voicePlaying(unsigned track) const noexcept { return track < capacity && voices[track].playing; }
+    int activeSlot(unsigned track) const noexcept { return track < capacity ? voices[track].slot : -1; }
+    double voicePosition(unsigned track) const noexcept { return track < capacity ? voices[track].position : 0; }
+    float voiceGain(unsigned track) const noexcept { return track < capacity ? voices[track].gain : 0; }
+    int solo() const noexcept { return soloId; }
+    std::uint64_t appliedSerialValue() const noexcept { return appliedSerial.load(std::memory_order_acquire); }
+
+private:
+    static bool stemSelected(std::uint32_t mask, unsigned track) noexcept {
+        return track < capacity && (mask & (std::uint32_t{1} << track)) != 0;
+    }
+    Sample renderInternal(std::uint64_t frame, std::uint32_t stemMask,
+                          float* stemDryLeft, float* stemDryRight,
+                          float* stemWetLeft, float* stemWetRight) noexcept {
         // Bounded command application, exact to the sample. A future-dated
         // command is held in order instead of being popped early.
         unsigned applied = 0;
@@ -412,6 +442,15 @@ public:
             appliedSerial.store(held.serial, std::memory_order_release);
             ++applied;
             hasHeld = commands.pop(held);
+        }
+        const bool captureStems = stemMask != 0 && stemDryLeft && stemDryRight
+            && stemWetLeft && stemWetRight;
+        if (captureStems) {
+            for (unsigned track = 0; track < capacity; ++track) {
+                if (!stemSelected(stemMask, track)) continue;
+                stemDryLeft[track] = 0.0f; stemDryRight[track] = 0.0f;
+                stemWetLeft[track] = 0.0f; stemWetRight[track] = 0.0f;
+            }
         }
         double left = 0, right = 0;
         for (unsigned track = 0; track < capacity; ++track) {
@@ -429,6 +468,15 @@ public:
             const float fraction = static_cast<float>(position - static_cast<double>(index));
             const float sampleLeft = clip.left[index] + (clip.left[next] - clip.left[index]) * fraction;
             const float sampleRight = clip.right[index] + (clip.right[next] - clip.right[index]) * fraction;
+            // EXP ALL stems: the per-track source bus before the existing
+            // gain/pan/mute/solo stage. No FX chain exists, so dry and wet
+            // coincide exactly and no live-sound arithmetic changes.
+            if (captureStems && stemSelected(stemMask, track)) {
+                stemDryLeft[track] += sampleLeft;
+                stemDryRight[track] += sampleRight;
+                stemWetLeft[track] += sampleLeft;
+                stemWetRight[track] += sampleRight;
+            }
             // 20 ms linear gain ramp, matching the reference's scheduled fade.
             if (voice.rampRemaining) {
                 voice.gain += voice.rampIncrement;
@@ -454,17 +502,6 @@ public:
         }
         return {static_cast<float>(left), static_cast<float>(right)};
     }
-    std::uint64_t adoptedClipId(unsigned track) const noexcept {
-        return track < capacity ? adoptedClip[track].load(std::memory_order_acquire) : 0;
-    }
-    bool voicePlaying(unsigned track) const noexcept { return track < capacity && voices[track].playing; }
-    int activeSlot(unsigned track) const noexcept { return track < capacity ? voices[track].slot : -1; }
-    double voicePosition(unsigned track) const noexcept { return track < capacity ? voices[track].position : 0; }
-    float voiceGain(unsigned track) const noexcept { return track < capacity ? voices[track].gain : 0; }
-    int solo() const noexcept { return soloId; }
-    std::uint64_t appliedSerialValue() const noexcept { return appliedSerial.load(std::memory_order_acquire); }
-
-private:
     struct PendingLoad { std::uint64_t serial = 0; unsigned track = 0, slot = 0; std::uint64_t clipId = 0; };
     struct Voice {
         int slot = -1;

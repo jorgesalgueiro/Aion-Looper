@@ -972,6 +972,7 @@ private:
         std::unique_ptr<aion::WavFloat32StreamWriter> writer;
         bool loopStem=false;
         bool droneStem=false;
+        bool samplerStem=false;
         bool dryTap=true;
         unsigned trackId=0;
     };
@@ -994,6 +995,9 @@ private:
     aion::DroneStemMask masterRecordDroneMask=0;
     std::array<unsigned,aion::droneCapacity> masterRecordDroneTracks{};
     unsigned masterRecordDroneTrackCount=0;
+    aion::SamplerStemMask masterRecordSamplerMask=0;
+    std::array<unsigned,aion::samplerCapacity> masterRecordSamplerTracks{};
+    unsigned masterRecordSamplerTrackCount=0;
     std::atomic<int> masterRecordFailureInjection{0};
     // Device release may run on the audio/host thread. It publishes only this
     // lock-free terminal request; the message timer owns chooser/file cleanup.
