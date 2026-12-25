@@ -1681,6 +1681,8 @@ AionProcessor::~AionProcessor(){
     cancelMasterRecordChooser();
     abortMasterRecord("RECORD MASTER cancelled: processor closed");
     masterRecordChooser.reset();masterRecordLifetime.reset();
+    if(droneExportCancel)droneExportCancel->store(true,std::memory_order_release);
+    droneExportWriter.removeAllJobs(true,-1);droneExportCancel.reset();droneExportJob.reset();
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
     cancelReaperExportChooser();
     reaperExportChooser.reset();reaperExportLifetime.reset();reaperExportChooserOpen=false;
@@ -1795,11 +1797,114 @@ bool AionProcessor::takeClipFloatForTest(unsigned track,aion::WavExport& out){
        out.floatLeft.size()!=out.floatRight.size()||!(out.sampleRate>0))out={};
     return true;
 }
-void AionProcessor::cancelExport(){
-    if(exportBusy&&exportWriteResult->load()==0){
-        ++exportSequence;exportAbandoned=true;exportChooser.reset();exportStatus="WAV export cancelled";
-        if(!exportEncoding)exportBusy=false;
+namespace {
+constexpr std::uint64_t maxDroneExportFrames=8ull*1024ull*1024ull;
+bool writeDroneWavPair(const juce::File& wet,const juce::File& dry,
+                       const std::shared_ptr<std::vector<std::uint8_t>>& wetBytes,
+                       const std::shared_ptr<std::vector<std::uint8_t>>& dryBytes){
+    const juce::File targets[2]{wet,dry};
+    const std::shared_ptr<std::vector<std::uint8_t>> data[2]{wetBytes,dryBytes};
+    std::unique_ptr<juce::TemporaryFile> temps[2];
+    juce::File backups[2];
+    bool backedUp[2]{false,false},published[2]{false,false};
+    const auto rollback=[&]{
+        for(unsigned i=0;i<2;++i)if(published[i]){
+            (void)targets[i].deleteFile();published[i]=false;
+        }
+        for(unsigned i=0;i<2;++i)if(backedUp[i]){
+            (void)backups[i].moveFileTo(targets[i]);backedUp[i]=false;
+        }
+    };
+    try {
+        for(unsigned i=0;i<2;++i){
+            if(targets[i].isDirectory()||!targets[i].getParentDirectory().isDirectory())return false;
+            temps[i]=std::make_unique<juce::TemporaryFile>(targets[i]);
+            if(temps[i]->getFile()==juce::File{})return false;
+            {
+                juce::FileOutputStream stream(temps[i]->getFile());
+                if(!stream.openedOk()||!stream.write(data[i]->data(),data[i]->size()))return false;
+                stream.flush();
+                if(!stream.getStatus().wasOk())return false;
+            }
+        }
+        for(unsigned i=0;i<2;++i){
+            if(targets[i].existsAsFile()){
+                backups[i]=targets[i].getSiblingFile(targets[i].getFileName()+".aion-backup-"+juce::Uuid().toString());
+                if(!targets[i].moveFileTo(backups[i])){rollback();return false;}
+                backedUp[i]=true;
+            }else if(targets[i].exists()){rollback();return false;}
+        }
+        for(unsigned i=0;i<2;++i){
+            if(!temps[i]->overwriteTargetFileWithTemporary()){rollback();return false;}
+            published[i]=true;temps[i].reset();
+        }
+        for(unsigned i=0;i<2;++i)if(backedUp[i]){(void)backups[i].deleteFile();backedUp[i]=false;}
+        return true;
+    }catch(...) {
+        rollback();
+        return false;
     }
+}
+}
+void AionProcessor::runDroneExportJob(std::shared_ptr<DroneExportJob> job,
+                                     aion::DroneRenderSettings source,unsigned track,
+                                     double rate,double bpm,std::shared_ptr<std::atomic<bool>> cancel){
+    try {
+        std::vector<float> dryLeft(static_cast<std::size_t>(job->frames)),dryRight(static_cast<std::size_t>(job->frames)),
+            wetLeft(static_cast<std::size_t>(job->frames)),wetRight(static_cast<std::size_t>(job->frames));
+        auto bank=std::make_unique<aion::DroneBank>();
+        aion::DroneBank::Settings isolated{};
+        source.playing=true;source.stopEpoch=0;source.editEpoch=0;
+        isolated[track]=source;
+        auto& pending=bank->messageSettings();
+        pending=isolated;
+        bank->publishMessageSettings();
+        bank->prepare(rate);
+        if(source.fx.chain.contains('D')&&source.fx.delay.enabled&&!bank->delayStorageReady(track)){
+            job->error="drone delay storage is unavailable";
+            job->state.store(2,std::memory_order_release);return;
+        }
+        bank->setClock(bpm,0,false,0);
+        bank->beginBlock();
+        for(std::uint64_t frame=0;frame<job->frames;++frame){
+            if(cancel&&(frame&1023u)==0&&cancel->load(std::memory_order_acquire)){
+                job->state.store(3,std::memory_order_release);return;
+            }
+            aion::DroneBank::Sample dry{};
+            const auto wet=bank->renderWithDry(frame,track,dry);
+            const auto index=static_cast<std::size_t>(frame);
+            dryLeft[index]=dry.left;dryRight[index]=dry.right;
+            wetLeft[index]=wet.left;wetRight[index]=wet.right;
+        }
+        if(cancel&&cancel->load(std::memory_order_acquire)){
+            job->state.store(3,std::memory_order_release);return;
+        }
+        job->dryBytes=aion::encodeWav(dryLeft,dryRight,rate,2,aion::WavEncoding::pcm16);
+        std::vector<float>().swap(dryLeft);std::vector<float>().swap(dryRight);
+        if(cancel&&cancel->load(std::memory_order_acquire)){
+            job->state.store(3,std::memory_order_release);return;
+        }
+        job->wetBytes=aion::encodeWav(wetLeft,wetRight,rate,2,aion::WavEncoding::pcm16);
+        job->sampleRate=rate;
+        job->state.store(1,std::memory_order_release);
+    }catch(...) {
+        job->error="not enough memory to render drone WAV";
+        job->state.store(2,std::memory_order_release);
+    }
+}
+void AionProcessor::cancelExport(){
+    if(!exportBusy||exportWriteResult->load()!=0)return;
+    ++exportSequence;exportAbandoned=true;
+    if(exportOwner==WavExportOwner::drone){
+        if(droneExportCancel)droneExportCancel->store(true,std::memory_order_release);
+        droneExportCancel.reset();droneExportJob.reset();droneExportPreparing=false;
+        exportEncoding=false;exportBusy=false;exportOwner=WavExportOwner::none;
+        exportChooser.reset();exportDryPath.clear();exportWetPath.clear();
+        exportStatus="WAV export cancelled";
+        return;
+    }
+    exportChooser.reset();exportStatus="WAV export cancelled";
+    if(!exportEncoding){exportBusy=false;exportOwner=WavExportOwner::none;}
 }
 void AionProcessor::cancelReaperExportChooser(){
     // Only an unchosen destination is cancellable here. A preparing/writing
@@ -6399,6 +6504,147 @@ bool AionProcessor::validateProjectArchiveFile(const juce::File& file,juce::Stri
     }
     error={};return true;
 }
+void AionProcessor::serviceWavExport(){
+    const auto written=exportWriteResult->load(std::memory_order_acquire);
+    if(written>0){
+        exportWriteResult->store(0,std::memory_order_release);
+        exportBusy=false;exportOwner=WavExportOwner::none;
+        exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";
+        if(written!=1){exportDryPath.clear();exportWetPath.clear();}
+    }
+    if(exportOwner==WavExportOwner::drone){
+        if(!droneExportPreparing){
+            if(exportBusy&&exportWriteResult->load()==0&&!exportAbandoned
+                &&engine.generation()!=exportGeneration){
+                ++exportSequence;exportAbandoned=true;exportChooser.reset();
+                exportBusy=false;exportOwner=WavExportOwner::none;
+                exportDryPath.clear();exportWetPath.clear();exportStatus="WAV export cancelled";
+            }
+            return;
+        }
+        if(exportAbandoned||engine.generation()!=exportGeneration||!droneExportJob){
+            if(droneExportCancel)droneExportCancel->store(true,std::memory_order_release);
+            droneExportCancel.reset();droneExportJob.reset();droneExportPreparing=false;
+            exportEncoding=false;exportBusy=false;exportOwner=WavExportOwner::none;
+            exportDryPath.clear();exportWetPath.clear();exportStatus="WAV export cancelled";
+            return;
+        }
+        auto job=droneExportJob;
+        const auto state=job->state.load(std::memory_order_acquire);
+        if(state==0)return;
+        droneExportPreparing=false;exportEncoding=false;droneExportCancel.reset();
+        if(state==1){
+            droneExportJob.reset();
+            exportStatus="Choose a WAV destination";
+            auto dryData=std::make_shared<std::vector<std::uint8_t>>(std::move(job->dryBytes));
+            auto wetData=std::make_shared<std::vector<std::uint8_t>>(std::move(job->wetBytes));
+            const std::weak_ptr<int> lifetime=exportLifetime;
+            auto choose=[this,lifetime,sequence=exportSequence,dryData,wetData](juce::File file){
+                if(lifetime.expired()||exportAbandoned||sequence!=exportSequence
+                    ||exportOwner!=WavExportOwner::drone)return;
+                if(engine.generation()!=exportGeneration){
+                    ++exportSequence;exportAbandoned=true;exportChooser.reset();
+                    exportBusy=false;exportOwner=WavExportOwner::none;
+                    exportDryPath.clear();exportWetPath.clear();exportStatus="WAV export cancelled";
+                    return;
+                }
+                if(file==juce::File{}){
+                    exportBusy=false;exportOwner=WavExportOwner::none;
+                    exportDryPath.clear();exportWetPath.clear();exportStatus="WAV export cancelled";return;
+                }
+                auto wet=file;if(!wet.hasFileExtension("wav"))wet=wet.withFileExtension("wav");
+                if(wet.getFileName().isEmpty()||wet.isDirectory()||!wet.getParentDirectory().isDirectory()){
+                    exportBusy=false;exportOwner=WavExportOwner::none;
+                    exportDryPath.clear();exportWetPath.clear();
+                    exportStatus="WAV export failed: could not write the selected file";return;
+                }
+                const auto dry=wet.getParentDirectory().getChildFile(wet.getFileNameWithoutExtension()+".dry.wav");
+                if(dry==wet||dry.isDirectory()){
+                    exportBusy=false;exportOwner=WavExportOwner::none;
+                    exportDryPath.clear();exportWetPath.clear();
+                    exportStatus="WAV export failed: could not write the selected file";return;
+                }
+                if(dry.exists()&&!wet.exists()){
+                    exportBusy=false;exportOwner=WavExportOwner::none;
+                    exportDryPath.clear();exportWetPath.clear();
+                    exportStatus="WAV export failed: dry destination exists; choose another filename";return;
+                }
+                exportDryPath=dry.getFullPathName();exportWetPath=wet.getFullPathName();
+                exportStatus="Saving WAV";exportWriteResult->store(-1,std::memory_order_release);
+                try {
+                    exportWriter.addJob([wet,dry,dryData,wetData,state=exportWriteResult]{
+                        bool ok=false;
+                        try{ok=writeDroneWavPair(wet,dry,wetData,dryData);}catch(...){ok=false;}
+                        state->store(ok?1:2,std::memory_order_release);
+                    });
+                }catch(...){exportWriteResult->store(2,std::memory_order_release);}
+            };
+            try {
+                if(exportDestination)exportDestination(exportFilename,std::move(choose));
+                else {
+                    exportChooser=std::make_unique<juce::FileChooser>("Save Drone Dry/Wet WAV",
+                        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(exportFilename),"*.wav");
+                    exportChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles
+                        |juce::FileBrowserComponent::warnAboutOverwriting,
+                        [choose=std::move(choose)](const juce::FileChooser& chooser){choose(chooser.getResult());});
+                }
+            }catch(...){
+                exportChooser.reset();exportBusy=false;exportOwner=WavExportOwner::none;
+                exportDryPath.clear();exportWetPath.clear();
+                exportStatus="WAV export failed: could not open the save dialog";
+            }
+            return;
+        }
+        droneExportJob.reset();exportBusy=false;exportOwner=WavExportOwner::none;
+        exportDryPath.clear();exportWetPath.clear();
+        if(state==3)exportStatus="WAV export cancelled";
+        else {
+            auto why=juce::String::fromUTF8(job->error.data(),static_cast<int>(job->error.size()));
+            if(why.isEmpty())why="could not render drone";
+            exportStatus="WAV export failed: "+why;
+        }
+        return;
+    }
+    // This shared service also owns meter generations. Keep it scheduled until
+    // destruction: an idle stop could race the first host prepare wakeup.
+    if(!exportEncoding)return;
+    aion::WavExport output;if(!engine.popExport(output))return;
+    exportEncoding=false;
+    if(exportAbandoned||engine.generation()!=exportGeneration){
+        exportBusy=false;exportOwner=WavExportOwner::none;exportStatus="WAV export cancelled";return;
+    }
+    if(output.bytes.empty()){
+        exportBusy=false;exportOwner=WavExportOwner::none;
+        exportStatus="WAV export failed: loop changed or encoding ran out of memory";return;
+    }
+    exportStatus="Choose a WAV destination";
+    const std::weak_ptr<int> lifetime=exportLifetime;
+    try {
+    auto choose=[this,lifetime,sequence=exportSequence,data=std::make_shared<std::vector<std::uint8_t>>(std::move(output.bytes))](juce::File file){
+        if(lifetime.expired()||exportAbandoned||sequence!=exportSequence||exportOwner==WavExportOwner::drone)return;
+        if(file==juce::File{}){
+            exportBusy=false;exportOwner=WavExportOwner::none;exportStatus="WAV export cancelled";return;
+        }
+        exportStatus="Saving WAV";exportWriteResult->store(-1);
+        try {exportWriter.addJob([file,data,state=exportWriteResult]{
+            bool ok=false;
+            try {
+                juce::TemporaryFile temporary(file);
+                {juce::FileOutputStream stream(temporary.getFile());
+                 ok=stream.openedOk()&&stream.write(data->data(),data->size());stream.flush();ok=ok&&stream.getStatus().wasOk();}
+                if(ok)ok=temporary.overwriteTargetFileWithTemporary();
+            }catch(...){ok=false;}
+            state->store(ok?1:2,std::memory_order_release);
+        });}catch(...){exportWriteResult->store(2,std::memory_order_release);}
+    };
+    if(exportDestination)exportDestination(exportFilename,std::move(choose));
+    else {
+        exportChooser=std::make_unique<juce::FileChooser>("Export Loop WAV",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(exportFilename),"*.wav");
+        exportChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
+            [choose=std::move(choose)](const juce::FileChooser& chooser){choose(chooser.getResult());});
+    }
+    }catch(...){exportChooser.reset();exportBusy=false;exportOwner=WavExportOwner::none;exportStatus="WAV export failed: could not open the save dialog";}
+}
 void AionProcessor::timerCallback(){
    #if JucePlugin_Build_Standalone && ! JUCE_IOS && ! JUCE_ANDROID
     if(!cliServer)if(auto* holder=juce::StandalonePluginHolder::getInstance())if(holder->processor.get()==this)
@@ -6418,40 +6664,7 @@ void AionProcessor::timerCallback(){
     serviceProjectOpen();
     serviceProjectOpenBarrierReceipts();
     {if(droneDelayServicePending.load(std::memory_order_acquire)){std::lock_guard guard(midiSettingsMutex);serviceDroneDelayReplacements();}}
-    const auto written=exportWriteResult->load(std::memory_order_acquire);
-    if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
-    // This shared service also owns meter generations. Keep it scheduled until
-    // destruction: an idle stop could race the first host prepare wakeup.
-    if(!exportEncoding)return;
-    aion::WavExport output;if(!engine.popExport(output))return;
-    exportEncoding=false;
-    if(exportAbandoned||engine.generation()!=exportGeneration){exportBusy=false;exportStatus="WAV export cancelled";return;}
-    if(output.bytes.empty()){exportBusy=false;exportStatus="WAV export failed: loop changed or encoding ran out of memory";return;}
-    exportStatus="Choose a WAV destination";
-    const std::weak_ptr<int> lifetime=exportLifetime;
-    try {
-    auto choose=[this,lifetime,sequence=exportSequence,data=std::make_shared<std::vector<std::uint8_t>>(std::move(output.bytes))](juce::File file){
-        if(lifetime.expired()||exportAbandoned||sequence!=exportSequence)return;
-        if(file==juce::File{}){exportBusy=false;exportStatus="WAV export cancelled";return;}
-        exportStatus="Saving WAV";exportWriteResult->store(-1);
-        try {exportWriter.addJob([file,data,state=exportWriteResult]{
-            bool ok=false;
-            try {
-                juce::TemporaryFile temporary(file);
-                {juce::FileOutputStream stream(temporary.getFile());
-                 ok=stream.openedOk()&&stream.write(data->data(),data->size());stream.flush();ok=ok&&stream.getStatus().wasOk();}
-                if(ok)ok=temporary.overwriteTargetFileWithTemporary();
-            }catch(...){ok=false;}
-            state->store(ok?1:2,std::memory_order_release);
-        });}catch(...){exportWriteResult->store(2,std::memory_order_release);}
-    };
-    if(exportDestination)exportDestination(exportFilename,std::move(choose));
-    else {
-        exportChooser=std::make_unique<juce::FileChooser>("Export Loop WAV",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(exportFilename),"*.wav");
-        exportChooser->launchAsync(juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
-            [choose=std::move(choose)](const juce::FileChooser& chooser){choose(chooser.getResult());});
-    }
-    }catch(...){exportChooser.reset();exportBusy=false;exportStatus="WAV export failed: could not open the save dialog";}
+    serviceWavExport();
 }
 void AionProcessor::invalidateDeviceClock() noexcept {
     activeDeviceClockEpoch.store(0,std::memory_order_release);
@@ -6909,7 +7122,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
-    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList";
+    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList"||action=="export";
     if(operation=="sampler")return action=="get"||action=="status";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
@@ -6932,6 +7145,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceLoadResult();
     serviceReaperExport();
     serviceMasterRecord();
+    serviceWavExport();
     serviceProjectSave();
     // A foreground project SAVE/INSPECT/OPEN transaction owns the boundary. Do
     // not start a background recovery from this preamble; the transaction's own
@@ -7074,6 +7288,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);
+        result->setProperty("exportDryPath",exportDryPath);result->setProperty("exportWetPath",exportWetPath);
         result->setProperty("reaperExportBusy",reaperExportBusy);
         result->setProperty("reaperExportState",reaperExportState);
         result->setProperty("reaperExportStatus",reaperExportStatus);
@@ -7477,7 +7692,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         if(exportBusy){result->setProperty("exportBusy",true);return fail("A WAV export is already in progress");}
         if(reaperExportBusy)return fail("A REAPER export is already in progress");
         if(!engine.enqueueExport({static_cast<unsigned>(static_cast<int>(id)),static_cast<unsigned>(static_cast<int>(generation)),static_cast<std::uint64_t>(static_cast<double>(waveform)),false,encoding}))return fail("WAV export unavailable");
-        ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;exportBusy=exportEncoding=true;exportStatus="Preparing WAV";startTimer(25);
+        ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;
+        exportOwner=WavExportOwner::loopClip;exportDryPath.clear();exportWetPath.clear();
+        exportBusy=exportEncoding=true;exportStatus="Preparing WAV";startTimer(25);
         result->setProperty("ok",true);
     } else if (operation == "reaperExport") {
         const auto id=request.getProperty("track",{}),output=request.getProperty("output",{});
@@ -9243,6 +9460,72 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         }
         return true;
     };
+    if(action=="export"){
+        if(!validateCommandFence())return false;
+        const auto filename=request.getProperty("filename",{});
+        const auto name=filename.toString();
+        if(!filename.isString()||name.length()>4096||!name.endsWith(".wav")
+            ||!name.dropLastCharacters(4).containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+            ||name.length()<=4){
+            result.setProperty("error","Invalid WAV filename");return false;
+        }
+        const auto exportIdValue=request.getProperty("id",0);
+        if(!exportIdValue.isInt()){result.setProperty("error","Expected integer drone id");return false;}
+        const int exportId=static_cast<int>(exportIdValue);
+        std::lock_guard exportGuard(midiSettingsMutex);
+        serviceDroneDelayReplacements();
+        if(exportId<0||exportId>=static_cast<int>(droneSession.count)){
+            result.setProperty("error","Drone id outside the current inventory");return false;
+        }
+        const auto id=static_cast<unsigned>(exportId);
+        if(pendingDroneDelay[id].active){
+            result.setProperty("error","Wait for the drone delay replacement");return false;
+        }
+        if(exportBusy){
+            result.setProperty("exportBusy",true);
+            result.setProperty("error","A WAV export is already in progress");return false;
+        }
+        if(reaperExportBusy)return [&]{result.setProperty("error","A REAPER export is in progress");return false;}();
+        if(loadBusy||loadWorkerState.load(std::memory_order_acquire)!=0){
+            result.setProperty("error","A WAV load is in progress; wait and retry");return false;
+        }
+        if(latest.generation==0||latest.generation!=engine.generation()
+            ||preparedGeneration.load(std::memory_order_acquire)!=latest.generation
+            ||!(latest.sampleRate>0)||!std::isfinite(latest.sampleRate)){
+            result.setProperty("error","Drone WAV export unavailable: audio is not ready");return false;
+        }
+        const double bpm=latest.sync.settings.bpm;
+        const double seconds=latest.sync.loopSeconds+3.0;
+        const double frameCount=seconds*latest.sampleRate;
+        if(!std::isfinite(bpm)||bpm<10.0||bpm>999.0||!std::isfinite(seconds)
+            ||seconds<=0||!std::isfinite(frameCount)||frameCount<1
+            ||frameCount>static_cast<double>(maxDroneExportFrames)){
+            result.setProperty("error","Drone WAV export is too long; reduce session bars or tempo");
+            return false;
+        }
+        auto job=std::make_shared<DroneExportJob>();
+        job->frames=static_cast<std::uint64_t>(std::llround(frameCount));
+        job->sampleRate=latest.sampleRate;job->generation=engine.generation();job->droneId=exportId;
+        const auto source=droneSession.drones[id].render;
+        auto cancel=std::make_shared<std::atomic<bool>>(false);
+        ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;
+        exportOwner=WavExportOwner::drone;exportDryPath.clear();exportWetPath.clear();
+        exportBusy=exportEncoding=true;exportStatus="Preparing WAV";
+        droneExportJob=job;droneExportCancel=cancel;droneExportPreparing=true;
+        try {
+            droneExportWriter.addJob([this,job,source,id,rate=latest.sampleRate,bpm,cancel]{
+                runDroneExportJob(job,source,id,rate,bpm,cancel);
+            });
+        }catch(...){
+            droneExportJob.reset();droneExportCancel.reset();droneExportPreparing=false;
+            exportEncoding=false;exportBusy=false;exportOwner=WavExportOwner::none;
+            exportDryPath.clear();exportWetPath.clear();
+            exportStatus="WAV export failed: could not start the export worker";
+            result.setProperty("error",exportStatus);return false;
+        }
+        startTimer(25);
+        return true;
+    }
     if(action=="userPresetList"){
         std::lock_guard guard(midiSettingsMutex);
         result.setProperty("presets",droneUserSynthPresetListValue(droneSession.synthPresets));

@@ -623,6 +623,28 @@ private:
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
+    enum class WavExportOwner : std::uint8_t {none,loopClip,drone};
+    WavExportOwner exportOwner=WavExportOwner::none;
+    // Worker-owned drone dry/wet render. The job is shared with the worker and
+    // dropped by the message owner on cancel/generation change; only the worker
+    // renders, only the message owner opens choosers or mutates export state.
+    struct DroneExportJob {
+        std::atomic<int> state{0}; // 0 preparing, 1 ready, 2 failed, 3 cancelled.
+        std::string error;
+        std::vector<std::uint8_t> dryBytes,wetBytes;
+        double sampleRate=0;
+        std::uint64_t frames=0;
+        std::uint32_t generation=0;
+        int droneId=-1;
+    };
+    juce::ThreadPool droneExportWriter{1};
+    std::shared_ptr<DroneExportJob> droneExportJob;
+    std::shared_ptr<std::atomic<bool>> droneExportCancel;
+    bool droneExportPreparing=false;
+    juce::String exportDryPath,exportWetPath;
+    void serviceWavExport();
+    void runDroneExportJob(std::shared_ptr<DroneExportJob>,aion::DroneRenderSettings,
+                           unsigned,double,double,std::shared_ptr<std::atomic<bool>>);
     // Minimal REAPER project export. Admission and the RPP formatter are
     // message-owned; immutable WAV bytes and text are published by the existing
     // export writer. No audio callback, session state or GUI panel is involved,

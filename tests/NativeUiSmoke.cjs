@@ -745,6 +745,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const droneSnapshot=await evaluate(`AionNative.request({operation:'snapshot'})`);
    assert.equal(await evaluate(`document.querySelectorAll('#drone-instances-container [data-drone]').length`),droneSnapshot.drones.length,'drone rack renders every native drone');
    assert(await evaluate(`!!document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]')`),'drone header is the transport control');
+   const droneWavControl=await evaluate(`(()=>{const buttons=[...document.querySelectorAll('#drone-instances-container [data-drone-export]')];const b=buttons[0];return b?{count:buttons.length,text:b.textContent,disabled:b.disabled,title:b.title,card:b.closest('[data-drone]')?.dataset.drone}:null;})()`);
+   assert(droneWavControl&&droneWavControl.count===droneSnapshot.drones.length&&droneWavControl.card==='0'&&droneWavControl.text==='WAV'&&!droneWavControl.disabled&&droneWavControl.title.includes('Dry/Wet WAV'),'existing drone card WAV control is enabled for dry/wet export only: '+JSON.stringify(droneWavControl));
    assert(!(await evaluate(`!!document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play], #drone-instances-container [data-drone="0"] [data-drone-mute]')`)),'no replacement header PLAY/MUTE buttons');
    const droneStage=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].state;
    await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]').click()`);

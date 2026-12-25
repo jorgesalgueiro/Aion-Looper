@@ -2223,6 +2223,34 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFKZG'.includes(meta.letter))
                 .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
             const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
+            // Native drone WAV export: one wet destination plus its dry sibling.
+            const droneExportFilename=(drone,now)=>{
+                const number=Number(drone?.id??0)+1;
+                const label=String(drone?.name||'').trim();
+                const safe=label?`${label.replace(/[^a-z0-9]/gi,'_')}_`:'';
+                return `${safe}Drone_${number}_${now}.wav`;
+            };
+            const droneExportRequest=(id,drone,generation,now)=>({
+                operation:'drone',action:'export',id,generation,
+                filename:droneExportFilename(drone,now),expiresAt:now+4000});
+            const requestDroneExport=id=>{
+                const drone=current(id);
+                if(!drone)return Promise.resolve({ok:false,error:'Unknown drone'});
+                if(!snapshot?.audioReady||!Number.isSafeInteger(snapshot.generation)||snapshot.generation<=0){
+                    const failure='Audio is not ready to export drone WAV';
+                    notify(failure);return Promise.resolve({ok:false,error:failure});
+                }
+                if(snapshot.exportBusy){
+                    const failure=snapshot.exportStatus||'A WAV export is already in progress';
+                    notify(failure);return Promise.resolve({ok:false,error:failure});
+                }
+                return rpc(droneExportRequest(id,drone,snapshot.generation,Date.now()))
+                    .then(reply=>{
+                        if(!reply?.ok)throw Error(reply?.error||'Drone WAV export unavailable');
+                        return reply;
+                    })
+                    .catch(e=>{const failure=String(e?.message??e);notify(failure);return {ok:false,error:failure};});
+            };
             const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
             let droneSynthPresetTail=Promise.resolve();
             const paramRevisions = new Map();
@@ -2771,7 +2799,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                             <span style="font-size:9px;color:#888;font-weight:bold;">PRST:</span>
                             <select data-drone-preset style="width:85px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" title="Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)" aria-label="Drone Preset"><option value="">-- PRESET --</option></select>
-                            ${unavailable('WAV', 'Dry/wet export', 'style="width:40px;height:20px;padding:0;"')}
+                            <button type="button" class="std-btn small" data-drone-export style="width:40px;height:20px;padding:0;" title="Save Dry/Wet WAV (wet at the chosen file, dry beside it as .dry.wav)">WAV</button>
                             <button type="button" class="std-btn small" data-drone-preset-save style="width:40px;height:20px;padding:0;" title="Save current drone synth parameters as a named user preset">SAVE</button>
                             <button type="button" class="std-btn small" data-drone-preset-load style="width:40px;height:20px;padding:0;" title="Load a saved user drone synth preset by name">LOAD</button>
                             <select data-drone-copy style="width:50px;height:20px;font-size:9px;background:#000;color:#ff0;border:1px solid #333;margin-left:2px;" aria-label="Complete copy from another drone"><option value="">&#8592; GET</option>${copyOptions}</select>
@@ -2883,6 +2911,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     const source = Number(event.target.value);
                     if (Number.isInteger(source)) send(model.copyRequest(source, id));
                     event.target.value = '';
+                });
+                root.querySelector('[data-drone-export]').addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    requestDroneExport(id);
                 });
                 root.querySelector('[data-drone-chain]').addEventListener('change', event => send({ action: 'chainSet', id, order: event.target.value.toUpperCase() }));
                 const chainPreset = root.querySelector('[data-drone-chain-preset]');

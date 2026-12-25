@@ -525,6 +525,36 @@ audio callback performs no allocation or I/O. EXP ALL beyond loop tracks
 replay, a common multi-export timeline and physical
 device/listening checks remain separate.
 
+### Native drone dry/wet WAV export
+
+```sh
+python tools/aion.py drone export 0 Drone_1.wav
+```
+
+The existing drone card WAV control and this CLI command share one native
+`drone`/`export` request (`id`, `generation`, `expiresAt`, suggested `.wav`
+filename). The worker renders that drone's current notes, sequence, synth
+parameters and FX chain in isolation through the native `DroneBank` for the
+session grid duration (`bars * numerator * 60 / bpm`) plus three seconds of tail
+at the current sample rate. At most 8,388,608 frames are accepted; longer
+requests fail without opening a chooser. Output is canonical stereo 16-bit PCM
+WAV.
+
+The chosen destination is the wet WAV and the dry pre-FX companion is written
+beside it as `<stem>.dry.wav` (for example `Drone_1.dry.wav`). Both files are
+written to temporary siblings and published atomically with rollback: a failed
+one-file write, missing/invalid folder or broken sibling never replaces the
+previous pair. Choosing an existing wet destination authorizes replacing both
+existing siblings; an existing dry sibling without a wet destination is refused.
+Cancel/error/overwrite handling and the `exportBusy`/`exportStatus`/
+`exportFilename` snapshot fields are shared with loop WAV export, with the
+published pair exposed as `exportDryPath`/`exportWetPath`. Audio generation
+changes during rendering or an open chooser cancel it and stale callbacks
+cannot write; expired or generation-mismatched requests are rejected at
+admission. Export never mutates live synth/note/chain/transport state and adds
+no audio-callback allocation or file I/O. Device/listening and OS-dialog button
+behavior remain separate checks.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

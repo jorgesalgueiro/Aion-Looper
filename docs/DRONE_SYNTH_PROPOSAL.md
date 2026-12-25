@@ -160,4 +160,12 @@ decide whether the instrument has the desired character.
   request/CLI/state path only; the existing drone GUI controls remain unported.
   No new visible controls or layout were added.
 - Dedicated percussion models and grain/wavetable textures are later slices.
+- The existing drone card WAV control now uses the shared native dry/wet export:
+  the worker renders only that drone's current notes/sequence/synth/FX through
+  the native `DroneBank` for the session grid plus a three-second tail, writes
+  the wet stereo PCM16 WAV to the chosen destination and its dry pre-FX sibling
+  as `<stem>.dry.wav`, and publishes the pair atomically with cancel/error/
+  overwrite and generation/expiry fencing. The CLI exposes the same `drone
+  export` request; live synth/notes/chain/transport state and saved compatibility
+  are unchanged, and no audio-callback allocation or I/O is added.
 

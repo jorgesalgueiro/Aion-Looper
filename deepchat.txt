@@ -1,11 +1,10 @@
-AUTHOR: independent audit (24 December 2026)
+AUTHOR: independent audit (25 December 2026)
 TASK TYPE: implementation
-FEATURE IDENTITY: Drone card dry/wet WAV export via shared native export/state/CLI/UI
-SOURCE CHECKPOINT: current accepted drone user-preset candidate plus working tree
-ACTIVE ASSIGNMENT: Implement the existing drone card WAV placeholder as a shared native dry/wet export using the current drone's native render path. Enable only the existing WAV control, reuse the existing native export chooser/atomic file publication/error/cancel guards, expose the same export through the validated CLI/shared request layer, and preserve saved-state compatibility and all current drone synth/notes/chain/transport behavior. Do not add or relocate visible controls, modify unrelated UI, or bump package version.
+FEATURE IDENTITY: EXP ALL drone track dry/wet performance stems through shared native master recording/export
+SOURCE CHECKPOINT: 18cbaf614e5bf0ead2d9f05affffa1c3dadc5aa2 plus accepted drone dry/wet export candidate
+ACTIVE ASSIGNMENT: Extend the existing RECORD MASTER / EXP ALL performance-export transaction so active committed drone tracks produce sample-aligned dry (pre-FX) and wet (post-FX) stereo PCM16 WAV stems alongside the existing InputId 0 and loop stems, closing the documented EXP ALL honest limit for drones. Reuse the native DroneBank render/tap path and the accepted loop/input stem contract, naming, admission, overwrite/rollback, finalize/publish, cancel, device-release, generation and expiry guards; derive drone stems from the existing audio-owned drone pass and add no audio-callback allocation, locks or file I/O. Expose the same transaction through shared CLI/state/snapshot paths, preserve saved compatibility, existing loop/input stems and drone playback/export behavior, and add no visible controls without owner approval. Follow the existing EXP ALL loop tap contract (dry before the track FX chain, wet after it, before fader/pan/mute/solo; performed master unchanged) and strictly note any drone-specific policy difference rather than silently changing behavior.
 ACCEPTANCE CHECKLIST:
-- exact dry/wet stereo WAV bytes from native drone PCM with note/sequence/FX isolation at 64/128
-- chooser/cancel/error/overwrite atomicity and stale-generation/expiry fencing
-- CLI and WebView share the native request path
-- zero callback allocation/free
-- focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit.
+- exact source-aligned drone dry (pre-FX) and wet (post-FX) stems with the existing loop/input stem contract, isolated per drone, at 64/128 blocks
+- full-set atomic publication/rollback across master, input, loop and drone stems, overwrite conflict, cancel, device-release, finalize and header guards
+- shared CLI/state/snapshot naming, existing drone mute/solo/fader behavior, saved-state compatibility and unchanged live drone playback/export
+- zero audio-callback allocation/free/locks; focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit/push

@@ -654,7 +654,17 @@ public:
 
     struct Sample { float left = 0, right = 0; };
     Sample render(std::uint64_t frame) noexcept {
+        return renderInternal(frame, nullptr, 0);
+    }
+    // Worker/offline rendering taps the selected drone's pre-FX stereo bus on
+    // the same pass as its post-FX output. No state or DSP path is duplicated.
+    Sample renderWithDry(std::uint64_t frame, unsigned dryTrack, Sample& dry) noexcept {
+        return renderInternal(frame, &dry, dryTrack);
+    }
+private:
+    Sample renderInternal(std::uint64_t frame, Sample* dryOut, unsigned dryTrack) noexcept {
         currentFrame = frame;
+        if (dryOut) *dryOut = {};
         if (!blockSettingsValid) return {};
         // Sequencer: one bounded pass per sample over the fixed inventory.
         for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -777,7 +787,7 @@ public:
         // The direct sum keeps the accepted analog slice's arithmetic exactly
         // when no chain is active.
         if (!blockFxActive) {
-            double left = 0, right = 0;
+            double left = 0, right = 0, dryLeft = 0, dryRight = 0;
             for (auto& voice : voices) {
                 if (!voice.active) continue;
                 const auto& settings = blockSettings[voice.track];
@@ -785,8 +795,13 @@ public:
                 out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
                 left += out * voice.leftGain;
                 right += out * voice.rightGain;
+                if (dryOut && voice.track == dryTrack) {
+                    dryLeft += out * voice.leftGain;
+                    dryRight += out * voice.rightGain;
+                }
                 if (!voice.amp.active()) voice.active = false;
             }
+            if (dryOut) *dryOut = {static_cast<float>(dryLeft), static_cast<float>(dryRight)};
             return {static_cast<float>(left), static_cast<float>(right)};
         }
         std::array<Sample, droneCapacity> droneBus{};
@@ -803,6 +818,7 @@ public:
         // Each drone's chain processes only its own bus, then the buses sum.
         float left = 0, right = 0;
         for (unsigned d = 0; d < droneCapacity; ++d) {
+            if (dryOut && d == dryTrack) *dryOut = droneBus[d];
             const auto processed = processFx(d, droneBus[d]);
             left += processed.left;
             right += processed.right;
@@ -810,6 +826,7 @@ public:
         // Keep one bounded bus stage: substantial dry tone, gentle saturation.
         return {left, right};
     }
+public:
     // Audio owner diagnostics for focused tests.
     unsigned activeVoices(unsigned track = droneCapacity) const noexcept {
         unsigned count = 0;

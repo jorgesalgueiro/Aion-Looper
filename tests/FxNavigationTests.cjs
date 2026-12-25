@@ -161,6 +161,8 @@ module.exports=(async()=>{
  assert(text.includes("const chainPreset = root.querySelector('[data-drone-chain-preset]');"),'drone cards bind the production chain preset selector');
  assert(text.includes("select.value = '';")&&text.includes('applyDroneChainPreset(id, value);'),'drone chain preset choice resets to placeholder and dispatches through the production preset path');
  assert(text.includes('syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);'),'drone refresh populates the shared catalog');
+ assert(text.includes('data-drone-export')&&!text.includes("unavailable('WAV'"),'drone card enables only the existing WAV control for dry/wet export');
+ assert(text.includes("root.querySelector('[data-drone-export]').addEventListener('click'")&&text.includes('requestDroneExport(id);'),'drone card WAV control dispatches through the shared native export request');
  const makeOption=tag=>({tag,children:[],dataset:{},style:{},listeners:{},textContent:'',value:'',title:'',disabled:false,
   append(...nodes){for(const node of nodes){this.children.push(node);node.parent=this;}},
   replaceChildren(...nodes){this.children=[];for(const node of nodes){this.children.push(node);node.parent=this;}},
@@ -193,7 +195,7 @@ module.exports=(async()=>{
  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
  const begin=text.indexOf('            // Drone targets provision'),end=text.indexOf('            const slider =',begin);
  assert(begin>=0&&end>begin);
- vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions,droneUserPresetCatalog,saveDroneSynthPreset,applyDroneUserSynthPreset,promptSaveDroneSynthPreset,promptLoadDroneSynthPreset,noteUserPresetRevision,currentUserPresetRevision};',context);
+ vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions,droneUserPresetCatalog,saveDroneSynthPreset,applyDroneUserSynthPreset,promptSaveDroneSynthPreset,promptLoadDroneSynthPreset,noteUserPresetRevision,currentUserPresetRevision,droneExportFilename,droneExportRequest,requestDroneExport};',context);
  const api=context.presetFx;
  const catalog=api.droneChainPresetCatalog(snapshot);
  const byValue=Object.fromEntries(catalog.map(entry=>[entry.value,entry]));
@@ -518,4 +520,39 @@ module.exports=(async()=>{
  assert.equal((await saveByName).ok,true);
  assert.equal(api.currentParamRevision(0),22);assert.equal(api.currentUserPresetRevision(),8);
  console.log('PASS: drone card SAVE/LOAD user synth preset library uses shared ordered revision-fenced save/apply requests, prompt name/list feedback and fail-closed status');
+
+ // Existing drone card WAV control: shared native export request, bounded
+ // filename/expiry, unavailable/busy guards and fail-closed rejection feedback.
+ snapshot={generation:12,audioReady:true,exportBusy:false,exportStatus:'',
+  drones:[{id:0,name:'Night / Lead',params:{}},{id:4,name:'',params:{}}]};
+ requests.length=0;errors.length=0;
+ assert.equal(api.droneExportFilename(snapshot.drones[0],123456),'Night___Lead_Drone_1_123456.wav');
+ assert.equal(api.droneExportFilename(snapshot.drones[1],77),'Drone_5_77.wav');
+ assert.deepEqual(JSON.parse(JSON.stringify(api.droneExportRequest(0,snapshot.drones[0],12,123456))),
+  {operation:'drone',action:'export',id:0,generation:12,filename:'Night___Lead_Drone_1_123456.wav',expiresAt:127456});
+ let dispatchedExport=null;
+ rpcHandler=async request=>{dispatchedExport=request;return {ok:true};};
+ const exportStartedAt=Date.now();
+ const exportReply=await api.requestDroneExport(0);
+ assert.equal(exportReply.ok,true);
+ assert.equal(requests.length,1);
+ assert.equal(requests[0].operation,'drone');assert.equal(requests[0].action,'export');
+ assert.equal(requests[0].id,0);assert.equal(requests[0].generation,12);
+ assert(requests[0].filename.endsWith('.wav')&&requests[0].filename.includes('Night___Lead_Drone_1_'));
+ assert(Number.isInteger(requests[0].expiresAt)&&requests[0].expiresAt>=exportStartedAt+4000-50&&requests[0].expiresAt<=Date.now()+4000);
+ assert.equal(JSON.stringify(dispatchedExport),JSON.stringify(requests[0]),'drone export uses the exact shared native request');
+ snapshot={...snapshot,exportBusy:true,exportStatus:'Saving WAV'};
+ const busyExport=await api.requestDroneExport(0);
+ assert.equal(busyExport.ok,false);assert.equal(busyExport.error,'Saving WAV');assert.equal(requests.length,1);
+ assert(errors.at(-1).includes('Saving WAV'));
+ snapshot={...snapshot,exportBusy:false,audioReady:false};
+ const notReadyExport=await api.requestDroneExport(0);
+ assert.equal(notReadyExport.ok,false);assert(notReadyExport.error.includes('Audio is not ready'));
+ assert.equal(requests.length,1);assert(errors.at(-1).includes('Audio is not ready'));
+ snapshot={...snapshot,audioReady:true};
+ rpcHandler=async request=>({ok:false,error:'Command expired; refresh state before retrying'});
+ const rejectedExport=await api.requestDroneExport(0);
+ assert.equal(rejectedExport.ok,false);assert.equal(rejectedExport.error,'Command expired; refresh state before retrying');
+ assert.equal(requests.length,2);assert(errors.at(-1).includes('Command expired'));
+ console.log('PASS: drone card enables only the existing WAV control and dispatches the shared native dry/wet export request with bounded expiry, busy/audio guards and fail-closed feedback');
 }).catch(error=>{console.error(error);process.exitCode=1;});

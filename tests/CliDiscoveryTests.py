@@ -274,6 +274,47 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertFalse(refused['ok'], refused)
                 self.assertIn('User preset revision unavailable', refused['error'])
 
+    def test_drone_export_command_uses_validated_shared_request(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 77,
+                    'drones': [{'id': 0, 'name': 'Night'}], 'audioReady': True}
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            if request.get('filename') == 'Bad Name.wav':
+                return {'ok': False, 'error': 'Invalid WAV filename'}
+            return {'ok': True, **request}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                calls.clear()
+                exported = API.main(['--root', directory, '--instance', 'healthy',
+                                     'drone', 'export', '0', 'Night_Drone_1.wav'])
+                self.assertTrue(exported['ok'], exported)
+                self.assertEqual(len(calls), 2, calls)
+                self.assertEqual(calls[0], {'operation': 'snapshot'})
+                request = calls[1]
+                self.assertEqual(request['operation'], 'drone')
+                self.assertEqual(request['action'], 'export')
+                self.assertEqual(request['id'], 0)
+                self.assertEqual(request['filename'], 'Night_Drone_1.wav')
+                self.assertEqual(request['generation'], 77)
+                self.assertIsInstance(request['expiresAt'], int)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'export', '3', 'Night_Drone_1.wav'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(len(calls), 1, 'unknown drone id sends only the snapshot read')
+                calls.clear()
+                rejected = API.main(['--root', directory, '--instance', 'healthy',
+                                     'drone', 'export', '0', 'Bad Name.wav'])
+                self.assertFalse(rejected['ok'], rejected)
+                self.assertEqual(rejected['error'], 'Invalid WAV filename')
+                self.assertEqual(len(calls), 2)
+
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],
                                 env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),

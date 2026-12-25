@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "plugin/LocalCommandServer.h"
 #include "plugin/Processor.h"
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <memory>
 #include <thread>
 #include <vector>
 // The protected CMake target list is frozen for the WAV-load repair, so compile
@@ -515,6 +520,371 @@ static void droneRestoreRevisionTest(int block) {
     droneRestoreRevisionCase(block, 19, 'Z');
     droneRestoreRevisionCase(block, 19, 'G');
     droneRestoreRevisionCase(block, 19, 'D');
+}
+struct DroneExportPickerState {
+    struct Choice {juce::String filename;std::function<void(juce::File)> complete;};
+    std::vector<Choice> choices;
+};
+static std::vector<std::uint8_t> readDroneExportFile(const juce::File& file){
+    juce::FileInputStream stream(file);
+    check(stream.openedOk(),"drone export file opens");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(stream.getTotalLength()));
+    check(stream.read(bytes.data(),static_cast<int>(bytes.size()))==static_cast<int>(bytes.size()),
+          "drone export file reads fully");
+    return bytes;
+}
+static void renderDroneExportOracle(const aion::DroneRenderSettings& source,unsigned track,
+        double rate,double bpm,std::uint64_t frames,
+        std::vector<std::uint8_t>& dry,std::vector<std::uint8_t>& wet){
+    auto bank=std::make_unique<aion::DroneBank>();
+    aion::DroneBank::Settings isolated{};
+    auto settings=source;settings.playing=true;settings.stopEpoch=0;settings.editEpoch=0;
+    isolated[track]=settings;
+    auto& pending=bank->messageSettings();pending=isolated;bank->publishMessageSettings();
+    bank->prepare(rate);
+    check(!(settings.fx.chain.contains('D')&&settings.fx.delay.enabled&&!bank->delayStorageReady(track)),
+          "drone export oracle delay storage");
+    bank->setClock(bpm,0,false,0);bank->beginBlock();
+    std::vector<float> dryLeft(frames),dryRight(frames),wetLeft(frames),wetRight(frames);
+    for(std::uint64_t frame=0;frame<frames;++frame){
+        aion::DroneBank::Sample drySample{};
+        const auto wetSample=bank->renderWithDry(frame,track,drySample);
+        const auto i=static_cast<std::size_t>(frame);
+        dryLeft[i]=drySample.left;dryRight[i]=drySample.right;
+        wetLeft[i]=wetSample.left;wetRight[i]=wetSample.right;
+    }
+    dry=aion::encodeWav(dryLeft,dryRight,rate,2,aion::WavEncoding::pcm16);
+    wet=aion::encodeWav(wetLeft,wetRight,rate,2,aion::WavEncoding::pcm16);
+}
+// Native drone dry/wet WAV export through the shared production queue/chooser/
+// worker path. Independent DroneBank rendering supplies the exact byte oracle;
+// every callback below is the real production processor at 64/128 blocks.
+static void droneExportTests(int block){
+    using namespace aion;
+    const auto tempDir=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-export-"+juce::Uuid().toString());
+    check(tempDir.createDirectory().wasOk(),"drone export temp directory");
+    auto picker=std::make_shared<DroneExportPickerState>();
+    auto p=std::make_unique<AionProcessor>([picker](const juce::String& filename,
+            std::function<void(juce::File)> complete){
+        picker->choices.push_back({filename,std::move(complete)});
+    },AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},tempDir.getChildFile("recovery"));
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    auto command=[&](const char* json){
+        auto r=juce::JSON::parse(json);
+        r.getDynamicObject()->setProperty("generation",s["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto setEqGain=[&](double gain){
+        juce::Array<juce::var> values;
+        for(const float value:eqDefaults())values.add(value);
+        values.set(2,juce::var(gain));
+        auto* edit=new juce::DynamicObject();
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");edit->setProperty("id",0);
+        edit->setProperty("order","Q");edit->setProperty("effect","equalizer");
+        edit->setProperty("enabled",true);edit->setProperty("values",juce::var(values));
+        edit->setProperty("generation",s["generation"]);
+        edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({juce::var(edit)});
+    };
+    auto exportRequest=[&](int id,const juce::String& filename,
+                           const std::function<void(juce::DynamicObject&)>& mutate={}){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","drone");object->setProperty("action","export");
+        object->setProperty("id",id);object->setProperty("filename",filename);
+        object->setProperty("generation",s["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        if(mutate)mutate(*object);
+        return juce::var(object);
+    };
+    auto waitChoice=[&](const char* why)->DroneExportPickerState::Choice{
+        for(unsigned n=0;n<8000;++n){
+            (void)snap();
+            if(!picker->choices.empty()){
+                auto choice=std::move(picker->choices.front());
+                picker->choices.erase(picker->choices.begin());
+                return choice;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,why);return {};
+    };
+    auto waitExportDone=[&](const char* why){
+        for(unsigned n=0;n<8000;++n){
+            auto current=snap();
+            if(!static_cast<bool>(current["exportBusy"]))return current;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,why);return juce::var{};
+    };
+    // Distinct notes, sequence rate/count, gates, velocities, synth settings and
+    // an EQ chain. The independent oracle renders the same native path isolated.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":4})")["ok"]),"drone export stepsCount");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":16})")["ok"]),"drone export rate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"volume","value":0.4})")["ok"]),"drone export volume");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"pan","value":0.25})")["ok"]),"drone export pan");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":900})")["ok"]),"drone export cutoff");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"attack","value":0.01})")["ok"]),"drone export attack");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.05})")["ok"]),"drone export release");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.75})")["ok"]),"drone export step0");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":1,"field":"pitch","value":0.25})")["ok"]),"drone export step1 pitch");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":1,"field":"velocity","value":0.8})")["ok"]),"drone export step1 velocity");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":2,"field":"gate","value":0})")["ok"]),"drone export step2 gate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"pitch","value":0.6})")["ok"]),"drone export step3 pitch");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"velocity","value":0.5})")["ok"]),"drone export step3 velocity");
+    check(static_cast<bool>(setEqGain(18.0)["ok"]),"drone export EQ chain accepted");
+    DroneRenderSettings expected;
+    expected.stepsCount=4;expected.rate=16.0f;expected.volume=0.4f;expected.pan=0.25f;
+    expected.cutoff=900.0f;expected.attack=0.01f;expected.release=0.05f;
+    expected.steps[0]=0.75f;expected.steps[1]=0.25f;expected.vels[1]=0.8f;
+    expected.gates[2]=0.0f;expected.steps[3]=0.6f;expected.vels[3]=0.5f;
+    expected.fx.chain=normalizedSignalChain("Q");expected.fx.equalizer.enabled=true;
+    expected.fx.equalizer.values=eqDefaults();expected.fx.equalizer.values[2]=18.0f;
+    s=snap();
+    const double gridSeconds=static_cast<double>(s["gridLength"]);
+    const double bpm=static_cast<double>(s["syncBpm"]);
+    check(std::abs(gridSeconds-4.0)<1e-9&&std::abs(bpm-120.0)<1e-9,"drone export default session timing");
+    const auto frames=static_cast<std::uint64_t>(std::llround((gridSeconds+3.0)*8000.0));
+    std::vector<std::uint8_t> expectedDry,expectedWet;
+    renderDroneExportOracle(expected,0,8000.0,bpm,frames,expectedDry,expectedWet);
+    double dryEnergy=0,wetEnergy=0,dryWetDiff=0;
+    for(std::size_t i=44;i<expectedDry.size();++i)dryEnergy+=expectedDry[i];
+    for(std::size_t i=44;i<expectedWet.size();++i)wetEnergy+=expectedWet[i];
+    for(std::size_t i=0;i<std::min(expectedDry.size(),expectedWet.size());++i)
+        dryWetDiff+=std::abs(static_cast<double>(expectedDry[i])-expectedWet[i]);
+    check(expectedDry.size()==44+frames*4&&expectedWet.size()==44+frames*4,"drone oracle WAV extent");
+    check(dryEnergy>0&&wetEnergy>0&&dryWetDiff>0,"drone dry/wet oracle is audible and FX-dependent");
+    const auto unchangedDrone=snap()["drones"];
+    check(static_cast<bool>(p->request({exportRequest(0,"Night_Export.wav")})["ok"]),"drone export admitted");
+    auto preparing=snap();
+    check(static_cast<bool>(preparing["exportBusy"])&&preparing["exportStatus"].toString()=="Preparing WAV"
+          &&preparing["exportFilename"].toString()=="Night_Export.wav","drone export preparing state");
+    const auto beforeCallbackOps=operations;
+    watching=true;pump();watching=false;
+    check(operations==beforeCallbackOps,"drone export zero callback allocation/free");
+    auto choice=waitChoice("drone export first chooser timeout");
+    check(choice.filename=="Night_Export.wav","drone export chooser gets suggested filename");
+    const auto choosing=snap();
+    check(choosing["exportStatus"].toString()=="Choose a WAV destination","drone export chooser status");
+    const auto firstWet=tempDir.getChildFile("Night_Export.wav");
+    const auto firstDry=tempDir.getChildFile("Night_Export.dry.wav");
+    choice.complete(firstWet);
+    const auto exported=waitExportDone("drone export completion timeout");
+    check(exported["exportStatus"].toString()=="WAV saved","drone export saved status");
+    check(juce::File(exported["exportWetPath"].toString())==firstWet
+          &&juce::File(exported["exportDryPath"].toString())==firstDry,"drone export publishes both paths");
+    const auto dryBytes=readDroneExportFile(firstDry);
+    const auto wetBytes=readDroneExportFile(firstWet);
+    check(dryBytes==expectedDry,"drone dry WAV exact native PCM bytes");
+    check(wetBytes==expectedWet,"drone wet WAV exact native PCM bytes");
+    check(std::memcmp(dryBytes.data(),"RIFF",4)==0&&std::memcmp(dryBytes.data()+8,"WAVE",4)==0
+          &&dryBytes[20]==1&&dryBytes[22]==2&&dryBytes[34]==16,"drone dry WAV stereo PCM16 header");
+    check(std::memcmp(wetBytes.data(),"RIFF",4)==0&&std::memcmp(wetBytes.data()+8,"WAVE",4)==0
+          &&wetBytes[20]==1&&wetBytes[22]==2&&wetBytes[34]==16,"drone wet WAV stereo PCM16 header");
+    const auto afterExport=snap();
+    check(juce::JSON::toString(unchangedDrone,false)==juce::JSON::toString(afterExport["drones"],false),
+          "drone export leaves notes, sequence, chain and transport state unchanged");
+    // Another active drone with different notes/FX must not leak into this
+    // drone's export; the isolated oracle bytes remain exact.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":1,"key":"stepsCount","value":4})")["ok"]),"drone1 export isolation setup");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"generate","id":1,"rhythm":"Fill","seed":9})")["ok"]),"drone1 notes setup");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"chainSet","id":1,"order":"G","effect":"griz","enabled":true})")["ok"]),"drone1 chain setup");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":1})")["ok"]),"drone1 transport setup");
+    check(static_cast<bool>(p->request({exportRequest(0,"Isolation_Export.wav")})["ok"]),"isolation export admitted");
+    auto isolateChoice=waitChoice("isolation export chooser timeout");
+    isolateChoice.complete(tempDir.getChildFile("Isolation_Export.wav"));
+    check(waitExportDone("isolation export timeout")["exportStatus"].toString()=="WAV saved","isolation export saved");
+    check(readDroneExportFile(tempDir.getChildFile("Isolation_Export.dry.wav"))==expectedDry
+          &&readDroneExportFile(tempDir.getChildFile("Isolation_Export.wav"))==expectedWet,
+          "selected drone dry/wet bytes isolated from another active drone and FX");
+    // Changing only the selected drone's chain leaves dry identical and changes
+    // wet to the new native chain result.
+    check(static_cast<bool>(setEqGain(-12.0)["ok"]),"drone export alternate EQ chain accepted");
+    DroneRenderSettings alternate=expected;alternate.fx.equalizer.values[2]=-12.0f;
+    std::vector<std::uint8_t> alternateDry,alternateWet;
+    renderDroneExportOracle(alternate,0,8000.0,bpm,frames,alternateDry,alternateWet);
+    check(alternateDry==dryBytes&&alternateWet!=wetBytes,"alternate chain oracle separates dry/wet");
+    check(static_cast<bool>(p->request({exportRequest(0,"Alternate_Export.wav")})["ok"]),"alternate chain export admitted");
+    auto alternateChoice=waitChoice("alternate chain chooser timeout");
+    alternateChoice.complete(tempDir.getChildFile("Alternate_Export.wav"));
+    check(waitExportDone("alternate chain export timeout")["exportStatus"].toString()=="WAV saved","alternate chain export saved");
+    const auto alternateDryFile=readDroneExportFile(tempDir.getChildFile("Alternate_Export.dry.wav"));
+    const auto alternateWetFile=readDroneExportFile(tempDir.getChildFile("Alternate_Export.wav"));
+    check(alternateDryFile==dryBytes&&alternateDryFile==alternateDry,"chain edit preserves exact dry WAV bytes");
+    check(alternateWetFile==alternateWet&&alternateWetFile!=wetBytes,"chain edit updates wet WAV bytes from native FX");
+    s=snap();
+    // Request fence and filename validation reject atomically before a worker or
+    // chooser can start.
+    auto rejectedExport=[&](const char* why,const std::function<void(juce::DynamicObject&)>& mutate){
+        const auto beforeChoices=picker->choices.size();
+        const auto reply=p->request({exportRequest(0,"Valid_Name.wav",mutate)});
+        check(!static_cast<bool>(reply["ok"]),why);
+        const auto rejected=snap();
+        check(!static_cast<bool>(rejected["exportBusy"])&&picker->choices.size()==beforeChoices,why);
+    };
+    rejectedExport("stale drone export generation rejected",[&](juce::DynamicObject& o){
+        o.setProperty("generation",static_cast<int>(s["generation"])+1);
+    });
+    rejectedExport("missing drone export generation rejected",[&](juce::DynamicObject& o){o.removeProperty("generation");});
+    rejectedExport("expired drone export request rejected",[&](juce::DynamicObject& o){
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1));
+    });
+    rejectedExport("overlong drone export expiry rejected",[&](juce::DynamicObject& o){
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+6001));
+    });
+    rejectedExport("missing drone export expiry rejected",[&](juce::DynamicObject& o){o.removeProperty("expiresAt");});
+    rejectedExport("path traversal drone export filename rejected",[&](juce::DynamicObject& o){o.setProperty("filename","../Bad.wav");});
+    rejectedExport("space drone export filename rejected",[&](juce::DynamicObject& o){o.setProperty("filename","Bad Name.wav");});
+    rejectedExport("extension-only drone export filename rejected",[&](juce::DynamicObject& o){o.setProperty("filename",".wav");});
+    rejectedExport("non-string drone export filename rejected",[&](juce::DynamicObject& o){o.setProperty("filename",17);});
+    rejectedExport("unknown drone export id rejected",[&](juce::DynamicObject& o){o.setProperty("id",99);});
+    rejectedExport("malformed drone export id rejected",[&](juce::DynamicObject& o){o.setProperty("id","0");});
+    // Cancel while the worker is preparing a long render: no chooser, no file,
+    // and another request is rejected with exportBusy while it is pending.
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBars","value":16})")["ok"]),"long export bars");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBpm","value":30})")["ok"]),"long export bpm");
+    pump();s=snap();
+    check(static_cast<bool>(p->request({exportRequest(0,"Cancel_Prepare.wav")})["ok"]),"long prepare export admitted");
+    const auto duplicate=p->request({exportRequest(0,"Duplicate.wav")});
+    check(!static_cast<bool>(duplicate["ok"])&&static_cast<bool>(duplicate["exportBusy"]),
+          "second drone export rejected while preparing");
+    const auto cancelledPrepare=p->request({juce::JSON::parse(R"({"operation":"cancelExport"})")});
+    check(static_cast<bool>(cancelledPrepare["ok"]),"cancel preparing drone export accepted");
+    const auto afterPrepareCancel=snap();
+    check(!static_cast<bool>(afterPrepareCancel["exportBusy"])
+          &&afterPrepareCancel["exportStatus"].toString()=="WAV export cancelled",
+          "cancel preparing drone export clears busy/status");
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    (void)snap();
+    check(picker->choices.empty()&&!tempDir.getChildFile("Cancel_Prepare.wav").exists()
+          &&!tempDir.getChildFile("Cancel_Prepare.dry.wav").exists(),
+          "cancelled preparing export opens no chooser and writes no file");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBars","value":2})")["ok"]),"restore export bars");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBpm","value":120})")["ok"]),"restore export bpm");
+    pump();s=snap();
+    // Cancel an open chooser; a late old completion cannot write or disturb the
+    // replacement chooser, which still saves the pinned snapshot.
+    check(static_cast<bool>(p->request({exportRequest(0,"Old_Picker.wav")})["ok"]),"old chooser export admitted");
+    auto oldChoice=waitChoice("old chooser timeout");
+    check(static_cast<bool>(p->request({juce::JSON::parse(R"({"operation":"cancelExport"})")})["ok"]),"cancel chooser accepted");
+    auto afterChooserCancel=snap();
+    check(!static_cast<bool>(afterChooserCancel["exportBusy"])
+          &&afterChooserCancel["exportStatus"].toString()=="WAV export cancelled","cancel chooser clears busy/status");
+    const auto obsoleteTarget=tempDir.getChildFile("Obsolete.wav");
+    oldChoice.complete(obsoleteTarget);
+    check(!obsoleteTarget.exists(),"cancelled chooser callback cannot write");
+    check(static_cast<bool>(p->request({exportRequest(0,"New_Picker.wav")})["ok"]),"replacement chooser admitted");
+    auto newChoice=waitChoice("replacement chooser timeout");
+    oldChoice.complete(obsoleteTarget);
+    (void)snap();
+    check(!obsoleteTarget.exists(),"late old chooser callback cannot write during replacement");
+    const auto replacementPending=snap();
+    check(static_cast<bool>(replacementPending["exportBusy"])
+          &&replacementPending["exportFilename"].toString()=="New_Picker.wav"
+          &&replacementPending["exportStatus"].toString()=="Choose a WAV destination",
+          "late old callback leaves replacement chooser active");
+    newChoice.complete(tempDir.getChildFile("New_Picker.wav"));
+    check(waitExportDone("replacement chooser timeout")["exportStatus"].toString()=="WAV saved","replacement chooser saved");
+    check(readDroneExportFile(tempDir.getChildFile("New_Picker.wav"))==alternateWet
+          &&readDroneExportFile(tempDir.getChildFile("New_Picker.dry.wav"))==alternateDry,
+          "replacement chooser saves exact pinned dry/wet bytes");
+    // Empty picker result cancels; missing directory errors; both leave no wet file.
+    check(static_cast<bool>(p->request({exportRequest(0,"Empty_Picker.wav")})["ok"]),"empty picker export admitted");
+    auto emptyChoice=waitChoice("empty picker timeout");
+    emptyChoice.complete(juce::File{});
+    const auto emptyDone=waitExportDone("empty picker completion timeout");
+    check(!static_cast<bool>(emptyDone["exportBusy"])&&emptyDone["exportStatus"].toString()=="WAV export cancelled"
+          &&!tempDir.getChildFile("Empty_Picker.wav").exists(),"empty chooser cancels without files");
+    check(static_cast<bool>(p->request({exportRequest(0,"Missing_Folder.wav")})["ok"]),"missing folder export admitted");
+    auto missingChoice=waitChoice("missing folder chooser timeout");
+    missingChoice.complete(tempDir.getChildFile("missing-subdir").getChildFile("Target.wav"));
+    const auto missingDone=waitExportDone("missing folder completion timeout");
+    check(!static_cast<bool>(missingDone["exportBusy"])&&missingDone["exportStatus"].toString().contains("failed")
+          &&!tempDir.getChildFile("missing-subdir").exists(),"invalid destination fails without creating files");
+    // Overwrite both existing pair targets atomically with fresh bytes.
+    const auto overwriteWet=tempDir.getChildFile("Overwrite.wav");
+    const auto overwriteDry=tempDir.getChildFile("Overwrite.dry.wav");
+    overwriteWet.replaceWithText("old-wet");overwriteDry.replaceWithText("old-dry");
+    check(static_cast<bool>(p->request({exportRequest(0,"Overwrite.wav")})["ok"]),"overwrite export admitted");
+    auto overwriteChoice=waitChoice("overwrite chooser timeout");
+    overwriteChoice.complete(overwriteWet);
+    const auto overwriteDone=waitExportDone("overwrite completion timeout");
+    check(overwriteDone["exportStatus"].toString()=="WAV saved","overwrite export saved");
+    check(readDroneExportFile(overwriteWet)==alternateWet&&readDroneExportFile(overwriteDry)==alternateDry,
+          "overwrite replaces both pair files with exact new WAV bytes");
+    // A broken dry target must fail without overwriting the existing wet file.
+    const auto keepWet=tempDir.getChildFile("Keep_Old.wav");
+    const auto keepDry=tempDir.getChildFile("Keep_Old.dry.wav");
+    keepWet.replaceWithText("keep-old-wet");check(keepDry.createDirectory().wasOk(),"dry directory fixture");
+    check(static_cast<bool>(p->request({exportRequest(0,"Keep_Old.wav")})["ok"]),"failing pair export admitted");
+    auto keepChoice=waitChoice("failing pair chooser timeout");
+    keepChoice.complete(keepWet);
+    const auto keepDone=waitExportDone("failing pair completion timeout");
+    check(!static_cast<bool>(keepDone["exportBusy"])&&keepDone["exportStatus"].toString().contains("failed")
+          &&readDroneExportFile(keepWet)==std::vector<std::uint8_t>{'k','e','e','p','-','o','l','d','-','w','e','t'},
+          "failed dry publication preserves previous wet file");
+    // Existing dry without an existing wet is not silently overwritten.
+    const auto dryOnlyWet=tempDir.getChildFile("Dry_Only.wav");
+    const auto dryOnlyDry=tempDir.getChildFile("Dry_Only.dry.wav");
+    dryOnlyDry.replaceWithText("keep-old-dry");
+    check(static_cast<bool>(p->request({exportRequest(0,"Dry_Only.wav")})["ok"]),"dry-only export admitted");
+    auto dryOnlyChoice=waitChoice("dry-only chooser timeout");
+    dryOnlyChoice.complete(dryOnlyWet);
+    const auto dryOnlyDone=waitExportDone("dry-only completion timeout");
+    check(dryOnlyDone["exportStatus"].toString().contains("dry destination exists")
+          &&!dryOnlyWet.exists()
+          &&readDroneExportFile(dryOnlyDry)==std::vector<std::uint8_t>{'k','e','e','p','-','o','l','d','-','d','r','y'},
+          "existing dry sibling without wet refuses without writing");
+    s=snap();
+    // An audio-generation change while rendering cancels before any chooser.
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBars","value":16})")["ok"]),"stale prepare bars");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBpm","value":30})")["ok"]),"stale prepare bpm");
+    pump();s=snap();
+    check(static_cast<bool>(p->request({exportRequest(0,"Stale_Prepare.wav")})["ok"]),"stale prepare export admitted");
+    p->prepareToPlay(8000,block);pump();
+    auto stalePrepare=snap();
+    check(!static_cast<bool>(stalePrepare["exportBusy"])
+          &&stalePrepare["exportStatus"].toString()=="WAV export cancelled",
+          "generation change during render cancels export");
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    (void)snap();
+    check(picker->choices.empty()&&!tempDir.getChildFile("Stale_Prepare.wav").exists()
+          &&!tempDir.getChildFile("Stale_Prepare.dry.wav").exists(),
+          "stale render never opens chooser or writes files");
+    // A reopen/reprepare while the chooser is open retires the old callback.
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBars","value":2})")["ok"]),"stale chooser bars");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncBpm","value":120})")["ok"]),"stale chooser bpm");
+    pump();s=snap();
+    check(static_cast<bool>(p->request({exportRequest(0,"Stale_Chooser.wav")})["ok"]),"stale chooser export admitted");
+    auto staleChoice=waitChoice("stale chooser timeout");
+    p->prepareToPlay(8000,block);pump();
+    const auto afterStaleChooser=snap();
+    check(!static_cast<bool>(afterStaleChooser["exportBusy"])
+          &&afterStaleChooser["exportStatus"].toString()=="WAV export cancelled",
+          "generation change cancels an open drone export chooser");
+    staleChoice.complete(tempDir.getChildFile("Stale_Ghost.wav"));
+    check(!tempDir.getChildFile("Stale_Ghost.wav").exists()&&!tempDir.getChildFile("Stale_Ghost.dry.wav").exists(),
+          "stale chooser completion cannot write after generation change");
+    // Fresh generation recovers the shared export path.
+    pump();s=snap();
+    check(static_cast<bool>(p->request({exportRequest(0,"Recovered.wav")})["ok"]),"recovered export admitted");
+    auto recovered=waitChoice("recovered chooser timeout");
+    recovered.complete(tempDir.getChildFile("Recovered.wav"));
+    check(waitExportDone("recovered export completion timeout")["exportStatus"].toString()=="WAV saved",
+          "drone export recovers after generation change");
+    check(tempDir.getChildFile("Recovered.wav").getSize()>44&&tempDir.getChildFile("Recovered.dry.wav").getSize()>44,
+          "recovered export writes both WAV files");
+    p.reset();
+    check(tempDir.deleteRecursively(),"drone export temp cleanup");
+    std::cout<<"PASS: native drone dry/wet WAV export exact bytes/isolation, chooser/cancel/error/overwrite, generation/expiry fences and zero callback allocation/free at "<<block<<'\n';
 }
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
@@ -1863,6 +2233,7 @@ static int droneProcessorTests(int block) {
         std::cerr<<"AUDIT drone user synth presets lead="<<leadEnergy<<" bright="<<brightEnergy
                  <<" maxDifference="<<maxUserDifference<<'\n';
     }
+    droneExportTests(block);
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
 }
@@ -1895,8 +2266,12 @@ int main(int argc, char **argv) {
     // long-lived processor away from the owner's real app-data recovery archive.
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-dusk-recovery-"+juce::Uuid().toString());
-    auto p = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
-        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    const auto cliExportDirectory=std::make_shared<juce::File>();
+    auto p = std::make_unique<AionProcessor>([cliExportDirectory](const juce::String& filename,
+            std::function<void(juce::File)> complete){
+        if(cliExportDirectory->isDirectory())complete(cliExportDirectory->getChildFile(filename));
+        else complete(juce::File{});
+    },AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
     p->setPlayConfigDetails(2, 2, 8000, block);
     p->prepareToPlay(8000, block);
     juce::AudioBuffer<float> audio(2, block);
@@ -2019,12 +2394,15 @@ int main(int argc, char **argv) {
     const auto root = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                           .getParentDirectory()
                           .getChildFile("dusk-cli-" + juce::Uuid().toString());
+    const auto exportRoot=root.getParentDirectory().getChildFile(root.getFileName()+"-export");
+    check(exportRoot.createDirectory().wasOk(),"Dusk CLI export directory");
+    *cliExportDirectory=exportRoot;
     {
         aion::LocalCommandServer server([&](const juce::var &v) { return p->request({v}); }, root);
         check(server.ready(), "Dusk CLI server");
         juce::ChildProcess child;
         check(child.start(juce::StringArray{AION_CLI_PYTHON, AION_DUSK_CLI_TEST, root.getFullPathName(),
-                                            server.id()}),
+                                            server.id(), exportRoot.getFullPathName()}),
               "external CLI start");
         const auto deadline = juce::Time::getMillisecondCounterHiRes() + 40000;
         struct Pump final : juce::Timer {
@@ -2046,6 +2424,7 @@ int main(int argc, char **argv) {
         check(!timedOut && child.getExitCode() == 0, "external CLI acceptance");
     }
     check(root.deleteRecursively(), "remove only owned CLI fixture");
+    check(exportRoot.deleteRecursively(), "remove only owned CLI export fixture");
     recoveryDirectory.deleteRecursively();
     std::cout << "PASS Dusk production commands/presets/state/legacy/MidiBuffer learn at " << block << '\n';
 }

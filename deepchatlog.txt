@@ -21357,3 +21357,30 @@ OUTCOME: Enabled drone card SAVE/LOAD; bounded 32-entry monotonic-ID UTF-8 user 
 CHANGED FILES: source/plugin/Processor.cpp, source/plugin/Processor.h, resources/native/looper.js, tools/aion.py, tests/DuskProcessorTests.cpp, tests/FxNavigationTests.cjs, tests/NativeUiSmoke.cjs, tests/CliDiscoveryTests.py
 EVIDENCE: build/agent-automation/dev-logs/drone-user-presets-native-build-fix-20261224T214848676719Z-4b5e4033.log; drone-user-presets-drone64-fix-20261224T215217059280Z-5c356c81.log; drone-user-presets-drone128-20261224T215232820456Z-6f3e274d.log; drone-user-presets-frontend log; drone-user-presets-native-ui-smoke-clean-20261224T215928737498Z-08a8de8a.log; CliDiscoveryTests passed.
 REMAINING: Supervisor deterministic validation, independent audio/state/concurrency review, guarded push. No package/version bump.
+AUTHOR: independent audit (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone card dry/wet WAV export via shared native export/state/CLI/UI
+SOURCE CHECKPOINT: current accepted drone user-preset candidate plus working tree
+ACTIVE ASSIGNMENT: Implement the existing drone card WAV placeholder as a shared native dry/wet export using the current drone's native render path. Enable only the existing WAV control, reuse the existing native export chooser/atomic file publication/error/cancel guards, expose the same export through the validated CLI/shared request layer, and preserve saved-state compatibility and all current drone synth/notes/chain/transport behavior. Do not add or relocate visible controls, modify unrelated UI, or bump package version.
+ACCEPTANCE CHECKLIST:
+- exact dry/wet stereo WAV bytes from native drone PCM with note/sequence/FX isolation at 64/128
+- chooser/cancel/error/overwrite atomicity and stale-generation/expiry fencing
+- CLI and WebView share the native request path
+- zero callback allocation/free
+- focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit.
+AUTHOR: DeepSeek implementation (24 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone card dry/wet WAV export via shared native export/state/CLI/UI
+SOURCE CHECKPOINT: 18cbaf614e5bf0ead2d9f05affffa1c3dadc5aa2 plus working tree
+OUTCOME: The existing drone card WAV control is enabled and requests operation `drone`/`export` with id, generation, expiresAt and validated suggested filename. A worker renders the selected drone only through native DroneBank notes/sequence/synth/FX for session grid + 3s tail (stereo PCM16, bounded 8,388,608 frames), producing exact pre-FX dry and post-FX wet bytes. The selected path is the wet WAV; dry sibling `<stem>.dry.wav` is published atomically with rollback, overwrite/cancel/error guards, generation-change cancellation and stale-callback fencing. CLI `drone export ID FILENAME.wav` uses the same request. Saved synth/note/chain/transport state and callback allocation behavior are unchanged; no new visible controls or version change.
+CHANGED FILES: source/core/DroneBank.h, source/plugin/Processor.h, source/plugin/Processor.cpp, resources/native/looper.js, tools/aion.py, tests/DuskProcessorTests.cpp, tests/DuskCliTests.py, tests/CliDiscoveryTests.py, tests/FxNavigationTests.cjs, tests/NativeUiSmoke.cjs, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md. Protected owner files untouched.
+EVIDENCE (local development):
+- build/agent-automation/direct-checks/drone-export-final-64.log
+- build/agent-automation/direct-checks/drone-export-final-128.log
+- build/agent-automation/direct-checks/drone-export-main-final-64.log (actual external CLI + chooser)
+- build/agent-automation/direct-checks/drone-export-fxnav.log
+- build/agent-automation/direct-checks/drone-export-frontend.log
+- build/agent-automation/direct-checks/drone-export-master-64.log
+- tests/CliDiscoveryTests.py PASS (10 tests)
+Coverage: native dry/wet exact bytes, isolation, FX dry invariance/wet update, chooser/cancel/error/overwrite rollback, generation/expiry fences, zero callback allocation/free at 64/128; WebView request model and renderer/CLI unit checks; actual external CLI export.
+NOT RUN / REMAINING: coordinator incremental builds and mapped Windows/Linux 64/128 acceptance; actual WebView2 NativeUiSmoke renderer run; physical OS dialog, device/listening and DAW checks. Fresh independent audio/state/concurrency review required before guarded commit/push. Do not claim acceptance yet.
