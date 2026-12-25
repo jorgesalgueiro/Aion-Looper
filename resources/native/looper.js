@@ -1919,8 +1919,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     masterRecBtn.title=choosing
                         ?'Choose a master recording destination in the native dialog'
                         :recording
-                        ?'Stop and finalize the current unmastered master take, input 0 and loop stems'
-                        :'Record the performed input+loop mix plus input 0 and audible loop track DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
+                        ?'Stop and finalize the current unmastered master take, input 0, loop and drone stems'
+                        :'Record the performed input+loop mix plus input 0, loop track and active drone DRY/WET stems (drones also include the performed drone mix), excluding metronome/count-in, as unmastered float32 WAVs';
                 }
                 if(masterRecTimeDisplay){
                     const seconds=Math.max(0,Number(snapshot.masterRecordSeconds)||0);

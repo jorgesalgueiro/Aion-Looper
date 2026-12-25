@@ -1,10 +1,11 @@
-AUTHOR: independent audit (25 December 2026)
+AUTHOR: independent audit (25 December 2026 UTC)
 TASK TYPE: implementation
-FEATURE IDENTITY: EXP ALL drone track dry/wet performance stems through shared native master recording/export
-SOURCE CHECKPOINT: 18cbaf614e5bf0ead2d9f05affffa1c3dadc5aa2 plus accepted drone dry/wet export candidate
-ACTIVE ASSIGNMENT: Extend the existing RECORD MASTER / EXP ALL performance-export transaction so active committed drone tracks produce sample-aligned dry (pre-FX) and wet (post-FX) stereo PCM16 WAV stems alongside the existing InputId 0 and loop stems, closing the documented EXP ALL honest limit for drones. Reuse the native DroneBank render/tap path and the accepted loop/input stem contract, naming, admission, overwrite/rollback, finalize/publish, cancel, device-release, generation and expiry guards; derive drone stems from the existing audio-owned drone pass and add no audio-callback allocation, locks or file I/O. Expose the same transaction through shared CLI/state/snapshot paths, preserve saved compatibility, existing loop/input stems and drone playback/export behavior, and add no visible controls without owner approval. Follow the existing EXP ALL loop tap contract (dry before the track FX chain, wet after it, before fader/pan/mute/solo; performed master unchanged) and strictly note any drone-specific policy difference rather than silently changing behavior.
+FEATURE IDENTITY: EXP ALL sampler track DRY/WET stems in the explicit RECORD MASTER transaction
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus accepted drone-stem candidate
+ACTIVE ASSIGNMENT: Extend the shared RECORD MASTER / EXP ALL transaction to write sample-aligned DRY/WET stems for each active committed native sampler track at admission, reusing the existing sampler audio pass and bounded inventory without new DSP or live-sound changes.
 ACCEPTANCE CHECKLIST:
-- exact source-aligned drone dry (pre-FX) and wet (post-FX) stems with the existing loop/input stem contract, isolated per drone, at 64/128 blocks
-- full-set atomic publication/rollback across master, input, loop and drone stems, overwrite conflict, cancel, device-release, finalize and header guards
-- shared CLI/state/snapshot naming, existing drone mute/solo/fader behavior, saved-state compatibility and unchanged live drone playback/export
-- zero audio-callback allocation/free/locks; focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit/push
+- Existing input 0, loop and drone strips remain exact and Windows/Linux 64/128 regressions stay green
+- Sampler stems derive from the existing native sampler pass with exact oracle alignment and documented tap policy
+- Stable sampler identities/paths, explicit overwrite, rollback, cancel and device-release cleanup are covered
+- No audio-callback allocation, I/O or live sound/saved-state change
+- Deterministic validation and fresh independent audio/state/concurrency audit pass

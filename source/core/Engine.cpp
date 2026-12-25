@@ -405,7 +405,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // Native drone bus: one bounded render per sample, mixed into both the
         // performed-master take and the monitor path. It is not an input, so
         // input mute/solo/monitoring do not gate it, matching the reference bus.
-        const auto droneSample = drones->render(frame);
+        const auto droneStemMask=masterRecorder.activeDroneStemMask();
+        const auto droneSample = droneStemMask
+            ? drones->renderWithStems(frame,droneStemMask,
+                masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),
+                masterDroneStemWetLeft.data(),masterDroneStemWetRight.data())
+            : drones->render(frame);
         const auto samplerSample = samplers->render(frame);
         const float droneLeft = droneSample.left + samplerSample.left;
         const float droneRight = droneSample.right + samplerSample.right;
@@ -447,7 +452,9 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         masterRecorder.write(recordLeft,recordRight,taps.dry.left,taps.dry.right,
             taps.wet.left,taps.wet.right,
             masterLoopStemDryLeft.data(),masterLoopStemDryRight.data(),
-            masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),frame);
+            masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),
+            masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),
+            masterDroneStemWetLeft.data(),masterDroneStemWetRight.data(),frame);
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;

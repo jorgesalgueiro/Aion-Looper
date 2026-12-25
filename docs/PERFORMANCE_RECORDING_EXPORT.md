@@ -691,3 +691,43 @@ and physical-device checks are not established by software regressions.
   actual WebView2 NativeUiSmoke coverage. This candidate awaits deterministic
   Windows/Linux validation and independent audit; no hosting, listening/device,
   DAW or native executable CLI claim is made here.
+
+## EXP ALL drone track dry/wet stems — candidate 25 December 2026
+
+- The existing explicit RECORD MASTER / EXP ALL transaction now also writes
+  sample-aligned DRY/WET stems for each active committed native drone track
+  (`playing` transport intent at admission: armed starts retain it, while
+  stopped/stopping drones whose stop request cleared it are excluded; ids
+  outside the current inventory are excluded). Stable
+  zero-based `droneId` identities derive sibling paths
+  `<master-base>.drone<droneId>-dry.wav` and `<master-base>.drone<droneId>-wet.wav`
+  beside the master, and snapshot `masterRecordStems`/CLI `stems` append
+  `{droneId, tap, path}` after input 0 and loop entries. Saved/recording status
+  text reports the drone stem count.
+- Drone stems derive from the existing audio-owned `DroneBank` pass in the same
+  callback frames as the performed master, input and loop stems; no second DSP
+  graph or background recorder is created. DRY is the native per-drone bus
+  before its FX chain and WET is the post-chain per-drone output. The existing
+  upstream per-drone volume/pan/mute controls are part of that native bus before
+  FX and the synth has no separate post-FX fader/pan/mute/solo: therefore both
+  stems include the existing pre-FX volume/pan, and a muted active drone writes
+  aligned silence, preserving live drone playback, mute behavior and the
+  accepted isolated drone dry/wet export byte path. This is the documented
+  drone-specific tap-policy difference from the loop post-FX-fader/pan/mute
+  contract; no live sound, saved schema/IDs or drone export behavior changed.
+- Drone stems join the complete temporary write, header finalize, overwrite
+  backup, atomic publish, rollback and failure/cancel/device-release cleanup set
+  with master, input and loop stems. Existing derived drone stem destinations
+  require explicit overwrite authorization; frame counts must match exactly.
+  `DroneBank` stem taps, `MasterRecorder` drone rings and processor scratch are
+  bounded/prepared off audio; callback allocation/free and file I/O remain zero.
+- Focused production-processor tests at 64/128 cover exact pre-FX/post-FX
+  isolated drone oracle floats, FX dry/wet separation, two-drone isolation and
+  summed wet/master alignment, existing mute behavior, stopped-drone exclusion,
+  snapshot naming, overwrite conflict, drone header finalize failure, cancel,
+  release, full mixed master/input/loop/drone rollback and direct ring wrap.
+  Honest limits: sampler and hosted-instrument tracks still have no native stem
+  path, so EXP ALL is not complete; mastering/normalization, `.trk` replay,
+  common multi-export timeline and physical device/listening/OS-dialog checks
+  remain separate. Stems use the existing master-take float32 WAV writer, not a
+  separate PCM16 stem format.

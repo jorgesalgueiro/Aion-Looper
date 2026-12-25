@@ -21384,3 +21384,80 @@ EVIDENCE (local development):
 - tests/CliDiscoveryTests.py PASS (10 tests)
 Coverage: native dry/wet exact bytes, isolation, FX dry invariance/wet update, chooser/cancel/error/overwrite rollback, generation/expiry fences, zero callback allocation/free at 64/128; WebView request model and renderer/CLI unit checks; actual external CLI export.
 NOT RUN / REMAINING: coordinator incremental builds and mapped Windows/Linux 64/128 acceptance; actual WebView2 NativeUiSmoke renderer run; physical OS dialog, device/listening and DAW checks. Fresh independent audio/state/concurrency review required before guarded commit/push. Do not claim acceptance yet.
+AUTHOR: independent audit (25 December 2026)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL drone track dry/wet performance stems through shared native master recording/export
+SOURCE CHECKPOINT: 18cbaf614e5bf0ead2d9f05affffa1c3dadc5aa2 plus accepted drone dry/wet export candidate
+ACTIVE ASSIGNMENT: Extend the existing RECORD MASTER / EXP ALL performance-export transaction so active committed drone tracks produce sample-aligned dry (pre-FX) and wet (post-FX) stereo PCM16 WAV stems alongside the existing InputId 0 and loop stems, closing the documented EXP ALL honest limit for drones. Reuse the native DroneBank render/tap path and the accepted loop/input stem contract, naming, admission, overwrite/rollback, finalize/publish, cancel, device-release, generation and expiry guards; derive drone stems from the existing audio-owned drone pass and add no audio-callback allocation, locks or file I/O. Expose the same transaction through shared CLI/state/snapshot paths, preserve saved compatibility, existing loop/input stems and drone playback/export behavior, and add no visible controls without owner approval. Follow the existing EXP ALL loop tap contract (dry before the track FX chain, wet after it, before fader/pan/mute/solo; performed master unchanged) and strictly note any drone-specific policy difference rather than silently changing behavior.
+ACCEPTANCE CHECKLIST:
+- exact source-aligned drone dry (pre-FX) and wet (post-FX) stems with the existing loop/input stem contract, isolated per drone, at 64/128 blocks
+- full-set atomic publication/rollback across master, input, loop and drone stems, overwrite conflict, cancel, device-release, finalize and header guards
+- shared CLI/state/snapshot naming, existing drone mute/solo/fader behavior, saved-state compatibility and unchanged live drone playback/export
+- zero audio-callback allocation/free/locks; focused Windows/Linux 64/128 regressions and fresh independent audio/state/concurrency review before guarded commit/pushAUTHOR: DeepSeek HIGH implementation candidate (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL drone track dry/wet performance stems through shared native master recording/export
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus this uncommitted candidate (no protected/unrelated files touched)
+ACTIVE ASSIGNMENT: candidate handoff - extend RECORD MASTER/EXP ALL transaction for active committed drone tracks.
+OUTCOME:
+- Active drone tracks (message-owned playing transport intent at admission; armed starts retain intent, stop request clears it) now join RECORD MASTER/EXP ALL with stable sibling `<master-base>.drone<id>-dry.wav`/`-wet.wav` stems. Snapshot `masterRecordStems`/CLI `stems` append `{droneId,tap,path}`; status text reports drone stem pairs. Drone taps reuse the existing `DroneBank` pre-FX/post-FX bus on the same callback pass. Existing pre-FX drone volume/pan/mute remain part of that native bus (muted active drone writes aligned silence; no separate post-FX fader/solo), documented as the drone-specific policy difference. Live playback, saved schema/IDs and accepted drone export stay unchanged.
+- `MasterRecorder` drone rings are admitted/prepared off-audio and share sample alignment, header/finalize, overwrite, atomic publish/rollback, cancel/device-release cleanup and full mixed master/input/loop/drone transaction ownership; zero callback allocation/free.
+CHANGED FILES: source/core/DroneBank.h, MasterRecorder.h, Engine.{h,cpp}; source/plugin/Processor.{h,cpp}; tests/MasterRecordTests.cpp; resources/native/looper.js; tools/aion.py; docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/DRONE_SYNTH_PROPOSAL.md.
+EVIDENCE (exit 0):
+- build/agent-automation/dev-logs/dev-drone-stems-build-final-20261225T005201944730Z-eaa1930b.log
+- dev-drone-stems-master64b-20261225T004841342365Z-bb3e28f7.log
+- dev-drone-stems-master128b-20261225T004914914532Z-40c28bc9.log
+- dev-drone-stems-drone64-20261225T005054078598Z-d4b1e1ad.log
+- dev-drone-stems-drone128-20261225T005148041227Z-7eed014d.log
+- dev-drone-stems-frontend-20261225T005904590908Z-8167646f.log
+- dev-drone-stems-masterrecord-ui-20261225T005904591491Z-71699941.log
+- python -m py_compile tools/aion.py; node --check resources/native/looper.js PASS.
+REMAINING: deterministic coordinator incremental build, mapped Windows/Linux 64/128 acceptance and fresh independent audio/state/concurrency audit. Not run/claimed: Linux build, listening/device/OS-dialog, sampler/hosted stems, mastering/.trk.
+AUTHOR: DeepSeek HIGH implementation candidate (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL drone track dry/wet performance stems through shared native master recording/export
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus this uncommitted candidate (no protected/unrelated files touched)
+ACTIVE ASSIGNMENT: candidate handoff - extend RECORD MASTER/EXP ALL transaction for active committed drone tracks.
+OUTCOME:
+- Active drone tracks (message-owned playing transport intent at admission; armed starts retain intent, stop request clears it) now join RECORD MASTER/EXP ALL with stable sibling `<master-base>.drone<id>-dry.wav`/`-wet.wav` stems. Snapshot `masterRecordStems`/CLI `stems` append `{droneId,tap,path}`; status text reports drone stem pairs. Drone taps reuse the existing `DroneBank` pre-FX/post-FX bus on the same callback pass. Existing pre-FX drone volume/pan/mute remain part of that native bus (muted active drone writes aligned silence; no separate post-FX fader/solo), documented as the drone-specific policy difference. Live playback, saved schema/IDs and accepted drone export stay unchanged.
+- `MasterRecorder` drone rings are admitted/prepared off-audio and share sample alignment, header/finalize, overwrite, atomic publish/rollback, cancel/device-release cleanup and full mixed master/input/loop/drone transaction ownership; zero callback allocation/free.
+CHANGED FILES: source/core/DroneBank.h, MasterRecorder.h, Engine.{h,cpp}; source/plugin/Processor.{h,cpp}; tests/MasterRecordTests.cpp; resources/native/looper.js; tools/aion.py; docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/DRONE_SYNTH_PROPOSAL.md.
+EVIDENCE (exit 0):
+- build/agent-automation/dev-logs/dev-drone-stems-build-final-20261225T005201944730Z-eaa1930b.log
+- dev-drone-stems-master64b-20261225T004841342365Z-bb3e28f7.log
+- dev-drone-stems-master128b-20261225T004914914532Z-40c28bc9.log
+- dev-drone-stems-drone64-20261225T005054078598Z-d4b1e1ad.log
+- dev-drone-stems-drone128-20261225T005148041227Z-7eed014d.log
+- dev-drone-stems-frontend-20261225T005904590908Z-8167646f.log
+- dev-drone-stems-masterrecord-ui-20261225T005904591491Z-71699941.log
+- python -m py_compile tools/aion.py; node --check resources/native/looper.js PASS.
+REMAINING: deterministic coordinator incremental build, mapped Windows/Linux 64/128 acceptance and fresh independent audio/state/concurrency audit. Not run/claimed: Linux build, listening/device/OS-dialog, sampler/hosted stems, mastering/.trk.
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL drone stems public API rejects out-of-inventory drone mask bits (memory safety)
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus uncommitted candidate
+FAILURE EVIDENCE: build/agent-automation/runs/audit-faae6bbd70e84e01b8c1b974109c920c/audit-report.json finding 1 (static inspection; no failing test retained yet because this is a new public-API gap)
+ACTIVE ASSIGNMENT: Repair the latent out-of-bounds read in the new drone-stem capture path. droneStemTrackCapacity is 32 (source/core/MasterRecorder.h:10) but aion::droneCapacity is 20 (source/core/DroneBank.h:42); MasterRecorder::prepareDroneStems (MasterRecorder.h:91-110), enqueueStart (:195-201) and applyRequests (:247-253) accept masks with bits 20..31. MasterRecorder::write (:353-364) then indexes Engine 20-element masterDroneStem* scratch arrays (source/core/Engine.h:805-811 passed at source/core/Engine.cpp:408-413,452-457) with ring->tracks values up to 31, causing an out-of-bounds read in the audio callback. Current Processor.cpp:2081 clamps ids to <droneCapacity, so no GUI/CLI path hits it today, but the public Engine/MasterRecorder API must fail closed. Add an inventory-bounded valid-drone-mask guard (same fail-closed semantics as validLoopTrackMask; reject any bit >= aion::droneCapacity, or otherwise make capacity/scratch consistent while still rejecting nonexistent drone ids) and apply it in prepareDroneStems, enqueueStart and audio-owner applyRequests before any ring/command state mutation; keep valid bits 0..19, saved state/schema/IDs, DSP taps and the documented drone policy unchanged. Add a first-failing regression in tests/MasterRecordTests.cpp (for example prepareDroneStems(DroneStemMask{1}<<20) and <<31 must return false without allocating or changing staged/command state; Engine::prepareMasterRecordDroneStems/startMasterRecord reject invalid masks; valid masks including 0, bit 3 and bits 0+19 still pass) and retain the failing-before-fix log.
+ACCEPTANCE CHECKLIST:
+- invalid drone mask bits 20..31 are rejected in prepare/enqueue/apply without mutation
+- valid masks 0..19 unchanged
+- existing input/loop/drone stem behavior and live PCM unchanged
+- focus MasterRecordTests at 64/128 cover invalid-mask rejection plus existing exact oracles
+- rerun aion_dusk_processor_tests --master-record 64/128, --project-save 64/128 and the Linux isolated project contracts gate
+- git diff --check
+- fresh independent audio/state/concurrency audit. Do not edit protected paths, create packages or change visible UI.
+AUTHOR: DeepSeek HIGH implementation candidate (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: EXP ALL drone stems public API rejects out-of-inventory drone mask bits (memory safety)
+SOURCE CHECKPOINT: f69aebb5f377afee32dae2eb8f8a2959696ee2d1 plus uncommitted candidate
+ACTIVE ASSIGNMENT: candidate handoff - inventory-bounded drone stem mask validation.
+OUTCOME:
+- Added validDroneStemMask/allDroneStemTracks in MasterRecorder.h bounded by aion::droneCapacity (20) and included DroneBank.h for the authoritative inventory.
+- prepareDroneStems, enqueueStart and audio-owner applyRequests now reject out-of-inventory drone mask bits 20..31 before ring/command state mutation; prepare loops only 0..19; zero mask and valid bits 0..19 unchanged.
+- Added direct MasterRecorder invalid-mask/no-mutation/valid-mask regressions and Engine::prepareMasterRecordDroneStems/startMasterRecord rejection/valid coverage in tests/MasterRecordTests.cpp.
+CHANGED FILES FOR THIS REPAIR: source/core/MasterRecorder.h, tests/MasterRecordTests.cpp (atop existing candidate).
+EVIDENCE:
+- Failing-before-fix (exit 1, "MASTER RECORD FAIL: out-of-inventory drone stem prepare rejected"): build/agent-automation/drone-mask-before/master-record-64-before-20261225T105706202924Z-16e77ff4.log
+- Build exit 0: build/agent-automation/drone-mask-candidate/build-fixed-20261225T105751955549Z-9c4c9fae.log
+- master-record 64 exit 0: build/agent-automation/drone-mask-candidate/master-record-64-20261225T110433818536Z-fc46a73b.log
+- master-record 128 exit 0: build/agent-automation/drone-mask-candidate/master-record-128-20261225T110506892078Z-abce44bd.log
+- git diff --check -- source/core/MasterRecorder.h tests/MasterRecordTests.cpp: clean (whole-tree diff --check reports pre-existing deepchatlog/CRLF noise only).
+REMAINING: deterministic coordinator incremental builds, processor --master-record 64/128, --project-save 64/128, Linux isolated project contracts and fresh independent audio/state/concurrency audit. Not run/claimed: Linux local build, device/listening/OS-dialog, packages or visible UI changes.

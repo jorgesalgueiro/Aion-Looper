@@ -957,12 +957,13 @@ private:
     juce::String exportFilename,exportStatus;
     // Explicit RECORD MASTER: one native take writes the performed master plus
     // input 0 DRY/WET stems (EXP INPUT) and DRY/WET stems for each audible
-    // committed loop track selected at admission (EXP ALL loop slice). Admission
-    // opens temporary siblings of the chosen destination and derived stem names;
-    // the audio owner publishes exact start/stop frames and the message timer
-    // drains bounded prepared frames to streaming float32 writers. Only fully
-    // finalized temp files are published as a complete set; failures/cancel
-    // publish no partial set.
+    // committed loop track and active committed drone track selected at
+    // admission (EXP ALL loop/drone slices). Admission opens temporary siblings
+    // of the chosen destination and derived stem names; the audio owner
+    // publishes exact start/stop frames and the message timer drains bounded
+    // prepared frames to streaming float32 writers. Only fully finalized temp
+    // files are published as a complete set; failures/cancel publish no partial
+    // set.
     enum MasterRecordOutputIndex : std::size_t {masterOutput=0,inputDryOutput=1,inputWetOutput=2};
     struct MasterRecordOutput {
         juce::File target;
@@ -970,6 +971,7 @@ private:
         std::unique_ptr<juce::TemporaryFile> temp;
         std::unique_ptr<aion::WavFloat32StreamWriter> writer;
         bool loopStem=false;
+        bool droneStem=false;
         bool dryTap=true;
         unsigned trackId=0;
     };
@@ -989,6 +991,9 @@ private:
     aion::LoopTrackMask masterRecordLoopMask=0;
     std::array<unsigned,aion::loopTrackMaskCount> masterRecordLoopTracks{};
     unsigned masterRecordLoopTrackCount=0;
+    aion::DroneStemMask masterRecordDroneMask=0;
+    std::array<unsigned,aion::droneCapacity> masterRecordDroneTracks{};
+    unsigned masterRecordDroneTrackCount=0;
     std::atomic<int> masterRecordFailureInjection{0};
     // Device release may run on the audio/host thread. It publishes only this
     // lock-free terminal request; the message timer owns chooser/file cleanup.

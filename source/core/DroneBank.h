@@ -661,10 +661,34 @@ public:
     Sample renderWithDry(std::uint64_t frame, unsigned dryTrack, Sample& dry) noexcept {
         return renderInternal(frame, &dry, dryTrack);
     }
+    // EXP ALL drone capture taps several selected drones on the same existing
+    // render pass. `stemMask` bit d writes that drone's pre-FX (dry) and
+    // post-FX (wet) stereo bus into the supplied arrays at index d. Inactive
+    // tracks stay zero; the performed mix is bit-identical to render(frame).
+    Sample renderWithStems(std::uint64_t frame, std::uint32_t stemMask,
+                           float* dryLeft, float* dryRight,
+                           float* wetLeft, float* wetRight) noexcept {
+        return renderInternal(frame, nullptr, 0, stemMask, dryLeft, dryRight, wetLeft, wetRight);
+    }
 private:
-    Sample renderInternal(std::uint64_t frame, Sample* dryOut, unsigned dryTrack) noexcept {
+    static bool stemSelected(std::uint32_t mask, unsigned track) noexcept {
+        return track < droneCapacity && (mask & (std::uint32_t{1} << track)) != 0;
+    }
+    Sample renderInternal(std::uint64_t frame, Sample* dryOut, unsigned dryTrack,
+                          std::uint32_t stemMask = 0,
+                          float* stemDryLeft = nullptr, float* stemDryRight = nullptr,
+                          float* stemWetLeft = nullptr, float* stemWetRight = nullptr) noexcept {
         currentFrame = frame;
         if (dryOut) *dryOut = {};
+        const bool captureStems = stemMask != 0 && stemDryLeft && stemDryRight
+            && stemWetLeft && stemWetRight;
+        if (captureStems) {
+            for (unsigned d = 0; d < droneCapacity; ++d) {
+                if (!stemSelected(stemMask, d)) continue;
+                stemDryLeft[d] = 0.0f; stemDryRight[d] = 0.0f;
+                stemWetLeft[d] = 0.0f; stemWetRight[d] = 0.0f;
+            }
+        }
         if (!blockSettingsValid) return {};
         // Sequencer: one bounded pass per sample over the fixed inventory.
         for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -788,6 +812,8 @@ private:
         // when no chain is active.
         if (!blockFxActive) {
             double left = 0, right = 0, dryLeft = 0, dryRight = 0;
+            std::array<double, droneCapacity> stemLeft, stemRight;
+            if (captureStems) { stemLeft.fill(0.0); stemRight.fill(0.0); }
             for (auto& voice : voices) {
                 if (!voice.active) continue;
                 const auto& settings = blockSettings[voice.track];
@@ -799,9 +825,22 @@ private:
                     dryLeft += out * voice.leftGain;
                     dryRight += out * voice.rightGain;
                 }
+                if (captureStems && stemSelected(stemMask, voice.track)) {
+                    stemLeft[voice.track] += out * voice.leftGain;
+                    stemRight[voice.track] += out * voice.rightGain;
+                }
                 if (!voice.amp.active()) voice.active = false;
             }
             if (dryOut) *dryOut = {static_cast<float>(dryLeft), static_cast<float>(dryRight)};
+            if (captureStems) {
+                for (unsigned d = 0; d < droneCapacity; ++d) {
+                    if (!stemSelected(stemMask, d)) continue;
+                    const float l = static_cast<float>(stemLeft[d]);
+                    const float r = static_cast<float>(stemRight[d]);
+                    stemDryLeft[d] = l; stemDryRight[d] = r;
+                    stemWetLeft[d] = l; stemWetRight[d] = r;
+                }
+            }
             return {static_cast<float>(left), static_cast<float>(right)};
         }
         std::array<Sample, droneCapacity> droneBus{};
@@ -819,7 +858,15 @@ private:
         float left = 0, right = 0;
         for (unsigned d = 0; d < droneCapacity; ++d) {
             if (dryOut && d == dryTrack) *dryOut = droneBus[d];
+            if (captureStems && stemSelected(stemMask, d)) {
+                stemDryLeft[d] = droneBus[d].left;
+                stemDryRight[d] = droneBus[d].right;
+            }
             const auto processed = processFx(d, droneBus[d]);
+            if (captureStems && stemSelected(stemMask, d)) {
+                stemWetLeft[d] = processed.left;
+                stemWetRight[d] = processed.right;
+            }
             left += processed.left;
             right += processed.right;
         }

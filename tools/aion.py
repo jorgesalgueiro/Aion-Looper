@@ -1063,9 +1063,9 @@ def main(argv=None):
         help='Write one .rpp with every committed stopped loop and its own media WAV')
     reaper_export_performance.add_argument('--output', required=True,
         help='Absolute existing directory, or an explicit absolute .rpp path')
-    master = commands.add_parser('master', help='Explicit performed-master and input 0 DRY/WET stem recording (unmastered float32 WAVs)')
+    master = commands.add_parser('master', help='Explicit performed-master and input 0/loop/drone DRY/WET stem recording (unmastered float32 WAVs)')
     master_commands = master.add_subparsers(dest='master_action', required=True)
-    master_record = master_commands.add_parser('record', help='Start recording the performed input+loop mix plus input 0 DRY/WET stems')
+    master_record = master_commands.add_parser('record', help='Start recording the performed input+loop+drone mix plus input 0, loop and drone DRY/WET stems')
     master_record.add_argument('--output', required=True,
         help='Absolute .wav destination for the unmastered master take')
     master_record.add_argument('--overwrite', action='store_true',

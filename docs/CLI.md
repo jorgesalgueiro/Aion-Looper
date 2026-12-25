@@ -520,10 +520,24 @@ entries `{trackId, tap, path}` after the input 0 entries; the saved status and
 native GUI status report the loop-stem count. Loop stems require the same
 explicit overwrite authorization as input stems and join the same temporary
 write, finalize, backup, atomic publish, rollback and failure cleanup set; the
-audio callback performs no allocation or I/O. EXP ALL beyond loop tracks
-(drones, samplers, hosted instrument tracks), mastering/normalization, `.trk`
-replay, a common multi-export timeline and physical
-device/listening checks remain separate.
+audio callback performs no allocation or I/O.
+
+Active committed drone tracks (`playing` transport intent at admission;
+armed starts retain that intent, while stopped/stopping drones whose stop
+request cleared it are excluded) also get sibling stems
+`<master-base>.drone<droneId>-dry.wav` and `<master-base>.drone<droneId>-wet.wav`
+for stable zero-based `droneId` (0..19). `masterRecordStems`/`stems` appends
+`{droneId, tap, path}` entries after loop entries, and all files join the same
+exact take frame range, hard cut and complete transactional overwrite/failure/
+rollback/cleanup set. Drone stems reuse the existing native per-drone audio bus
+taps: DRY is the pre-FX drone bus and WET is its post-FX output. Unlike loop
+stems, the existing native drone synth applies its volume, pan and mute controls
+on that bus before the FX chain and has no separate post-FX fader/pan/mute/solo;
+therefore both stems inherit the existing pre-FX volume/pan and a muted active
+drone writes aligned silence, preserving unchanged live drone playback and
+sample-exact drone export behavior. EXP ALL beyond drone tracks (samplers,
+hosted instrument tracks), mastering/normalization, `.trk` replay, a common
+multi-export timeline and physical device/listening checks remain separate.
 
 ### Native drone dry/wet WAV export
 

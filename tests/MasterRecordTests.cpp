@@ -5091,6 +5091,403 @@ int inputMixerProcessorTests(int block){
         " monitor independence, M vs MON separation, input/REC meters and versioned state\n";
     return 0;
 }
+static void droneMasterStemProcessorTests(int block){
+    using namespace aion;
+    masterCheck(block==64||block==128,"drone master stem block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-master-stems-"+juce::Uuid().toString());
+    masterCheck(root.createDirectory().wasOk(),"drone master stem temp directory");
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+        root.getChildFile("recovery"));
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::AudioBuffer<float> flush(2,0);
+    juce::MidiBuffer midi;
+    p->processBlock(flush,midi);midi.clear();
+    auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto call=[&](const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        juce::var value(object);
+        build(*object);
+        return p->request({value});
+    };
+    auto setParameter=[&](const char* id,double value){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","setParameter");
+            object.setProperty("id",id);
+            object.setProperty("value",value);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"drone master stem parameter");
+        return reply;
+    };
+    setParameter("syncMode",0.0);
+    auto s=snapshot();
+    const auto generation=s.getProperty("generation",{});
+    auto command=[&](const char* json){
+        auto r=juce::JSON::parse(json);
+        r.getDynamicObject()->setProperty("generation",generation);
+        r.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto chainEq=[&](int id,double gain){
+        juce::Array<juce::var> values;
+        for(const float value:eqDefaults())values.add(value);
+        values.set(2,juce::var(gain));
+        auto* edit=new juce::DynamicObject();
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
+        edit->setProperty("id",id);edit->setProperty("order","Q");
+        edit->setProperty("effect","equalizer");edit->setProperty("enabled",true);
+        edit->setProperty("values",juce::var(values));
+        edit->setProperty("generation",generation);
+        edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({juce::var(edit)});
+    };
+    auto waitState=[&](const char* wanted,const char* why,bool audioFlush=false){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            if(audioFlush){p->processBlock(flush,midi);midi.clear();}
+            observed=snapshot();
+            const auto state=observed.getProperty("masterRecordState",{}).toString();
+            if(state==wanted)return observed;
+            if(state=="failed"&&juce::String(wanted)!="failed")
+                masterCheck(false,(juce::String(why)+": state failed").toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+        return observed;
+    };
+    auto startTake=[&](const juce::File& target,bool overwrite=false){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",target.getFullPathName());
+            if(overwrite)object.setProperty("overwrite",true);
+            object.setProperty("generation",generation);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+            reply.getProperty("error",{}).toString().toRawUTF8());
+        return reply;
+    };
+    auto stopTakeRequest=[&]{
+        auto reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"drone master take stop accepted");
+        return reply;
+    };
+    auto stopTake=[&]{
+        (void)stopTakeRequest();
+        p->processBlock(flush,midi);midi.clear();
+        return waitState("saved","drone master take finalizes");
+    };
+    auto processBlocks=[&](int frames,bool watchAllocation){
+        for(int n=0;n<frames;n+=block){
+            audio.clear();
+           #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+            if(watchAllocation){
+                const auto before=operations;watching=true;
+                p->processBlock(audio,midi);watching=false;midi.clear();
+                masterCheck(operations==before,"drone master stems zero callback allocation/free");
+            }else{p->processBlock(audio,midi);midi.clear();}
+           #else
+            (void)watchAllocation;p->processBlock(audio,midi);midi.clear();
+           #endif
+        }
+    };
+    auto decodeStem=[&](const juce::File& file,int frames,const char* why){
+        const auto bytes=readMasterFile(file);
+        WavData decoded;
+        masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            8000.0,static_cast<std::uint32_t>(frames),decoded)==WavDecodeStatus::ok,why);
+        masterCheck(decoded.channels==2&&decoded.left.size()==static_cast<std::size_t>(frames)
+            &&decoded.right.size()==static_cast<std::size_t>(frames),why);
+        return decoded;
+    };
+    auto stemFile=[&](const juce::var& observed,const char* key,int id,const char* tap){
+        auto* list=observed.getProperty("masterRecordStems",{}).getArray();
+        if(!list)return juce::File{};
+        for(const auto& entry:*list){
+            const auto value=entry.getProperty(key,{});
+            if(!value.isVoid()&&static_cast<int>(value)==id
+                &&entry.getProperty("tap",{}).toString()==tap)
+                return juce::File(entry.getProperty("path",{}).toString());
+        }
+        return juce::File{};
+    };
+    auto energy=[&](const WavData& data){
+        double total=0;
+        for(std::size_t i=0;i<data.left.size();++i)
+            total+=std::abs(static_cast<double>(data.left[i]))+std::abs(static_cast<double>(data.right[i]));
+        return total;
+    };
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":4})")["ok"]),"drone0 stems stepsCount");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":16})")["ok"]),"drone0 stems rate");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"volume","value":0.4})")["ok"]),"drone0 stems volume");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"pan","value":0.25})")["ok"]),"drone0 stems pan");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":900})")["ok"]),"drone0 stems cutoff");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"attack","value":0.01})")["ok"]),"drone0 stems attack");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.05})")["ok"]),"drone0 stems release");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.75})")["ok"]),"drone0 stems step0");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":1,"field":"pitch","value":0.25})")["ok"]),"drone0 stems step1 pitch");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":1,"field":"velocity","value":0.8})")["ok"]),"drone0 stems step1 velocity");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":2,"field":"gate","value":0})")["ok"]),"drone0 stems step2 gate");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"pitch","value":0.6})")["ok"]),"drone0 stems step3 pitch");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"velocity","value":0.5})")["ok"]),"drone0 stems step3 velocity");
+    masterCheck(static_cast<bool>(chainEq(0,18.0)["ok"]),"drone0 stems EQ chain accepted");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":0})")["ok"]),"drone0 stems play accepted");
+    const auto exactTarget=root.getChildFile("drone-exact.wav");
+    startTake(exactTarget,false);
+    const auto exactActive=waitState("recording","drone exact take records",true);
+    auto* exactActiveStems=exactActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(exactActiveStems&&exactActiveStems->size()==4,
+        "active drone snapshot exposes input and one drone stem pair");
+    masterCheck(stemFile(exactActive,"droneId",0,"dry")==root.getChildFile("drone-exact.drone0-dry.wav")
+        &&stemFile(exactActive,"droneId",0,"wet")==root.getChildFile("drone-exact.drone0-wet.wav"),
+        "drone stem stable droneId/tap identities and derived sibling paths");
+    masterCheck(!root.getChildFile("drone-exact.drone1-dry.wav").existsAsFile(),
+        "inactive drone gets no derived stem file");
+    const int exactFrames=20*block;
+    processBlocks(exactFrames,true);
+    const auto exactSaved=stopTake();
+    masterCheck(stemFile(exactSaved,"droneId",0,"dry").existsAsFile()
+        &&stemFile(exactSaved,"droneId",0,"wet").existsAsFile(),
+        "saved snapshot retains drone stem paths");
+    masterCheck(exactSaved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "drone DRY/WET stem pairs"),"saved status reports drone stem pairs");
+    DroneRenderSettings expected;
+    expected.stepsCount=4;expected.rate=16.0f;expected.volume=0.4f;expected.pan=0.25f;
+    expected.cutoff=900.0f;expected.attack=0.01f;expected.release=0.05f;
+    expected.steps[0]=0.75f;expected.steps[1]=0.25f;expected.vels[1]=0.8f;
+    expected.gates[2]=0.0f;expected.steps[3]=0.6f;expected.vels[3]=0.5f;
+    expected.fx.chain=normalizedSignalChain("Q");expected.fx.equalizer.enabled=true;
+    expected.fx.equalizer.values=eqDefaults();expected.fx.equalizer.values[2]=18.0f;
+    expected.fx.revision=1;expected.playing=true;
+    auto bank=std::make_unique<DroneBank>();
+    DroneBank::Settings baseline{};
+    auto& baselinePending=bank->messageSettings();baselinePending=baseline;bank->publishMessageSettings();
+    bank->prepare(8000.0);
+    DroneBank::Settings isolated{};
+    isolated[0]=expected;
+    auto& isolatedPending=bank->messageSettings();isolatedPending=isolated;bank->publishMessageSettings();
+    bank->setClock(120.0,0.0,false,0.0);
+    std::vector<float> expectedDryLeft(static_cast<std::size_t>(exactFrames)),
+        expectedDryRight(static_cast<std::size_t>(exactFrames)),
+        expectedWetLeft(static_cast<std::size_t>(exactFrames)),
+        expectedWetRight(static_cast<std::size_t>(exactFrames));
+    for(int n=0;n<exactFrames;n+=block){
+        bank->beginBlock();
+        for(int i=0;i<block;++i){
+            const auto frame=static_cast<std::uint64_t>(n+i);
+            DroneBank::Sample dry{};
+            const auto wet=bank->renderWithDry(frame,0,dry);
+            const auto index=static_cast<std::size_t>(n+i);
+            expectedDryLeft[index]=dry.left;expectedDryRight[index]=dry.right;
+            expectedWetLeft[index]=wet.left;expectedWetRight[index]=wet.right;
+        }
+    }
+    const auto exactMaster=decodeStem(exactTarget,exactFrames,"drone exact master decodes");
+    const auto exactDry=decodeStem(root.getChildFile("drone-exact.drone0-dry.wav"),exactFrames,
+        "drone exact dry stem decodes");
+    const auto exactWet=decodeStem(root.getChildFile("drone-exact.drone0-wet.wav"),exactFrames,
+        "drone exact wet stem decodes");
+    bool dryWetDiffer=false;
+    for(int i=0;i<exactFrames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        masterCheck(exactDry.left[index]==expectedDryLeft[index]
+            &&exactDry.right[index]==expectedDryRight[index],
+            "drone dry stem exactly matches isolated pre-FX native oracle");
+        masterCheck(exactWet.left[index]==expectedWetLeft[index]
+            &&exactWet.right[index]==expectedWetRight[index],
+            "drone wet stem exactly matches isolated post-FX native oracle");
+        if(exactDry.left[index]!=exactWet.left[index]
+            ||exactDry.right[index]!=exactWet.right[index])dryWetDiffer=true;
+    }
+    masterCheck(energy(exactDry)>0&&energy(exactWet)>0&&dryWetDiffer,
+        "drone dry/wet stems are audible and FX-dependent");
+    masterCheck(energy(exactMaster)>0&&exactMaster.left.size()==static_cast<std::size_t>(exactFrames),
+        "drone master take remains aligned and audible");
+    // Two active drones: independent stems, no-FX dry==wet, FX dry!=wet and
+    // settled master equals the post-fader/pan original sum of wet stems.
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":1,"key":"stepsCount","value":4})")["ok"]),"drone1 stems steps");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":1,"key":"volume","value":0.3})")["ok"]),"drone1 stems volume");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":1,"key":"pan","value":0.75})")["ok"]),"drone1 stems pan");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":1})")["ok"]),"drone1 stems play");
+    const auto pairTarget=root.getChildFile("drone-pair.wav");
+    startTake(pairTarget,false);
+    const auto pairActive=waitState("recording","drone pair take records",true);
+    auto* pairActiveStems=pairActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(pairActiveStems&&pairActiveStems->size()==6,
+        "two active drones expose both independent stem pairs beside input stems");
+    masterCheck(stemFile(pairActive,"droneId",0,"wet")==root.getChildFile("drone-pair.drone0-wet.wav")
+        &&stemFile(pairActive,"droneId",1,"dry")==root.getChildFile("drone-pair.drone1-dry.wav")
+        &&stemFile(pairActive,"droneId",1,"wet")==root.getChildFile("drone-pair.drone1-wet.wav"),
+        "per-drone stable stem names remain isolated");
+    processBlocks(exactFrames,true);
+    const auto pairSaved=stopTake();
+    const auto pairMaster=decodeStem(pairTarget,exactFrames,"drone pair master decodes");
+    const auto pairDry0=decodeStem(stemFile(pairSaved,"droneId",0,"dry"),exactFrames,"pair drone0 dry decodes");
+    const auto pairWet0=decodeStem(stemFile(pairSaved,"droneId",0,"wet"),exactFrames,"pair drone0 wet decodes");
+    const auto pairDry1=decodeStem(stemFile(pairSaved,"droneId",1,"dry"),exactFrames,"pair drone1 dry decodes");
+    const auto pairWet1=decodeStem(stemFile(pairSaved,"droneId",1,"wet"),exactFrames,"pair drone1 wet decodes");
+    masterCheck(energy(pairDry0)>0&&energy(pairWet0)>0&&energy(pairDry1)>0&&energy(pairWet1)>0,
+        "both active drone stem pairs carry isolated audio");
+    bool pairFxDiff=false;
+    for(int i=0;i<exactFrames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        masterCheck(pairDry1.left[index]==pairWet1.left[index]
+            &&pairDry1.right[index]==pairWet1.right[index],
+            "dry and wet match sample-exactly for an active drone with no FX chain");
+        if(pairDry0.left[index]!=pairWet0.left[index]
+            ||pairDry0.right[index]!=pairWet0.right[index])pairFxDiff=true;
+        if(i>=256){
+            const double sumLeft=static_cast<double>(pairWet0.left[index])
+                +static_cast<double>(pairWet1.left[index]);
+            const double sumRight=static_cast<double>(pairWet0.right[index])
+                +static_cast<double>(pairWet1.right[index]);
+            const float droneLeft=static_cast<float>(sumLeft);
+            const float droneRight=static_cast<float>(sumRight);
+            const float expectedLeft=static_cast<float>(static_cast<double>(droneLeft)*0.5f);
+            const float expectedRight=static_cast<float>(static_cast<double>(droneRight)*0.5f);
+            masterCheck(pairMaster.left[index]==expectedLeft&&pairMaster.right[index]==expectedRight,
+                "performed master equals the original settled sum of isolated wet drone stems");
+        }
+    }
+    masterCheck(pairFxDiff,"FX-processed drone dry/wet differ beside an unfiltered active drone");
+    // Existing drone mute remains part of the native pre-FX bus: a muted active
+    // drone still gets full-length aligned stems, but they are silent.
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":1,"value":true})")["ok"]),"drone1 mute active");
+    const auto muteTarget=root.getChildFile("drone-mute.wav");
+    startTake(muteTarget,false);
+    waitState("recording","drone mute take records",true);
+    const int shortFrames=4*block;
+    processBlocks(shortFrames,false);
+    const auto muteSaved=stopTake();
+    const auto muteDry0=decodeStem(stemFile(muteSaved,"droneId",0,"dry"),shortFrames,"mute drone0 dry decodes");
+    const auto muteWet1=decodeStem(stemFile(muteSaved,"droneId",1,"wet"),shortFrames,"mute drone1 wet decodes");
+    masterCheck(energy(muteDry0)>0&&energy(muteWet1)==0,
+        "existing drone mute silences its own aligned stems without affecting another drone");
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":1,"value":false})")["ok"]),"drone1 unmute active");
+    // A stopped drone is excluded from admission like a stopped loop; no stem
+    // identity or file is created for it.
+    masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"stop","id":1})")["ok"]),"drone1 stop accepted");
+    bool drone1Stopped=false;
+    for(unsigned n=0;n<20000&&!drone1Stopped;++n){
+        audio.clear();p->processBlock(audio,midi);midi.clear();
+        const auto observed=snapshot();
+        const auto drones=observed.getProperty("drones",{});
+        if(drones.isArray()&&drones.size()>1
+            &&drones[1].getProperty("state",{}).toString()=="stopped"){
+            const auto rawState=drones[1].getProperty("state",{}).toString();
+            if(rawState=="stopped")drone1Stopped=true;
+        }
+        if(!drone1Stopped)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    masterCheck(drone1Stopped,"stopped drone leaves the active stage");
+    const auto stoppedTarget=root.getChildFile("drone-stopped.wav");
+    startTake(stoppedTarget,false);
+    const auto stoppedActive=waitState("recording","drone stopped-exclusion take records",true);
+    auto* stoppedStems=stoppedActive.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(stoppedStems&&stoppedStems->size()==4
+        &&stemFile(stoppedActive,"droneId",1,"dry")==juce::File{},
+        "stopped drone is excluded from stem entries");
+    processBlocks(shortFrames,true);
+    const auto stoppedSaved=stopTake();
+    masterCheck(!root.getChildFile("drone-stopped.drone1-dry.wav").existsAsFile()
+        &&!root.getChildFile("drone-stopped.drone1-wet.wav").existsAsFile(),
+        "stopped drone gets no derived stem files");
+    // Transaction admission: existing derived drone stem requires explicit
+    // overwrite and joins the same temp/publish/cleanup set.
+    const auto txDir=root.getChildFile("tx");
+    masterCheck(txDir.createDirectory().wasOk(),"drone stem transaction directory");
+    const auto conflictTarget=txDir.getChildFile("conflict.wav");
+    const auto conflictDroneDry=txDir.getChildFile("conflict.drone0-dry.wav");
+    masterCheck(conflictDroneDry.replaceWithText("previous-drone-dry"),"drone stem conflict fixture");
+    auto conflictReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",conflictTarget.getFullPathName());
+        object.setProperty("generation",generation);
+    });
+    masterCheck(!static_cast<bool>(conflictReply.getProperty("ok",{}))
+        &&conflictReply.getProperty("error",{}).toString().containsIgnoreCase(
+            "drone stem destination exists; authorize overwrite"),
+        "existing derived drone stem requires overwrite authorization");
+    masterCheck(!conflictTarget.existsAsFile()
+        &&!txDir.getChildFile("conflict.input0-dry.wav").existsAsFile()
+        &&!txDir.getChildFile("conflict.input0-wet.wav").existsAsFile()
+        &&!txDir.getChildFile("conflict.drone0-wet.wav").existsAsFile()
+        &&conflictDroneDry.loadFileAsString()=="previous-drone-dry"
+        &&txDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+        "refused drone stem conflict leaves previous files and no temporaries");
+    startTake(conflictTarget,true);
+    waitState("recording","drone overwrite take records",true);
+    processBlocks(shortFrames,true);
+    const auto overwriteSaved=stopTake();
+    masterCheck(conflictTarget.existsAsFile()
+        &&txDir.getChildFile("conflict.input0-dry.wav").existsAsFile()
+        &&txDir.getChildFile("conflict.input0-wet.wav").existsAsFile()
+        &&conflictDroneDry.existsAsFile()
+        &&txDir.getChildFile("conflict.drone0-wet.wav").existsAsFile()
+        &&txDir.getNumberOfChildFiles(juce::File::findFiles)==5,
+        "authorized overwrite publishes the complete drone stem transaction set");
+    const auto overwrittenDroneDry=decodeStem(stemFile(overwriteSaved,"droneId",0,"dry"),shortFrames,
+        "overwritten drone dry stem decodes");
+    masterCheck(overwrittenDroneDry.left.size()==static_cast<std::size_t>(shortFrames)
+        &&energy(overwrittenDroneDry)>0,"authorized overwrite replaces derived drone stem with real audio");
+    // Drone header finalize failure removes every temporary and publishes no
+    // partial destination.
+    const auto failDir=root.getChildFile("fail");
+    masterCheck(failDir.createDirectory().wasOk(),"drone stem finalize failure directory");
+    const auto finalizeTarget=failDir.getChildFile("finalize.wav");
+    startTake(finalizeTarget,false);
+    waitState("recording","drone finalize failure take records",true);
+    processBlocks(block,false);
+    (void)stopTakeRequest();
+    p->processBlock(flush,midi);midi.clear();
+    p->injectMasterRecordFailureForTest(9);
+    const auto finalizeFailed=waitState("failed","drone stem finalize failure reported",true);
+    masterCheck(finalizeFailed.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+        "could not finalize the drone stem WAV header"),
+        "drone stem finalize failure status");
+    masterCheck(!finalizeTarget.existsAsFile()
+        &&failDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "failed drone stem finalize removes master, input and drone temporaries");
+    // Explicit cancel and device release with active drone stems publish nothing.
+    const auto cancelDir=root.getChildFile("cancel");
+    masterCheck(cancelDir.createDirectory().wasOk(),"drone stem cancel directory");
+    const auto cancelTarget=cancelDir.getChildFile("cancel.wav");
+    startTake(cancelTarget,false);
+    waitState("recording","drone cancel take records",true);
+    processBlocks(block,false);
+    auto cancelReply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","cancel");
+    });
+    masterCheck(static_cast<bool>(cancelReply.getProperty("ok",{})),"drone stem cancel accepted");
+    waitState("cancelled","drone stem cancel terminal",true);
+    masterCheck(!cancelTarget.existsAsFile()
+        &&cancelDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "cancelled drone stem take publishes no files and leaves no temporaries");
+    const auto releaseDir=root.getChildFile("release");
+    masterCheck(releaseDir.createDirectory().wasOk(),"drone stem release directory");
+    const auto releaseTarget=releaseDir.getChildFile("release.wav");
+    startTake(releaseTarget,false);
+    waitState("recording","drone release take records",true);
+    processBlocks(block,false);
+    p->releaseResources();
+    const auto released=snapshot();
+    masterCheck(released.getProperty("masterRecordState",{}).toString()=="cancelled"
+        &&!releaseTarget.existsAsFile()
+        &&releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0
+        &&!static_cast<bool>(released.getProperty("masterRecordBusy",true)),
+        "device release cancels active drone stem take and cleans temporaries");
+    p.reset();
+    masterCheck(root.deleteRecursively(),"drone stem temp cleanup");
+}
 int masterRecordProcessorTests(int block){
     const auto mixerResult=inputMixerProcessorTests(block);
     if(mixerResult)return mixerResult;
@@ -5220,6 +5617,174 @@ int masterRecordProcessorTests(int block){
         value+=static_cast<std::uint64_t>(block);
         masterCheck(recorder.available()==0,"direct loop stem take B drains every frame");
         recorder.retireLoopStems(tokenB);
+    }
+    // Direct MasterRecorder drone-stem ring coverage: selected drone mask,
+    // isolated per-drone dry/wet fields, masked ring wrap and cumulative take
+    // read/write counters (including high stable drone id 19).
+    {
+        constexpr std::uint32_t ringFrames=256;
+        MasterRecorder recorder;
+        recorder.prepare(48000.0,ringFrames,100000);
+        const DroneStemMask maskA=(DroneStemMask{1}<<0)|(DroneStemMask{1}<<19);
+        const unsigned tracksA[2]{0,19};
+        const DroneStemMask maskB=DroneStemMask{1}<<3;
+        const unsigned tracksB[1]{3};
+        const std::uint64_t tokenA=201,tokenB=202,generation=9;
+        masterCheck(recorder.prepareDroneStems(0),"zero drone stem mask prepare accepted");
+        for(unsigned bit=droneCapacity;bit<droneStemTrackCapacity;++bit){
+            const DroneStemMask invalid=DroneStemMask{1}<<bit;
+            masterCheck(!recorder.prepareDroneStems(invalid),
+                "out-of-inventory drone stem prepare rejected");
+            masterCheck(!recorder.prepareDroneStems(invalid|(DroneStemMask{1}<<0)),
+                "mixed out-of-inventory drone stem prepare rejected");
+            masterCheck(!recorder.enqueueStart(203,generation,0,invalid),
+                "out-of-inventory drone stem start rejected");
+        }
+        masterCheck(recorder.activeDroneStemMask()==0&&recorder.available()==0,
+            "rejected drone stem masks leave active and ring state untouched");
+        masterCheck(!recorder.enqueueStart(203,generation,0,maskB),
+            "rejected drone stem masks stage no ring");
+        auto writeFrames=[&](std::uint64_t valueStart,int count,std::uint64_t frameStart){
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                std::array<float,droneStemTrackCapacity> droneDryLeft{},droneDryRight{},
+                    droneWetLeft{},droneWetRight{};
+                for(unsigned track=0;track<droneStemTrackCapacity;++track){
+                    const auto trackBase=base+static_cast<float>(track*17);
+                    droneDryLeft[track]=trackBase;
+                    droneDryRight[track]=trackBase+1.0f;
+                    droneWetLeft[track]=trackBase+2.0f;
+                    droneWetRight[track]=trackBase+3.0f;
+                }
+                recorder.write(base+900.0f,-(base+901.0f),base+902.0f,-(base+903.0f),
+                    base+904.0f,-(base+905.0f),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    static_cast<const float*>(nullptr),static_cast<const float*>(nullptr),
+                    droneDryLeft.data(),droneDryRight.data(),
+                    droneWetLeft.data(),droneWetRight.data(),
+                    frameStart+static_cast<std::uint64_t>(i));
+            }
+        };
+        auto drainAndVerify=[&](std::uint64_t valueStart,int count,unsigned trackCount,
+                const unsigned* tracks,const char* why){
+            std::array<float,128> left{},right{},dryLeft{},dryRight{},wetLeft{},wetRight{};
+            std::array<std::array<float,128>,2> droneDryLeft{},droneDryRight{},
+                droneWetLeft{},droneWetRight{};
+            std::array<float*,2> droneDryLeftPtr{},droneDryRightPtr{},
+                droneWetLeftPtr{},droneWetRightPtr{};
+            for(unsigned slot=0;slot<trackCount;++slot){
+                droneDryLeftPtr[slot]=droneDryLeft[slot].data();
+                droneDryRightPtr[slot]=droneDryRight[slot].data();
+                droneWetLeftPtr[slot]=droneWetLeft[slot].data();
+                droneWetRightPtr[slot]=droneWetRight[slot].data();
+            }
+            unsigned frames=0;
+            masterCheck(recorder.drainAllWithDroneStems(left.data(),right.data(),
+                dryLeft.data(),dryRight.data(),wetLeft.data(),wetRight.data(),
+                nullptr,nullptr,nullptr,nullptr,0,
+                droneDryLeftPtr.data(),droneDryRightPtr.data(),
+                droneWetLeftPtr.data(),droneWetRightPtr.data(),trackCount,
+                static_cast<unsigned>(count),frames),why);
+            masterCheck(frames==static_cast<unsigned>(count),why);
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                const auto index=static_cast<std::size_t>(i);
+                masterCheck(left[index]==base+900.0f&&right[index]==-(base+901.0f)
+                    &&dryLeft[index]==base+902.0f&&dryRight[index]==-(base+903.0f)
+                    &&wetLeft[index]==base+904.0f&&wetRight[index]==-(base+905.0f),why);
+                for(unsigned slot=0;slot<trackCount;++slot){
+                    const auto trackBase=base+static_cast<float>(tracks[slot]*17);
+                    masterCheck(droneDryLeft[slot][index]==trackBase
+                        &&droneDryRight[slot][index]==trackBase+1.0f
+                        &&droneWetLeft[slot][index]==trackBase+2.0f
+                        &&droneWetRight[slot][index]==trackBase+3.0f,why);
+                }
+            }
+        };
+        auto nextEvent=[&](MasterRecordEventKind expected,std::uint64_t token,const char* why){
+            MasterRecordEvent event{};
+            masterCheck(recorder.popEvent(event),why);
+            masterCheck(event.kind==expected&&event.token==token,why);
+            recorder.noteEvent(event);
+        };
+        masterCheck(recorder.prepareDroneStems(maskA),"direct drone stem take A prepare");
+        masterCheck(recorder.enqueueStart(tokenA,generation,0,maskA),"direct drone stem take A start");
+        recorder.applyRequests(0,generation);
+        nextEvent(MasterRecordEventKind::started,tokenA,"direct drone stem take A started event");
+        masterCheck(recorder.activeDroneStemMask()==maskA,"direct drone stem take A active mask");
+        const int totalFrames=static_cast<int>(ringFrames)+5*block;
+        std::uint64_t value=0;
+        for(int offset=0;offset<totalFrames-block;offset+=block){
+            writeFrames(value,block,static_cast<std::uint64_t>(offset));
+            drainAndVerify(value,block,2,tracksA,
+                "wrapped drone-stem take A aligns exact masked dry/wet stems");
+            value+=static_cast<std::uint64_t>(block);
+        }
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames-block));
+        masterCheck(recorder.enqueueStop(tokenA,generation),"direct drone stem take A stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenA,"direct drone stem take A stopped event");
+        masterCheck(recorder.activeDroneStemMask()==0,
+            "accepted stop clears active drone stem write ownership");
+        drainAndVerify(value,block,2,tracksA,
+            "final drain after stop preserves exact masked drone stems");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct drone stem take A drains every frame");
+        recorder.retireDroneStems(tokenA);
+        masterCheck(recorder.prepareDroneStems(maskB),"direct drone stem take B prepare");
+        masterCheck(!recorder.prepareDroneStems(DroneStemMask{1}<<20),
+            "invalid drone stem prepare leaves staged valid ring unchanged");
+        masterCheck(!recorder.enqueueStart(203,generation,0,DroneStemMask{1}<<20),
+            "invalid drone stem start rejected while valid ring staged");
+        masterCheck(recorder.enqueueStart(tokenB,generation,0,maskB),
+            "valid staged drone stem ring remains startable after invalid requests");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::started,tokenB,"direct drone stem take B started event");
+        masterCheck(recorder.activeDroneStemMask()==maskB,"direct drone stem take B active mask");
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames));
+        masterCheck(recorder.enqueueStop(tokenB,generation),"direct drone stem take B stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames+block),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenB,"direct drone stem take B stopped event");
+        drainAndVerify(value,block,1,tracksB,
+            "cumulative drone take B after wrapped counters uses masked ring index");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct drone stem take B drains every frame");
+        recorder.retireDroneStems(tokenB);
+    }
+    // Public Engine master-record admission rejects out-of-inventory drone
+    // masks before staging or queueing, while valid masks remain accepted.
+    {
+        auto e=std::make_unique<Engine>();
+        e->prepare(48000,4096);
+        const auto token=e->generation();
+        for(unsigned bit=droneCapacity;bit<droneStemTrackCapacity;++bit){
+            const DroneStemMask invalid=DroneStemMask{1}<<bit;
+            masterCheck(!e->prepareMasterRecordDroneStems(invalid),
+                "engine prepare rejects out-of-inventory drone stem mask");
+            masterCheck(!e->prepareMasterRecordDroneStems(invalid|(DroneStemMask{1}<<0)),
+                "engine prepare rejects mixed out-of-inventory drone stem mask");
+        }
+        masterCheck(!e->startMasterRecord(token,0,DroneStemMask{1}<<20),
+            "engine start rejects out-of-inventory drone stem mask");
+        masterCheck(!e->startMasterRecord(token,0,DroneStemMask{1}<<31),
+            "engine start rejects high out-of-inventory drone stem mask");
+        masterCheck(e->prepareMasterRecordDroneStems(DroneStemMask{1}<<3),
+            "engine accepts valid in-inventory drone stem mask");
+        masterCheck(!e->startMasterRecord(token,0,DroneStemMask{1}<<20),
+            "engine invalid start leaves valid staged ring untouched");
+        masterCheck(!e->startMasterRecord(token,0,(DroneStemMask{1}<<3)|(DroneStemMask{1}<<20)),
+            "engine start rejects mixed out-of-inventory drone mask");
+        masterCheck(e->startMasterRecord(token,0,DroneStemMask{1}<<3),
+            "engine valid staged drone stem mask still starts");
+        const DroneStemMask combined=(DroneStemMask{1}<<0)|(DroneStemMask{1}<<19);
+        masterCheck(e->prepareMasterRecordDroneStems(combined),
+            "engine accepts combined valid drone stem mask");
+        masterCheck(e->startMasterRecord(token+1,0,combined),
+            "engine combined valid drone stem mask starts");
+        masterCheck(e->startMasterRecord(token+2,0,0),
+            "engine accepts zero drone stem mask when no ring staged");
     }
     MasterRecorder bounded;
     bounded.prepare(384000.0,4096,Engine::masterRecordMaxFramesForRate(384000.0));
@@ -6065,6 +6630,113 @@ int masterRecordProcessorTests(int block){
             &&matchesCyclic(overwrittenDry,sourceAL,sourceAR),
             "authorized overwrite publishes real aligned loop stems");
     }
+    // Full-set atomic rollback across master, InputId 0, loop and drone stems:
+    // an active drone joins the existing loop stem set; a mid-publish drone
+    // failure restores every previous file and authorized overwrite replaces
+    // the complete seven-file transaction.
+    {
+        auto dronePlayReply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","drone");
+            object.setProperty("action","play");
+            object.setProperty("id",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(dronePlayReply.getProperty("ok",{})),"all-stem drone play accepted");
+        bool dronePlaying=false;
+        for(unsigned n=0;n<20000&&!dronePlaying;++n){
+            pump();
+            const auto observed=snapshot();
+            const auto drones=observed.getProperty("drones",{});
+            if(drones.isArray()&&drones.size()>0
+                &&drones[0].getProperty("state",{}).toString()=="playing")dronePlaying=true;
+            if(!dronePlaying)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(dronePlaying,"all-stem drone reaches playing");
+        const auto allDir=root.getChildFile("all-stem-rollback");
+        masterCheck(allDir.createDirectory().wasOk(),"all-stem rollback directory");
+        const auto target=allDir.getChildFile("all-rollback.wav");
+        const std::array<juce::File,7> files{
+            target,
+            allDir.getChildFile("all-rollback.input0-dry.wav"),
+            allDir.getChildFile("all-rollback.input0-wet.wav"),
+            allDir.getChildFile("all-rollback.loop1-dry.wav"),
+            allDir.getChildFile("all-rollback.loop1-wet.wav"),
+            allDir.getChildFile("all-rollback.drone0-dry.wav"),
+            allDir.getChildFile("all-rollback.drone0-wet.wav")};
+        const std::array<const char*,7> markers{
+            "previous-master","previous-input-dry","previous-input-wet",
+            "previous-loop-dry","previous-loop-wet","previous-drone-dry","previous-drone-wet"};
+        auto droneStemFile=[&](const juce::var& observed,unsigned id,const char* tap){
+            auto* list=observed.getProperty("masterRecordStems",{}).getArray();
+            if(!list)return juce::File{};
+            for(const auto& entry:*list){
+                const auto value=entry.getProperty("droneId",{});
+                if(!value.isVoid()&&static_cast<unsigned>(static_cast<int>(value))==id
+                    &&entry.getProperty("tap",{}).toString()==tap)
+                    return juce::File(entry.getProperty("path",{}).toString());
+            }
+            return juce::File{};
+        };
+        for(std::size_t i=0;i<files.size();++i)
+            masterCheck(files[i].replaceWithText(markers[i]),"all-stem rollback fixture");
+        startTake(target,true);
+        const int frames=block;
+        recordSilence(frames,true);
+        auto stopReply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(stopReply.getProperty("ok",{})),"all-stem rollback take stops");
+        p->processBlock(flush,midi);midi.clear();
+        p->injectMasterRecordFailureForTest(10);
+        const auto failedTake=waitState("failed","all-stem publish failure reported",true);
+        masterCheck(failedTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+            "could not publish the drone stem WAV file"),
+            "all-stem rollback reports the drone publish failure");
+        for(std::size_t i=0;i<files.size();++i)
+            masterCheck(files[i].existsAsFile()&&files[i].loadFileAsString()==markers[i],
+                "drone stem publish failure rolls back master, input, loop and drone previous files");
+        masterCheck(allDir.getNumberOfChildFiles(juce::File::findFiles)==7,
+            "all-stem rollback removes temporary and backup files");
+        startTake(target,true);
+        recordSilence(frames,false);
+        const auto overwritten=stopTake();
+        for(const auto& file:files)
+            masterCheck(file.existsAsFile(),"authorized overwrite publishes complete mixed stem set");
+        masterCheck(allDir.getNumberOfChildFiles(juce::File::findFiles)==7,
+            "authorized mixed stem overwrite leaves only the published set");
+        const auto overwrittenDroneDry=decodeStem(droneStemFile(overwritten,0,"dry"),frames,
+            "overwritten mixed drone dry stem decodes");
+        const auto overwrittenDroneWet=decodeStem(droneStemFile(overwritten,0,"wet"),frames,
+            "overwritten mixed drone wet stem decodes");
+        double droneEnergy=0;
+        for(int i=0;i<frames;++i)
+            droneEnergy+=std::abs(static_cast<double>(overwrittenDroneDry.left[static_cast<std::size_t>(i)]))
+                +std::abs(static_cast<double>(overwrittenDroneWet.right[static_cast<std::size_t>(i)]));
+        masterCheck(overwrittenDroneDry.left.size()==static_cast<std::size_t>(frames)
+            &&overwrittenDroneWet.left.size()==static_cast<std::size_t>(frames)
+            &&droneEnergy>0,
+            "authorized overwrite publishes real aligned drone stems beside loop stems");
+        auto droneStopReply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","drone");
+            object.setProperty("action","stop");
+            object.setProperty("id",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(droneStopReply.getProperty("ok",{})),"all-stem drone stop accepted");
+        bool allDroneStopped=false;
+        for(unsigned n=0;n<20000&&!allDroneStopped;++n){
+            pump();
+            const auto observed=snapshot();
+            const auto drones=observed.getProperty("drones",{});
+            if(drones.isArray()&&drones.size()>0
+                &&drones[0].getProperty("state",{}).toString()=="stopped")allDroneStopped=true;
+            if(!allDroneStopped)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(allDroneStopped,"all-stem mixed fixture drone returns to stopped");
+    }
     {
         const auto failureDir=root.getChildFile("loop-stem-failures");
         masterCheck(failureDir.createDirectory().wasOk(),"loop stem failure directory");
@@ -6276,8 +6948,10 @@ int masterRecordProcessorTests(int block){
         "release recovery exact frame count");
     p->setMasterRecordDestinationForTest({});
     cleanup();
+    droneMasterStemProcessorTests(block);
     std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: exact start/stop performed input+loop mix,"
-        " sample-aligned InputId 0 DRY/WET EXP INPUT stems with overwrite/rollback cleanup,"
+        " sample-aligned InputId 0 DRY/WET EXP INPUT stems, loop and drone DRY/WET EXP ALL stems with exact native oracles,"
+        " overwrite conflict/rollback/header-failure cleanup,"
         " finalize-only publication, disk failure, explicit cancel, chooser cancel/stale fencing,"
         " device release during chooser/start/record/stop with temporary cleanup and recovery,"
         " and the rate-aware 384 kHz WAV take cap\n";

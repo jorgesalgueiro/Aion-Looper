@@ -168,4 +168,12 @@ decide whether the instrument has the desired character.
   overwrite and generation/expiry fencing. The CLI exposes the same `drone
   export` request; live synth/notes/chain/transport state and saved compatibility
   are unchanged, and no audio-callback allocation or I/O is added.
+- Candidate 25 December 2026: the same native per-drone pre-FX/post-FX pass now
+  also feeds active committed drone stems in the shared RECORD MASTER / EXP ALL
+  transaction (`<master-base>.drone<id>-dry.wav` / `-wet.wav`). Existing drone
+  volume/pan/mute remain pre-FX on that native bus, so stems inherit them and
+  muted active drones write silence; this documented difference preserves live
+  playback and the isolated drone dry/wet export behavior. Sampler/hosted tracks
+  remain outside EXP ALL; full details are in
+  `docs/PERFORMANCE_RECORDING_EXPORT.md`.
 
