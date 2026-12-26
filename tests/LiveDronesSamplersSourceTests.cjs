@@ -1,6 +1,6 @@
-// Focused source/presentation regressions for the native LIVE drone/sampler
-// containers and mixer strips. Written for the paused Live-view candidate; not
-// executed in the source-only session.
+// Focused source/presentation regressions for the delivered native LIVE
+// drone/sampler containers and mixer strips. Runs directly as a Node
+// static/source check; runtime UI, audio and Linux checks are separate.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -230,7 +230,7 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(!looper.includes(".replace(/\"/g,'&quot;')"), 'drone refresh does not inject HTML entities into textContent');
 }
 
-// Source ownership checks for the paused candidate.
+// Source ownership checks for the delivered native LIVE implementation.
 {
   const looper = read('looper.js');
   const droneCard = looper.slice(looper.indexOf('        function createLiveDroneCard('), looper.indexOf('        function syncLiveDroneCards('));
@@ -254,4 +254,4 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(looper.includes('window.AionLivePanelState(snapshot);'), 'LIVE panel presentation keeps the original updater path');
 }
 
-console.log('PASS: native LIVE drone/sampler inventory, markup, panel priority, shared adapter ownership, unavailable-field truthfulness and stable navigation source invariants (static/source scope; runtime UI, audio and Linux checks UNRUN)');
+console.log('PASS: native LIVE drone/sampler inventory, markup, panel priority, shared adapter ownership, unavailable-field truthfulness and stable navigation source invariants (static/source scope; runtime UI, audio and Linux checks are separate)');

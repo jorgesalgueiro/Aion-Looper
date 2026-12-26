@@ -1097,7 +1097,12 @@ let socket;
     await click('#countInVisual');
     await mode('off');
     // The original click bypasses MASTER, but never loop capture. No device is open.
-    const metroBefore=await snapshot();assert.equal(metroBefore.masterGain,0);
+    // Fresh sessions use the accepted MASTER default 0.5; cover it, then mute
+    // MASTER through the shared native parameter path so the original click-bypass
+    // output/master-meter assertions stay meaningful.
+    const freshMaster=await snapshot();assert.equal(freshMaster.masterGain,0.5,'Fresh session MASTER defaults to 0.5');
+    assert((await evaluate(`AionNative.request(${JSON.stringify({operation:'setParameter',id:'masterGain',value:0})})`)).ok,'Explicit MASTER 0 accepted');
+    const metroBefore=await wait(s=>s.masterGain===0,'Explicit MASTER 0 verified before metronome');
     await evaluate(`document.getElementById('metronomeVol').value='0.35';document.getElementById('metronomeVol').dispatchEvent(new Event('input',{bubbles:true}));`);
     await click('#metronomeBtn');
     const metroSound=await wait(s=>s.metronomeEnabled&&Math.abs(s.metronomeVolume-0.35)<0.001&&s.outputPeak>0.005,'Native metronome audible with MASTER muted');

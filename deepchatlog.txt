@@ -21900,4 +21900,22 @@ ACTIVE ASSIGNMENT: candidate verification evidence complete for fresh independen
 OUTCOME: PASS focused real-WebView2/aion_mouse_host LIVE evidence at 64/128: drone header play/stop, strip volume drag/max2/wheel/focus/mute, loaded sampler header play/stop, strip volume/mute/solo, unsupported drone solo/meter truthfulness with nonempty inventories, exact drone FX panel titles and BACK to LIVE/rack origins, existing LIVE master/input control+PCM regression; native PCM/routing/clip identity/single-request handlers verified. Full unmodified MouseWorkflow hits pre-existing stale line-1100 masterGain=0 assertion (default 0.5 from 6ec3e58; raw fail logs retained); separate masterGain=0 precondition then unmodified full MouseWorkflow passes 64/128 including LIVE 1599-1606. Linux WSL JS checks pass; native linux_gate unavailable (untracked tests/LiveDronesSamplersSourceTests.cjs unstaged); no Linux native acceptance claimed.
 
 EVIDENCE: build/agent-automation/verification-live-drones-samplers/verification-report.json and logs/evidence beside it.
-REMAINING: deterministic revalidation/no-drift check and fresh independent audit; synthetic host only (no listening/device claim).
+REMAINING: deterministic revalidation/no-drift check and fresh independent audit; synthetic host only (no listening/device claim).TASK TYPE: implementation
+FEATURE IDENTITY: Reproduced full MouseWorkflow MASTER-gain precondition failure and unmapped LIVE source regression
+SOURCE CHECKPOINT: main a0bebee9af44c457c2ab3529e752ad899b096aea plus the accepted LIVE drone/sampler candidate
+ACTIVE ASSIGNMENT: Repair the retained full main-workflow test failure exposed by LIVE verification. Unmodified tests/MouseWorkflow.cjs fails at line ~1100 because it assumes fresh masterGain 0 while the accepted fresh default is 0.5 (commit 6ec3e58). Update only the test/tooling seam with no product DSP/state/UI/APVTS changes: cover the fresh 0.5 default in the existing master check and explicitly set/verify MASTER 0 through the shared native parameter path before the metronome-bypasses-MASTER section so all original metronome/click PCM assertions stay meaningful. Refresh the stale paused/not-executed comments in tests/LiveDronesSamplersSourceTests.cjs and register that test and FxNavigationTests in the local validation profile(s) so future validation executes them. Stop at a candidate handoff for validation and fresh independent review.
+ACCEPTANCE CHECKLIST:
+- Full unmodified tests/MouseWorkflow.cjs passes at 64 and 128 from the fresh 0.5 default with no external precondition; logs retained and metronome bypass assertions (explicit MASTER 0, audible click PCM, masterPeak 0) remain intact.
+- Fresh default 0.5 and explicit saved zero remain covered without weakening or skipping any existing check; no product DSP/state/UI/schema edits.
+- tests/LiveDronesSamplersSourceTests.cjs and FxNavigationTests pass and are selected by a validation profile (or record exact tooling unavailability); stale scope comment updated.
+- Protected owner/private paths untouched; fresh independent review before guarded commit/push.TASK TYPE: implementation
+FEATURE IDENTITY: Full MouseWorkflow MASTER-gain precondition repair and LIVE source test mapping
+SOURCE CHECKPOINT: main 14b6301ae64d7aea5038116f51b2c0c7fa6a88e3 + working tree
+
+ACTIVE ASSIGNMENT: COMPLETED candidate handoff.
+
+OUTCOME: tests/MouseWorkflow.cjs asserts fresh MASTER 0.5, then sets/verifies MASTER 0 via shared setParameter before metronome-bypass checks. tests/LiveDronesSamplersSourceTests.cjs stale paused/not-executed comments updated. Local ignored build/agent-automation/config.json adds tests/FxNavigationTests.cjs to frontend-logic and a live-view-source profile running LiveDronesSamplersSourceTests.cjs and FxNavigationTests.cjs. No product edits; protected paths untouched.
+
+EVIDENCE: Full MouseWorkflow.cjs PASS at 64/128 via TestMouseWorkflow.ps1 -CoreOnly: build/agent-automation/dev-logs/mouse-master-default-repair/mouse-core-64-20261226T135200121028Z-a03800c0.log and mouse-core-128-20261226T135721998739Z-8ad4088b.log. Direct node PASS: LiveDronesSamplersSourceTests, FxNavigationTests, FrontendTests; syntax/diff checks clean; select_plan selects both new steps.
+
+REMAINING: coordinator validation + fresh audit. Full main MouseWorkflow is still unmapped in validationGate (only SamplerOnly mapped); direct 64/128 logs retained.
