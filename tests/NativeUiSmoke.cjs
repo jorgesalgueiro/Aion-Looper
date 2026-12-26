@@ -142,11 +142,20 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     meter:el('native-input-meter').textContent,
     stripFx:['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'].map(id=>{const e=el(id);return {id,exists:!!e,inStrip:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};}),
     inlineFx:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-reverb-enabled','native-input-reverb-preset','native-input-reverb-volume','native-input-dusk-enabled','native-input-dusk-preset','native-input-dusk-time'].filter(id=>!!el(id)).length,
+    linkCount:input.querySelectorAll('#native-input-fx-links input').length,
     panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
    assert(strip.present&&strip.enabled,JSON.stringify(strip));
    assert(strip.duplicateRecordingAbsent,'duplicate recording UI is removed from MASTER OUTPUT/VU and paper REC meter is not injected into INPUT: '+JSON.stringify(strip));
    assert(strip.meter.includes('INPUT METER'),JSON.stringify(strip));
-   assert(strip.stripFx.every(control=>control.exists&&control.inStrip&&control.visible),'input strip carries FX, CHAIN, chain preset, full preset and letter links: '+JSON.stringify(strip.stripFx));
+   const stripLinks=strip.stripFx.at(-1);
+   assert(strip.stripFx.slice(0,-1).every(control=>control.exists&&control.inStrip&&control.visible),'input strip carries visible FX, CHAIN, chain preset and full preset controls: '+JSON.stringify(strip.stripFx));
+   assert(stripLinks.exists&&stripLinks.inStrip,'input strip carries its letter-links container: '+JSON.stringify(strip.stripFx));
+   if(originalSlots.length===0){
+    assert.equal(strip.linkCount,0,'empty input FX chain has no letter links: '+JSON.stringify(strip));
+   }else{
+    assert(stripLinks.visible,'input strip letter links are visible when input FX placements exist: '+JSON.stringify(strip.stripFx));
+    assert.equal(strip.linkCount,originalSlots.length,'input strip exposes one link/toggle per existing input FX placement: '+JSON.stringify(strip));
+   }
    assert.equal(strip.inlineFx,0,'no input-only sliders/cards remain inline or in the document');
    assert(strip.panelPresent&&!strip.panelVisible,'shared input panel lives in Effects Controls and starts hidden under track scope');
   }
@@ -154,9 +163,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    // Chain order through the actual input strip; rejected chain restores focus.
    await editElement('#native-input-fx-chain','QCDT');
    await evaluate(`document.getElementById('native-input-fx-chain').blur()`);
-   await waitFor(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'input chain field QCDT');
-   const inputRow=await evaluate(`(()=>{const toggles=[...document.querySelectorAll('#native-input-fx-links input')],links=[...document.querySelectorAll('#native-input-fx-links .effect-link')];return {toggles:toggles.length,labels:links.map(e=>e.textContent).join(' '),placed:links.filter(e=>e.dataset.placed==='true').map(e=>e.dataset.letter).sort().join(''),marked:toggles.every(t=>t.dataset.placed==='true'||t.dataset.placed==='false')};})()`);
+   await waitFor(`(()=>{const chain=document.getElementById('native-input-fx-chain'),toggles=[...document.querySelectorAll('#native-input-fx-links input')],links=[...document.querySelectorAll('#native-input-fx-links .effect-link')];if(!chain||chain.value!=='QCDT'||toggles.length!==4||links.length!==4)return false;const letters=links.map(e=>e.dataset.letter).join(''),placed=links.filter(e=>e.dataset.placed==='true').map(e=>e.dataset.letter).sort().join('');return links.map(e=>(e.textContent||'').trim()).join(' ')==='eQ Comp Dlay disTr'&&letters==='QCDT'&&placed==='CDQT'&&links.every(e=>e.dataset.placed==='true')&&toggles.every(e=>e.dataset.placed==='true');})()`,'input chain field QCDT rendered links');
+   const inputRow=await evaluate(`(()=>{const container=document.getElementById('native-input-fx-links'),toggles=[...document.querySelectorAll('#native-input-fx-links input')],links=[...document.querySelectorAll('#native-input-fx-links .effect-link')];return {toggles:toggles.length,labels:links.map(e=>e.textContent).join(' '),placed:links.filter(e=>e.dataset.placed==='true').map(e=>e.dataset.letter).sort().join(''),marked:toggles.every(t=>t.dataset.placed==='true'||t.dataset.placed==='false'),visible:!!container&&container.getBoundingClientRect().height>0&&toggles.every(e=>e.getBoundingClientRect().height>0)&&links.every(e=>e.getBoundingClientRect().height>0)};})()`);
    assert.equal(inputRow.toggles,4,'input strip exposes one link/toggle per chain member');
+   assert(inputRow.visible,'input strip letter links and toggles are visible once chain members exist: '+JSON.stringify(inputRow));
    assert.equal(inputRow.labels,'eQ Comp Dlay disTr','input strip keeps regular toggle labels in chain order');
    assert.equal(inputRow.placed,'CDQT','placed toggles mark exactly the QCDT chain');
    assert(inputRow.marked,'every chain toggle carries a placed marker');
@@ -370,6 +380,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     }
     const restored=await evaluate(`AionNative.request({operation:'snapshot'})`);
     assert.deepEqual(restored.mixer.inputs[0].fxSlots||[],originalSlots,'exact original input FX slots restored after shared panel tests');
+    assert(!(restored.mixer.presets||[]).some(preset=>String(preset.name).startsWith(inputPresetPrefix)||Number(preset.id)===temporaryInputPreset),'temporary input FX presets are removed after shared panel tests: '+JSON.stringify(restored.mixer.presets));
    }finally{}
   }
   console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input meter and persistent unmonitored-input warning/capture indicator');

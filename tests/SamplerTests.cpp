@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -19,6 +20,387 @@ static std::vector<float> samplerRamp(unsigned frames, float scale, float sign) 
     return data;
 }
 
+static void samplerFxTests() {
+    for (int block : {64, 128}) {
+        const std::vector<float> sourceLeft = {
+            0.125f, -0.375f, 0.75f, 0.0625f, -0.5f, 0.25f, -0.125f, 0.375f,
+            0.5f, -0.25f, 0.0625f, -0.75f, 0.25f, 0.125f, -0.375f, 0.5f};
+        const std::vector<float> sourceRight = {
+            -0.25f, 0.5f, -0.0625f, 0.375f, 0.125f, -0.75f, 0.0625f, -0.25f,
+            0.375f, -0.125f, 0.5f, 0.0625f, -0.375f, 0.25f, -0.5f, 0.125f};
+        auto renderBlocks = [&](aion::Engine& engine, unsigned blocks,
+                                std::vector<float>& outLeft, std::vector<float>& outRight) {
+            std::vector<float> blockLeft(static_cast<std::size_t>(block));
+            std::vector<float> blockRight(static_cast<std::size_t>(block));
+            for (unsigned n = 0; n < blocks; ++n) {
+                std::fill(blockLeft.begin(), blockLeft.end(), 0.0f);
+                std::fill(blockRight.begin(), blockRight.end(), 0.0f);
+                float* channels[] = {blockLeft.data(), blockRight.data()};
+                engine.process(channels, 2, block);
+                outLeft.insert(outLeft.end(), blockLeft.begin(), blockLeft.end());
+                outRight.insert(outRight.end(), blockRight.begin(), blockRight.end());
+            }
+        };
+
+        auto loadSource = [&](aion::Engine& engine, unsigned track, std::uint64_t& id) {
+            return engine.samplerBank().loadClip(track, std::vector<float>(sourceLeft),
+                std::vector<float>(sourceRight), 8000.0, id);
+        };
+        // Non-destructive chain Reverse mirrors playback without mutating the
+        // immutable stored clip and matches the destructive reversed clip PCM.
+        auto chainEngine = std::make_unique<aion::Engine>();
+        aion::SamplerBank::FxBank reverseFx{};
+        reverseFx[0].reverse = true;
+        reverseFx[0].revision = 1;
+        chainEngine->publishSamplerFx(reverseFx);
+        chainEngine->prepare(8000, 8192);
+        chainEngine->enqueue({32, 1.0f});
+        std::uint64_t clipId = 0;
+        check(loadSource(*chainEngine, 0, clipId), "FX fixture clip loads");
+        check(chainEngine->samplerBank().control(aion::SamplerCommandType::play, 0), "FX fixture plays");
+        std::vector<float> chainLeft, chainRight;
+        renderBlocks(*chainEngine, 8, chainLeft, chainRight);
+        std::vector<float> savedLeft, savedRight;
+        double savedRate = 0;
+        std::uint64_t savedId = 0;
+        check(chainEngine->samplerBank().copyAdoptedClip(0, savedLeft, savedRight, savedRate, savedId),
+              "FX fixture adopted clip copy");
+        check(savedLeft == sourceLeft && savedRight == sourceRight,
+              "Chain Reverse does not mutate stored PCM");
+
+        auto transformEngine = std::make_unique<aion::Engine>();
+        transformEngine->prepare(8000, 8192);
+        transformEngine->enqueue({32, 1.0f});
+        std::uint64_t transformClip = 0;
+        check(loadSource(*transformEngine, 0, transformClip), "Destructive reverse fixture loads");
+        std::uint64_t reversedId = 0;
+        check(transformEngine->samplerBank().transformClip(0, aion::SamplerCommandType::reverse, reversedId)
+                  == aion::SamplerTransformStatus::replaced,
+              "Destructive reverse fixture stages reversed PCM");
+        check(transformEngine->samplerBank().control(aion::SamplerCommandType::play, 0),
+              "Destructive reverse fixture plays");
+        std::vector<float> destructiveLeft, destructiveRight;
+        renderBlocks(*transformEngine, 8, destructiveLeft, destructiveRight);
+        check(chainLeft == destructiveLeft && chainRight == destructiveRight,
+              "Chain Reverse then FX matches exact destructive reversed clip PCM");
+
+        // Shared-kernel FX chain with actual DRY/WET sampler stems. DRY is the
+        // pre-FX source after chain Reverse; WET is the post-FX output. A second
+        // sampler stays exact bypass so its pair remains source-identical.
+        auto fxEngine = std::make_unique<aion::Engine>();
+        aion::SamplerBank::FxBank fx{};
+        fx[0].chain = aion::normalizedSignalChain("QCTFODBKZG");
+        fx[0].equalizer.enabled = true;
+        fx[0].equalizer.values[2] = 6.0f;
+        fx[0].compressor.enabled = true;
+        fx[0].drives[0].enabled = true;
+        fx[0].drives[1].enabled = true;
+        fx[0].drives[2].enabled = true;
+        fx[0].delay.enabled = true;
+        fx[0].reverb.enabled = true;
+        fx[0].reverb.values[0] = 1.0;
+        fx[0].reverb.values[1] = 0.35;
+        fx[0].dusk.enabled = true;
+        fx[0].zigZ.enabled = true;
+        fx[0].griz.enabled = true;
+        fx[0].reverse = true;
+        fx[0].revision = 1;
+        fx[1].revision = 1;
+        fxEngine->publishSamplerFx(fx);
+        fxEngine->prepare(8000, 8192);
+        fxEngine->enqueue({32, 1.0f});
+        std::uint64_t fxClip0 = 0, fxClip1 = 0;
+        check(loadSource(*fxEngine, 0, fxClip0), "FX chain clip loads into sampler 0");
+        check(loadSource(*fxEngine, 1, fxClip1), "Bypass clip loads into sampler 1");
+        check(fxEngine->samplerBank().control(aion::SamplerCommandType::play, 0)
+                  && fxEngine->samplerBank().control(aion::SamplerCommandType::play, 1),
+              "FX chain and bypass samplers play");
+        std::array<float, aion::samplerCapacity> dryL{}, dryR{}, wetL{}, wetR{};
+        double dryEnergy0 = 0, wetEnergy0 = 0, dryWetDiff0 = 0, bypassDiff1 = 0;
+        fxEngine->samplerBank().beginBlock();
+        allocations = 0;
+        watch = true;
+        std::uint64_t frame = 0;
+        for (unsigned n = 0; n < 48 * static_cast<unsigned>(block); ++n, ++frame) {
+            std::fill(dryL.begin(), dryL.end(), 0.0f);
+            std::fill(dryR.begin(), dryR.end(), 0.0f);
+            std::fill(wetL.begin(), wetL.end(), 0.0f);
+            std::fill(wetR.begin(), wetR.end(), 0.0f);
+            const auto mixed = fxEngine->samplerBank().renderWithStems(frame, 3u,
+                dryL.data(), dryR.data(), wetL.data(), wetR.data());
+            dryEnergy0 += std::abs(dryL[0]) + std::abs(dryR[0]);
+            wetEnergy0 += std::abs(wetL[0]) + std::abs(wetR[0]);
+            dryWetDiff0 += std::abs(dryL[0] - wetL[0]) + std::abs(dryR[0] - wetR[0]);
+            bypassDiff1 += std::abs(dryL[1] - wetL[1]) + std::abs(dryR[1] - wetR[1]);
+            if (!std::isfinite(mixed.left) || !std::isfinite(mixed.right)) dryWetDiff0 = 1e9;
+            if (n == 3) fxEngine->samplerBank().beginBlock(); // mid-render unchanged snapshot
+        }
+        watch = false;
+        check(allocations == 0, "Sampler FX chain callback allocation/free");
+        check(dryEnergy0 > 1e-6, "Sampler DRY stem carries pre-FX source");
+        check(wetEnergy0 > 1e-6, "Sampler WET stem carries post-FX output");
+        check(dryWetDiff0 > 1e-4, "Sampler DRY/WET stems differ when FX are present");
+        check(bypassDiff1 < 1e-6, "Bypassed sampler DRY/WET pair remains source-identical");
+
+        // Isolated prepare-time activation for every shared kernel whose active
+        // flag is applied through the beginBlock revision gate. Each configured
+        // effect must already shape WET on the first callback after prepare and
+        // after reprepare without any revision bump; DRY stays the exact source
+        // bus and empty/disabled chains remain bit-identical.
+        auto runIsolatedEffect = [&](const char* name, char code, auto configure) {
+            auto isolated = std::make_unique<aion::Engine>();
+            aion::SamplerBank::FxBank settings{};
+            configure(settings[0]);
+            settings[0].chain = aion::normalizedSignalChain(std::string(1, code));
+            settings[0].revision = 1;
+            settings[1].revision = 1; // exact empty chain
+            settings[2].chain = aion::normalizedSignalChain(std::string(1, code));
+            settings[2].revision = 1; // same letter, disabled bypass
+            isolated->publishSamplerFx(settings);
+            isolated->prepare(8000, 8192);
+            isolated->enqueue({32, 1.0f});
+            auto& bank = isolated->samplerBank();
+            for (unsigned track = 0; track < 3; ++track) {
+                std::uint64_t id = 0;
+                check(bank.loadClip(track, std::vector<float>(sourceLeft),
+                                    std::vector<float>(sourceRight), 8000.0, id),
+                      (std::string(name) + " isolated fixture clip loads").c_str());
+                check(bank.control(aion::SamplerCommandType::play, track),
+                      (std::string(name) + " isolated fixture plays").c_str());
+            }
+            auto measure = [&](const char* phase, bool reprepare) {
+                if (reprepare) {
+                    isolated->prepare(8000, 8192);
+                    isolated->enqueue({32, 1.0f});
+                    for (unsigned track = 0; track < 3; ++track)
+                        check(bank.control(aion::SamplerCommandType::play, track),
+                              (std::string(name) + " " + phase + " replay admitted").c_str());
+                }
+                std::array<float, aion::samplerCapacity> dryL{}, dryR{}, wetL{}, wetR{};
+                double dryEnergy = 0, wetEnergy = 0, diff = 0, bypassDiff = 0, sourceError = 0;
+                float peak = 0;
+                bool finite = true;
+                allocations = 0;
+                watch = true;
+                bank.beginBlock(); // first callback after prepare/reprepare
+                const std::uint64_t frames = 48u * static_cast<std::uint64_t>(block);
+                for (std::uint64_t n = 0; n < frames; ++n) {
+                    if (n == 3) bank.beginBlock(); // unchanged snapshot must not reapply
+                    std::fill(dryL.begin(), dryL.end(), 0.0f);
+                    std::fill(dryR.begin(), dryR.end(), 0.0f);
+                    std::fill(wetL.begin(), wetL.end(), 0.0f);
+                    std::fill(wetR.begin(), wetR.end(), 0.0f);
+                    const auto mixed = bank.renderWithStems(n, 7u, dryL.data(), dryR.data(),
+                                                           wetL.data(), wetR.data());
+                    const float expectedL = sourceLeft[static_cast<std::size_t>(n) % sourceLeft.size()];
+                    const float expectedR = sourceRight[static_cast<std::size_t>(n) % sourceRight.size()];
+                    if (!std::isfinite(mixed.left) || !std::isfinite(mixed.right)) finite = false;
+                    for (unsigned track = 0; track < 3; ++track) {
+                        if (!std::isfinite(dryL[track]) || !std::isfinite(dryR[track])
+                            || !std::isfinite(wetL[track]) || !std::isfinite(wetR[track])) finite = false;
+                        sourceError += std::abs(dryL[track] - expectedL)
+                            + std::abs(dryR[track] - expectedR);
+                        peak = std::max(peak, std::max(std::abs(dryL[track]), std::abs(dryR[track])));
+                        peak = std::max(peak, std::max(std::abs(wetL[track]), std::abs(wetR[track])));
+                    }
+                    dryEnergy += std::abs(dryL[0]) + std::abs(dryR[0]);
+                    wetEnergy += std::abs(wetL[0]) + std::abs(wetR[0]);
+                    diff += std::abs(dryL[0] - wetL[0]) + std::abs(dryR[0] - wetR[0]);
+                    for (unsigned bypassTrack = 1; bypassTrack < 3; ++bypassTrack)
+                        bypassDiff += std::abs(dryL[bypassTrack] - wetL[bypassTrack])
+                            + std::abs(dryR[bypassTrack] - wetR[bypassTrack]);
+                }
+                watch = false;
+                const std::string prefix = std::string(name) + " " + phase;
+                check(allocations == 0, (prefix + " active callback allocation/free").c_str());
+                check(finite && peak < 16.0f, (prefix + " finite bounded output").c_str());
+                check(sourceError < 1e-7, (prefix + " DRY remains exact source bus").c_str());
+                check(dryEnergy > 1e-6 && wetEnergy > 1e-6, (prefix + " stems stay audible").c_str());
+                check(diff > 1e-4, (prefix + " effect changes sampler WET").c_str());
+                check(bypassDiff < 1e-7, (prefix + " empty/disabled chains stay identical").c_str());
+            };
+            measure("prepare", false);
+            measure("reprepare", true);
+        };
+        runIsolatedEffect("Delay D", 'D', [](aion::SamplerFxSettings& effect) {
+            effect.delay.enabled = true;
+            effect.delay.values = {0.05, 4, 3000, 0.4, 0, 0.8, 0};
+        });
+        runIsolatedEffect("Reverb B", 'B', [](aion::SamplerFxSettings& effect) {
+            effect.reverb.enabled = true;
+            effect.reverb.engine = aion::ReverbEngine::convolution;
+            effect.reverb.values = {1, 0.35, 0.5, 1.8, 20000, 0};
+        });
+        runIsolatedEffect("Dusk K", 'K', [](aion::SamplerFxSettings& effect) {
+            effect.dusk.enabled = true;
+        });
+        runIsolatedEffect("ZigZ Z", 'Z', [](aion::SamplerFxSettings& effect) {
+            effect.zigZ.enabled = true;
+        });
+        runIsolatedEffect("Griz G", 'G', [](aion::SamplerFxSettings& effect) {
+            effect.griz.enabled = true;
+        });
+    }
+}
+static void samplerFxReverbBypassTests() {
+    for (int block : {64, 128}) {
+        std::vector<float> sourceLeft(256), sourceRight(256);
+        for (std::size_t i = 0; i < sourceLeft.size(); ++i) {
+            sourceLeft[i] = 0.35f * std::sin(0.11f * static_cast<float>(i))
+                + 0.1f * std::cos(0.031f * static_cast<float>(i));
+            sourceRight[i] = 0.3f * std::cos(0.09f * static_cast<float>(i))
+                - 0.12f * std::sin(0.047f * static_cast<float>(i));
+        }
+        aion::ReverbSettings shape;
+        shape.enabled = true;
+        shape.engine = aion::ReverbEngine::convolution;
+        shape.preset = shape.convolutionPreset = 0;
+        shape.room = aion::ReverbRoom::studio;
+        // Same prepared duration/decay shape as the defaults; only the live mix
+        // differs. This reproduces disable/B-removal/chainReset where set()
+        // succeeds without resetting the existing convolution history.
+        shape.values = {1.0, 0.8, 1.2, 1.8, 20000.0, 0.0};
+        auto settings = [&](const char* order, bool enabled) {
+            aion::SamplerFxSettings fx{};
+            fx.chain = aion::normalizedSignalChain(order);
+            fx.reverb = shape;
+            fx.reverb.enabled = enabled;
+            return fx;
+        };
+        auto makeEngine = [&](const std::string& label, const aion::SamplerFxSettings& fx) {
+            auto engine = std::make_unique<aion::Engine>();
+            aion::SamplerBank::FxBank bank{};
+            for (unsigned track = 0; track < aion::samplerCapacity; ++track)
+                bank[track].revision = 1;
+            bank[0] = fx;
+            bank[0].revision = 1;
+            engine->publishSamplerFx(bank);
+            engine->prepare(8000, 8192);
+            std::uint64_t clipId = 0;
+            check(engine->samplerBank().loadClip(0, std::vector<float>(sourceLeft),
+                                                std::vector<float>(sourceRight), 8000.0, clipId),
+                  (label + " reverb fixture clip loads").c_str());
+            check(engine->samplerBank().control(aion::SamplerCommandType::play, 0),
+                  (label + " reverb fixture plays").c_str());
+            return engine;
+        };
+        auto publish = [&](aion::Engine& engine, const aion::SamplerFxSettings& fx,
+                           std::uint32_t revision) {
+            aion::SamplerBank::FxBank bank{};
+            for (unsigned track = 0; track < aion::samplerCapacity; ++track)
+                bank[track].revision = 1;
+            bank[0] = fx;
+            bank[0].revision = revision;
+            engine.publishSamplerFx(bank);
+        };
+        struct Metrics {
+            double dryMismatchA = 0, dryMismatchB = 0, diffAB = 0;
+            double wetDifferenceA = 0, wetDifferenceB = 0;
+            bool finite = true;
+        };
+        auto renderPair = [&](aion::Engine& a, aion::Engine& b, unsigned frames,
+                              std::uint64_t& frame) {
+            Metrics metrics;
+            std::array<float, aion::samplerCapacity> dryAL{}, dryAR{}, wetAL{}, wetAR{};
+            std::array<float, aion::samplerCapacity> dryBL{}, dryBR{}, wetBL{}, wetBR{};
+            for (unsigned n = 0; n < frames; ++n, ++frame) {
+                if (frame % static_cast<std::uint64_t>(block) == 0) {
+                    a.samplerBank().beginBlock();
+                    b.samplerBank().beginBlock();
+                }
+                std::fill(dryAL.begin(), dryAL.end(), 0.0f);
+                std::fill(dryAR.begin(), dryAR.end(), 0.0f);
+                std::fill(wetAL.begin(), wetAL.end(), 0.0f);
+                std::fill(wetAR.begin(), wetAR.end(), 0.0f);
+                std::fill(dryBL.begin(), dryBL.end(), 0.0f);
+                std::fill(dryBR.begin(), dryBR.end(), 0.0f);
+                std::fill(wetBL.begin(), wetBL.end(), 0.0f);
+                std::fill(wetBR.begin(), wetBR.end(), 0.0f);
+                const auto mixedA = a.samplerBank().renderWithStems(frame, 1u,
+                    dryAL.data(), dryAR.data(), wetAL.data(), wetAR.data());
+                const auto mixedB = b.samplerBank().renderWithStems(frame, 1u,
+                    dryBL.data(), dryBR.data(), wetBL.data(), wetBR.data());
+                if (!std::isfinite(mixedA.left) || !std::isfinite(mixedA.right)
+                    || !std::isfinite(mixedB.left) || !std::isfinite(mixedB.right))
+                    metrics.finite = false;
+                metrics.dryMismatchA += std::abs(wetAL[0] - dryAL[0])
+                    + std::abs(wetAR[0] - dryAR[0]);
+                metrics.dryMismatchB += std::abs(wetBL[0] - dryBL[0])
+                    + std::abs(wetBR[0] - dryBR[0]);
+                metrics.diffAB += std::abs(wetAL[0] - wetBL[0])
+                    + std::abs(wetAR[0] - wetBR[0]);
+                metrics.wetDifferenceA += std::abs(wetAL[0] - dryAL[0])
+                    + std::abs(wetAR[0] - dryAR[0]);
+                metrics.wetDifferenceB += std::abs(wetBL[0] - dryBL[0])
+                    + std::abs(wetBR[0] - dryBR[0]);
+            }
+            return metrics;
+        };
+        // 1. Disable then re-enable the active effect while the sampler plays.
+        {
+            auto active = makeEngine("disable active", settings("B", true));
+            auto control = makeEngine("disable control", settings("B", false));
+            std::uint64_t frame = 0;
+            const auto warm = renderPair(*active, *control, 24u * static_cast<unsigned>(block), frame);
+            check(warm.finite && warm.wetDifferenceA > 1e-3,
+                  "Reverb warmup builds wet convolution history");
+            check(warm.dryMismatchB == 0, "Disabled Reverb stays exact dry during warmup");
+            publish(*active, settings("B", false), 2);
+            const auto disabled = renderPair(*active, *control, 8u * static_cast<unsigned>(block), frame);
+            check(disabled.finite && disabled.dryMismatchA == 0 && disabled.dryMismatchB == 0,
+                  "Disabling Reverb bypasses to clean dry output at 64/128");
+            publish(*active, settings("B", true), 3);
+            publish(*control, settings("B", true), 2);
+            const auto enabled = renderPair(*active, *control, 16u * static_cast<unsigned>(block), frame);
+            check(enabled.finite && enabled.wetDifferenceA > 1e-4
+                      && enabled.wetDifferenceB > 1e-4,
+                  "Re-enabled Reverb processes the source again");
+            check(enabled.diffAB < 1e-9,
+                  "Re-enabled Reverb starts a fresh tail matching a never-active control");
+        }
+        // 2. Remove B from the chain, then add the same Reverb shape back.
+        {
+            auto active = makeEngine("remove active", settings("B", true));
+            auto control = makeEngine("remove control", settings("Q", true));
+            std::uint64_t frame = 0;
+            const auto warm = renderPair(*active, *control, 24u * static_cast<unsigned>(block), frame);
+            check(warm.finite && warm.wetDifferenceA > 1e-3, "B-removal warmup builds Reverb history");
+            check(warm.dryMismatchB == 0, "Absent B chain runs exact dry");
+            publish(*active, settings("Q", true), 2);
+            const auto removed = renderPair(*active, *control, 8u * static_cast<unsigned>(block), frame);
+            check(removed.finite && removed.dryMismatchA == 0 && removed.dryMismatchB == 0,
+                  "Removing B clears Reverb and bypasses to clean dry output");
+            publish(*active, settings("B", true), 3);
+            publish(*control, settings("B", true), 2);
+            const auto readded = renderPair(*active, *control, 16u * static_cast<unsigned>(block), frame);
+            check(readded.finite && readded.diffAB < 1e-9,
+                  "Re-adding B uses a fresh convolution tail");
+            check(readded.wetDifferenceA > 1e-4 && readded.wetDifferenceB > 1e-4,
+                  "Re-added B processes audio again");
+        }
+        // 3. chainReset while playing clears history and returns to exact bypass.
+        {
+            auto active = makeEngine("reset active", settings("B", true));
+            auto control = makeEngine("reset control", settings("B", false));
+            std::uint64_t frame = 0;
+            const auto warm = renderPair(*active, *control, 24u * static_cast<unsigned>(block), frame);
+            check(warm.finite && warm.wetDifferenceA > 1e-3, "Chain-reset warmup builds Reverb history");
+            const aion::SamplerFxSettings reset{};
+            publish(*active, reset, 2);
+            publish(*control, reset, 2);
+            const auto cleared = renderPair(*active, *control, 8u * static_cast<unsigned>(block), frame);
+            check(cleared.finite && cleared.dryMismatchA == 0 && cleared.dryMismatchB == 0,
+                  "chainReset clears Reverb and bypasses to clean dry output");
+            publish(*active, settings("B", true), 3);
+            publish(*control, settings("B", true), 3);
+            const auto readded = renderPair(*active, *control, 16u * static_cast<unsigned>(block), frame);
+            check(readded.finite && readded.diffAB < 1e-9,
+                  "Re-enabling after chainReset starts a fresh tail");
+            check(readded.wetDifferenceA > 1e-4 && readded.wetDifferenceB > 1e-4,
+                  "Re-enabling after chainReset processes audio again");
+        }
+    }
+}
 static void samplerTests() {
     // Stable inventory: ten samplers, IDs 0..9, matching the reference manager.
     check(aion::samplerCapacity == 10, "Sampler inventory is ten stable IDs");
@@ -352,5 +734,7 @@ static void samplerTests() {
         check(finite.load(std::memory_order_acquire),
               "Concurrent render never reads reclaimed or torn sampler storage");
     }
-    std::cout << "PASS: sampler inventory, stereo playback, one-shot/loop, speed/rate, pan/mute, absolute solo, clear ownership, mono pan law, take identity, transactional retire and callback allocation at 64/128\n";
+    samplerFxTests();
+    samplerFxReverbBypassTests();
+    std::cout << "PASS: sampler inventory, stereo playback, one-shot/loop, speed/rate, pan/mute, absolute solo, clear ownership, mono pan law, take identity, transactional retire, regular FX chain/Reverse/stems, Reverb bypass/reset history and callback allocation at 64/128\n";
 }

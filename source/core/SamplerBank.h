@@ -17,12 +17,26 @@
 // Stable inventory: ten samplers with IDs 0..9, matching the preserved reference
 // SamplerManager (state.samplers built for i in 0..9).
 #pragma once
+#include "core/Compressor.h"
+#include "core/Delay.h"
+#include "core/Drive.h"
+#include "core/Dusk.h"
+#include "core/Equalizer.h"
+#include "core/Griz.h"
+#include "core/Reverb.h"
+#include "core/ReverbImpulse.h"
+#include "core/SamplerFxSettings.h"
 #include "core/SpscQueue.h"
+#include "core/ZigZ.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <new>
+#include <span>
+#include <thread>
 #include <vector>
 
 namespace aion {
@@ -73,11 +87,39 @@ struct SamplerClip {
     bool occupied = false;
 };
 
+// Classic wait-free triple buffer for the message-owned FX settings snapshot.
+// One message writer, one audio reader; the audio owner copies the coherent
+// snapshot into its own storage at beginBlock().
+template <class T> class SamplerTripleBuffer {
+public:
+    SamplerTripleBuffer() : storage(std::make_unique<std::array<T, 3>>()) {}
+    T& write() noexcept { return (*storage)[writeIndex]; }
+    void publish() noexcept {
+        const unsigned previous = middle.exchange(writeIndex | dirtyFlag, std::memory_order_acq_rel);
+        writeIndex = previous & indexMask;
+    }
+    const T& read() noexcept {
+        const unsigned observed = middle.load(std::memory_order_acquire);
+        if (observed & dirtyFlag) {
+            const unsigned previous = middle.exchange(readIndex, std::memory_order_acq_rel);
+            readIndex = previous & indexMask;
+        }
+        return (*storage)[readIndex];
+    }
+private:
+    static constexpr unsigned dirtyFlag = 0x80000000u, indexMask = 0x3u;
+    std::unique_ptr<std::array<T, 3>> storage;
+    std::atomic<unsigned> middle{0};
+    unsigned writeIndex = 1, readIndex = 2;
+};
+
 class SamplerBank {
 public:
     static constexpr unsigned capacity = samplerCapacity;
+    using FxBank = std::array<SamplerFxSettings, samplerCapacity>;
 
     SamplerBank() { adoptedSlot.fill(-1); requestedSlot.fill(-1); }
+    ~SamplerBank() { discardDelayReplacements(); discardReverbReplacements(); }
     SamplerBank(const SamplerBank&) = delete;
     SamplerBank& operator=(const SamplerBank&) = delete;
 
@@ -91,6 +133,8 @@ public:
     // and their staged slots released.
     void prepare(double sampleRate) noexcept {
         rate = sampleRate > 0 && std::isfinite(sampleRate) ? sampleRate : 48000.0;
+        discardDelayReplacements();
+        discardReverbReplacements();
         // Reap everything the audio owner already applied before retiring the
         // unapplied tail, so the retained message view is the adopted one.
         service();
@@ -141,6 +185,205 @@ public:
             updateGain(voice);
             transportStampValue[track].store(0, std::memory_order_release);
         }
+        prepareFx();
+    }
+
+    // Message owner only: publish one complete FX settings snapshot.
+    void publishFx(const FxBank& settings) noexcept {
+        auto& next = fxSnapshot.write();
+        next = settings;
+        fxSnapshot.publish();
+    }
+    FxBank& messageFxSettings() noexcept { return fxSnapshot.write(); }
+    void publishMessageFx() noexcept { fxSnapshot.publish(); }
+    bool delayStorageReady(unsigned track) const noexcept {
+        return track < samplerCapacity && preparedDelayValid[track];
+    }
+    bool canRenderDelay(unsigned track, const DelaySettings& settings) const noexcept {
+        if (track >= samplerCapacity || !preparedDelayValid[track]) return false;
+        const auto& ring = preparedDelay[track];
+        if (settings.repeatMode != ring.repeatMode) return false;
+        return settings.repeatMode != DelayRepeatMode::exact || settings.repeatCount <= ring.repeatCount;
+    }
+    bool reverbStorageReady(unsigned track) const noexcept {
+        return track < samplerCapacity && preparedReverbValid[track];
+    }
+    bool canRenderReverb(unsigned track, const ReverbSettings& settings) const noexcept {
+        if (track >= samplerCapacity || !preparedReverbValid[track]) return false;
+        if (settings.engine != ReverbEngine::convolution) return false;
+        const auto& ring = preparedReverb[track];
+        return ring.engine == ReverbEngine::convolution
+            && ring.values[2] == settings.values[2] && ring.values[3] == settings.values[3];
+    }
+    unsigned delayReplacementState(unsigned track) const noexcept {
+        return track < samplerCapacity ? delayReplacements[track].state.load(std::memory_order_acquire) : 0;
+    }
+    unsigned reverbReplacementState(unsigned track) const noexcept {
+        return track < samplerCapacity ? reverbReplacements[track].state.load(std::memory_order_acquire) : 0;
+    }
+    // Replacement preparation is two-phase: staging allocates a candidate that
+    // the audio owner cannot see (state 5), and activation publishes it to the
+    // audio owner (state 1). A caller preparing both Delay and Reverb can stage
+    // both before activating either, so a later failure never exposes a
+    // rejected candidate to the audio boundary.
+    bool stageDelayReplacement(unsigned track, const DelaySettings& settings) noexcept {
+        if (track >= capacity) return false;
+        auto& slot = delayReplacements[track];
+        if (slot.state.load(std::memory_order_acquire) != 0) return false;
+        if (replacementCount >= maxPendingReplacements) return false;
+        if (delayReplacementFailureForTest) { delayReplacementFailureForTest = false; return false; }
+        auto* candidate = new (std::nothrow) Delay;
+        if (!candidate) return false;
+        // Replacement preparation runs on the message owner; use a valid fixed
+        // tempo here so it never reads the audio callback's live clock. The
+        // audio owner re-derives the live tempo when the ring is adopted.
+        if (!candidate->prepare(rate, settings, 120.0)) { delete candidate; return false; }
+        slot.target = settings;
+        slot.candidate = candidate;
+        slot.state.store(5, std::memory_order_release);
+        ++replacementCount;
+        return true;
+    }
+    bool activateDelayReplacement(unsigned track) noexcept {
+        if (track >= capacity) return false;
+        auto& slot = delayReplacements[track];
+        unsigned expected = 5;
+        return slot.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire);
+    }
+    bool prepareDelayReplacement(unsigned track, const DelaySettings& settings) noexcept {
+        if (!stageDelayReplacement(track, settings)) return false;
+        if (activateDelayReplacement(track)) return true;
+        discardDelayReplacement(track);
+        return false;
+    }
+    // Native test-only deterministic failure seams; message owner only.
+    void injectNextDelayReplacementFailureForTest() noexcept { delayReplacementFailureForTest = true; }
+    void injectNextReverbReplacementFailureForTest() noexcept { reverbReplacementFailureForTest = true; }
+    bool commitDelayReplacement(unsigned track, DelaySettings& out) noexcept {
+        if (track >= capacity) return false;
+        auto& slot = delayReplacements[track];
+        if (slot.state.load(std::memory_order_acquire) != 3) return false;
+        Delay* previous = slot.candidate;
+        slot.candidate = nullptr;
+        out = slot.target;
+        slot.state.store(0, std::memory_order_release);
+        preparedDelay[track] = out;
+        preparedDelayValid[track] = true;
+        if (replacementCount) --replacementCount;
+        delete previous;
+        return true;
+    }
+    void discardDelayReplacement(unsigned track) noexcept {
+        if (track >= capacity) return;
+        auto& slot = delayReplacements[track];
+        for (;;) {
+            const unsigned state = slot.state.load(std::memory_order_acquire);
+            if (state == 0) break;
+            if (state == 2 || state == 4) { std::this_thread::yield(); continue; }
+            if (state == 1 || state == 5) {
+                unsigned expected = state;
+                if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+                delete slot.candidate;
+                slot.candidate = nullptr;
+                slot.target = {};
+                if (replacementCount) --replacementCount;
+                slot.state.store(0, std::memory_order_release);
+                break;
+            }
+            Delay* previous = slot.candidate;
+            slot.candidate = nullptr;
+            preparedDelay[track] = slot.target;
+            preparedDelayValid[track] = true;
+            if (replacementCount) --replacementCount;
+            slot.state.store(0, std::memory_order_release);
+            delete previous;
+            break;
+        }
+    }
+    void discardDelayReplacements() noexcept {
+        for (unsigned track = 0; track < capacity; ++track) discardDelayReplacement(track);
+    }
+    bool stageReverbReplacement(unsigned track, const ReverbSettings& settings) noexcept {
+        if (track >= capacity || !validReverbSettings(settings)
+            || settings.engine != ReverbEngine::convolution) return false;
+        auto& slot = reverbReplacements[track];
+        if (slot.state.load(std::memory_order_acquire) != 0) return false;
+        if (replacementCount >= maxPendingReplacements) return false;
+        if (reverbReplacementFailureForTest) { reverbReplacementFailureForTest = false; return false; }
+        auto* candidate = new (std::nothrow) Reverb;
+        if (!candidate) return false;
+        ReverbImpulse impulse;
+        if (!impulse.prepare(rate, settings, 0)
+            || !candidate->prepare(rate, settings, impulse.channel(0), impulse.channel(1))) {
+            delete candidate;
+            return false;
+        }
+        slot.target = settings;
+        slot.candidate = candidate;
+        slot.state.store(5, std::memory_order_release);
+        ++replacementCount;
+        return true;
+    }
+    bool activateReverbReplacement(unsigned track) noexcept {
+        if (track >= capacity) return false;
+        auto& slot = reverbReplacements[track];
+        unsigned expected = 5;
+        return slot.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire);
+    }
+    bool prepareReverbReplacement(unsigned track, const ReverbSettings& settings) noexcept {
+        if (!stageReverbReplacement(track, settings)) return false;
+        if (activateReverbReplacement(track)) return true;
+        discardReverbReplacement(track);
+        return false;
+    }
+    bool commitReverbReplacement(unsigned track, ReverbSettings& out) noexcept {
+        if (track >= capacity) return false;
+        auto& slot = reverbReplacements[track];
+        if (slot.state.load(std::memory_order_acquire) != 3) return false;
+        Reverb* previous = slot.candidate;
+        slot.candidate = nullptr;
+        out = slot.target;
+        slot.state.store(0, std::memory_order_release);
+        preparedReverb[track] = out;
+        preparedReverbValid[track] = true;
+        if (replacementCount) --replacementCount;
+        delete previous;
+        return true;
+    }
+    void discardReverbReplacement(unsigned track) noexcept {
+        if (track >= capacity) return;
+        auto& slot = reverbReplacements[track];
+        for (;;) {
+            const unsigned state = slot.state.load(std::memory_order_acquire);
+            if (state == 0) break;
+            if (state == 2 || state == 4) { std::this_thread::yield(); continue; }
+            if (state == 1 || state == 5) {
+                unsigned expected = state;
+                if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+                delete slot.candidate;
+                slot.candidate = nullptr;
+                slot.target = {};
+                if (replacementCount) --replacementCount;
+                slot.state.store(0, std::memory_order_release);
+                break;
+            }
+            Reverb* previous = slot.candidate;
+            slot.candidate = nullptr;
+            preparedReverb[track] = slot.target;
+            preparedReverbValid[track] = true;
+            if (replacementCount) --replacementCount;
+            slot.state.store(0, std::memory_order_release);
+            delete previous;
+            break;
+        }
+    }
+    void discardReverbReplacements() noexcept {
+        for (unsigned track = 0; track < capacity; ++track) discardReverbReplacement(track);
+    }
+    void setClock(double tempo) noexcept {
+        bpm.store(normalizedTempo(tempo), std::memory_order_release);
     }
 
     double sampleRate() const noexcept { return rate; }
@@ -399,18 +642,36 @@ public:
 
     // ------------------------- audio owner -------------------------
     // Once per callback before the first render(). The Engine calls this on
-    // every bank; the sampler needs no per-block preparation beyond the
-    // bounded command application that render() performs.
-    void beginBlock() noexcept {}
+    // every bank; service prepared replacements and publish one coherent FX
+    // snapshot into audio-owned storage. No allocation/locks on audio.
+    void beginBlock() noexcept {
+        blockBpm = normalizedTempo(bpm.load(std::memory_order_acquire));
+        serviceDelayReplacements();
+        serviceReverbReplacements();
+        const FxBank& next = fxSnapshot.read();
+        std::copy(next.begin(), next.end(), blockFxSettings.begin());
+        blockFxSettingsValid = true;
+        for (unsigned track = 0; track < capacity; ++track) {
+            auto& runtime = fxRuntimes[track];
+            if (!runtime.prepared) continue;
+            const auto& fx = blockFxSettings[track];
+            if (runtime.forceApply || fx.revision != runtime.revision) {
+                applyFxSettings(track, fx);
+                runtime.revision = fx.revision;
+                runtime.forceApply = false;
+            }
+        }
+    }
     Sample render(std::uint64_t frame) noexcept {
         return renderInternal(frame, 0, nullptr, nullptr, nullptr, nullptr);
     }
     // EXP ALL sampler capture taps selected samplers on the same existing
-    // voice pass without a second render or new DSP. The native sampler has no
-    // FX chain, so both stems are the per-track source bus: post clip
-    // interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo.
-    // Inactive/uncommitted tracks stay zero; the performed mix is bit-identical
-    // to render(frame).
+    // voice pass without a second render or new DSP. DRY is the per-track source
+    // bus after clip interpolation/rate/loop/start and non-destructive chain
+    // Reverse, before the per-track FX chain and before gain ramp/volume/pan/
+    // mute/solo. WET is the actual post-FX output before that same gain/pan/
+    // mute/solo stage. Inactive/uncommitted tracks stay zero; the performed mix
+    // is bit-identical to render(frame).
     Sample renderWithStems(std::uint64_t frame, std::uint32_t stemMask,
                            float* dryLeft, float* dryRight,
                            float* wetLeft, float* wetRight) noexcept {
@@ -466,16 +727,23 @@ private:
             }
             const auto next = std::min<std::uint32_t>(index + 1, clip.frames - 1);
             const float fraction = static_cast<float>(position - static_cast<double>(index));
-            const float sampleLeft = clip.left[index] + (clip.left[next] - clip.left[index]) * fraction;
-            const float sampleRight = clip.right[index] + (clip.right[next] - clip.right[index]) * fraction;
-            // EXP ALL stems: the per-track source bus before the existing
-            // gain/pan/mute/solo stage. No FX chain exists, so dry and wet
-            // coincide exactly and no live-sound arithmetic changes.
+            const bool chainReverse = blockFxSettingsValid && blockFxSettings[track].reverse;
+            const auto sourceIndex = chainReverse ? clip.frames - 1 - index : index;
+            const auto sourceNext = chainReverse ? clip.frames - 1 - next : next;
+            const float sampleLeft = clip.left[sourceIndex]
+                + (clip.left[sourceNext] - clip.left[sourceIndex]) * fraction;
+            const float sampleRight = clip.right[sourceIndex]
+                + (clip.right[sourceNext] - clip.right[sourceIndex]) * fraction;
+            // EXP ALL stems: DRY is the pre-FX per-track source bus (including
+            // non-destructive chain Reverse); WET taps the actual post-FX output.
             if (captureStems && stemSelected(stemMask, track)) {
                 stemDryLeft[track] += sampleLeft;
                 stemDryRight[track] += sampleRight;
-                stemWetLeft[track] += sampleLeft;
-                stemWetRight[track] += sampleRight;
+            }
+            const auto processed = processFx(track, sampleLeft, sampleRight);
+            if (captureStems && stemSelected(stemMask, track)) {
+                stemWetLeft[track] += processed.left;
+                stemWetRight[track] += processed.right;
             }
             // 20 ms linear gain ramp, matching the reference's scheduled fade.
             if (voice.rampRemaining) {
@@ -486,10 +754,10 @@ private:
             // Same stereo panner law as the reference StereoPannerNode: at
             // centre both channels pass, and a hard pan folds the far channel
             // into the near one instead of discarding it.
-            left += (static_cast<double>(sampleLeft) * voice.leftToLeft
-                + static_cast<double>(sampleRight) * voice.rightToLeft) * gain;
-            right += (static_cast<double>(sampleLeft) * voice.leftToRight
-                + static_cast<double>(sampleRight) * voice.rightToRight) * gain;
+            left += (static_cast<double>(processed.left) * voice.leftToLeft
+                + static_cast<double>(processed.right) * voice.rightToLeft) * gain;
+            right += (static_cast<double>(processed.left) * voice.leftToRight
+                + static_cast<double>(processed.right) * voice.rightToRight) * gain;
             voice.position += voice.increment;
             if (voice.position >= static_cast<double>(clip.frames)) {
                 if (voice.looping) {
@@ -568,6 +836,255 @@ private:
         const double clipRate = clip.sampleRate > 0 ? clip.sampleRate : rate;
         voice.increment = clipRate / rate * static_cast<double>(voice.speed);
     }
+    struct FxRuntime {
+        Equalizer equalizer; bool eqReady = false;
+        Compressor compressor; bool compReady = false;
+        std::array<Drive, 3> drives{}; std::array<bool, 3> drivesReady{};
+        Delay delay; bool delayReady = false; bool delayActive = false; double delayBpm = -1;
+        Reverb reverb; bool reverbReady = false; bool reverbActive = false;
+        Dusk dusk; bool duskReady = false; bool duskActive = false;
+        ZigZ zigZ; bool zigZReady = false; bool zigZActive = false;
+        Griz griz; bool grizReady = false; bool grizActive = false;
+        std::uint32_t revision = 0xffffffffu;
+        SignalChain appliedChain{{}, 0};
+        bool forceApply = false, prepared = false;
+    };
+    struct DelayReplacement {
+        std::atomic<unsigned> state{0}; // 0 free, 1 pending, 2 audio adopting, 3 adopted
+        Delay* candidate = nullptr;
+        DelaySettings target{};
+    };
+    struct ReverbReplacement {
+        std::atomic<unsigned> state{0}; // 0 free, 1 pending, 2 audio adopting, 3 adopted
+        Reverb* candidate = nullptr;
+        ReverbSettings target{};
+    };
+    static constexpr unsigned maxPendingReplacements = 32;
+    static double normalizedTempo(double tempo) noexcept {
+        return std::isfinite(tempo) && tempo >= 10.0 && tempo <= 999.0 ? tempo : 120.0;
+    }
+
+    void prepareFx() noexcept {
+        const double tempo = normalizedTempo(bpm.load(std::memory_order_acquire));
+        blockBpm = tempo;
+        const FxBank& next = fxSnapshot.read();
+        std::copy(next.begin(), next.end(), blockFxSettings.begin());
+        blockFxSettingsValid = true;
+        for (unsigned track = 0; track < capacity; ++track) {
+            auto& runtime = fxRuntimes[track];
+            const auto& fx = blockFxSettings[track];
+            {
+                Delay fresh;
+                runtime.delay.adopt(fresh);
+            }
+            {
+                Reverb fresh;
+                runtime.reverb.adopt(fresh);
+            }
+            runtime.eqReady = runtime.equalizer.prepare(rate, fx.equalizer.values);
+            runtime.compReady = runtime.compressor.prepare(rate, fx.compressor.values);
+            for (unsigned k = 0; k < 3; ++k)
+                runtime.drivesReady[k] = runtime.drives[k].prepare(rate, static_cast<DriveKind>(k), fx.drives[k]);
+            runtime.delayReady = false;
+            preparedDelayValid[track] = false;
+            if (fx.chain.contains('D')) {
+                runtime.delayReady = runtime.delay.prepare(rate, fx.delay, tempo);
+                preparedDelay[track] = fx.delay;
+                preparedDelayValid[track] = runtime.delayReady;
+            }
+            runtime.delayBpm = tempo;
+            runtime.reverbReady = false;
+            preparedReverbValid[track] = false;
+            const bool needReverb = fx.reverb.enabled || fx.chain.contains('B');
+            if (needReverb && fx.reverb.engine == ReverbEngine::convolution) {
+                ReverbImpulse impulse;
+                if (impulse.prepare(rate, fx.reverb, 0)
+                    && runtime.reverb.prepare(rate, fx.reverb, impulse.channel(0), impulse.channel(1))) {
+                    runtime.reverbReady = true;
+                    preparedReverb[track] = fx.reverb;
+                    preparedReverbValid[track] = true;
+                }
+            }
+            runtime.duskReady = runtime.dusk.prepare(rate, fx.dusk);
+            runtime.zigZReady = runtime.zigZ.prepare(rate, fx.zigZ);
+            runtime.grizReady = runtime.griz.prepare(rate, fx.griz);
+            runtime.delayActive = runtime.reverbActive = false;
+            runtime.duskActive = runtime.zigZActive = runtime.grizActive = false;
+            runtime.appliedChain = fx.chain;
+            runtime.revision = fx.revision;
+            // prepareFx has only prepared each shared kernel; beginBlock must
+            // still apply the snapshot once so Delay/Reverb/Dusk/ZigZ/Griz
+            // become active after every prepare/reprepare even when the
+            // message revision has not changed since preparation.
+            runtime.forceApply = true;
+            runtime.prepared = true;
+        }
+    }
+    void resetFxStages(unsigned track) noexcept {
+        auto& runtime = fxRuntimes[track];
+        if (!runtime.prepared) return;
+        if (runtime.eqReady) runtime.equalizer.reset();
+        if (runtime.compReady) runtime.compressor.reset();
+        for (unsigned k = 0; k < 3; ++k)
+            if (runtime.drivesReady[k]) runtime.drives[k].reset();
+        if (runtime.delayReady) runtime.delay.reset();
+        if (runtime.reverbReady) runtime.reverb.reset();
+        if (runtime.duskReady) runtime.dusk.reset();
+        if (runtime.zigZReady) runtime.zigZ.reset();
+        if (runtime.grizReady) runtime.griz.reset();
+    }
+    void serviceDelayReplacements() noexcept {
+        for (unsigned track = 0; track < capacity; ++track) {
+            auto& slot = delayReplacements[track];
+            unsigned expected = 1;
+            if (!slot.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+            Delay* incoming = slot.candidate;
+            auto& runtime = fxRuntimes[track];
+            runtime.delay.adopt(*incoming);
+            runtime.delayReady = true;
+            runtime.delayActive = false;
+            runtime.delayBpm = -1;
+            runtime.revision = 0xffffffffu;
+            runtime.forceApply = true;
+            slot.state.store(3, std::memory_order_release);
+        }
+    }
+    void serviceReverbReplacements() noexcept {
+        for (unsigned track = 0; track < capacity; ++track) {
+            auto& slot = reverbReplacements[track];
+            unsigned expected = 1;
+            if (!slot.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+            Reverb* incoming = slot.candidate;
+            auto& runtime = fxRuntimes[track];
+            runtime.reverb.adopt(*incoming);
+            runtime.reverbReady = true;
+            runtime.reverbActive = false;
+            runtime.revision = 0xffffffffu;
+            runtime.forceApply = true;
+            slot.state.store(3, std::memory_order_release);
+        }
+    }
+    void applyFxSettings(unsigned track, const SamplerFxSettings& fx) noexcept {
+        auto& runtime = fxRuntimes[track];
+        if (runtime.eqReady) (void)runtime.equalizer.configure(fx.equalizer.values);
+        if (runtime.compReady) (void)runtime.compressor.setTargets(fx.compressor.values);
+        for (unsigned k = 0; k < 3; ++k)
+            if (runtime.drivesReady[k]) (void)runtime.drives[k].set(fx.drives[k]);
+        runtime.delayActive = false;
+        if (runtime.delayReady) {
+            auto next = fx.delay;
+            const bool used = fx.chain.contains('D') && fx.delay.enabled;
+            if (!fx.chain.contains('D')) next.enabled = false;
+            const bool wasEnabled = runtime.delay.settings().enabled;
+            if (!runtime.delay.set(next, blockBpm)) {
+                auto bypass = runtime.delay.settings();
+                bypass.enabled = false;
+                (void)runtime.delay.set(bypass, blockBpm);
+            }
+            runtime.delayBpm = blockBpm;
+            if (!wasEnabled && runtime.delay.settings().enabled) runtime.delay.armFirstEchoFade();
+            runtime.delayActive = used && runtime.delay.settings().enabled;
+            if (!runtime.delayActive) runtime.delay.reset();
+        }
+        runtime.reverbActive = false;
+        if (runtime.reverbReady) {
+            auto next = fx.reverb;
+            const bool used = fx.chain.contains('B') && fx.reverb.enabled;
+            if (!used) next.enabled = false;
+            if (!runtime.reverb.set(next)) {
+                // A changed convolution shape that was not prepared for this
+                // kernel cannot run; keep the bypassed target explicitly
+                // disabled and discard any previous history.
+                auto bypass = runtime.reverb.settings();
+                bypass.enabled = false;
+                (void)runtime.reverb.set(bypass);
+                runtime.reverb.reset();
+            } else if (!used) {
+                // Disabled or absent from the chain: clear convolution and
+                // predelay history so a later enable starts a clean tail while
+                // bypass remains exact dry output.
+                runtime.reverb.reset();
+            } else {
+                runtime.reverbActive = true;
+            }
+        }
+        runtime.duskActive = false;
+        if (runtime.duskReady) {
+            runtime.duskActive = fx.chain.contains('K') && fx.dusk.enabled;
+            if (runtime.duskActive) (void)runtime.dusk.set(fx.dusk);
+            else runtime.dusk.reset();
+        }
+        runtime.zigZActive = false;
+        if (runtime.zigZReady) {
+            runtime.zigZActive = fx.chain.contains('Z') && fx.zigZ.enabled;
+            if (runtime.zigZActive) (void)runtime.zigZ.set(fx.zigZ);
+            else runtime.zigZ.reset();
+        }
+        runtime.grizActive = false;
+        if (runtime.grizReady) {
+            runtime.grizActive = fx.chain.contains('G') && fx.griz.enabled;
+            if (runtime.grizActive) (void)runtime.griz.set(fx.griz);
+            else runtime.griz.reset();
+        }
+        const bool eqUsed = fx.chain.contains('Q') && fx.equalizer.enabled;
+        const bool compUsed = fx.chain.contains('C') && fx.compressor.enabled;
+        if (!eqUsed) runtime.equalizer.reset();
+        if (!compUsed) runtime.compressor.reset();
+        for (unsigned k = 0; k < 3; ++k) {
+            const char code = driveCodes[k];
+            if (!(fx.chain.contains(code) && fx.drives[k].enabled)) runtime.drives[k].reset();
+        }
+        runtime.appliedChain = fx.chain;
+    }
+    Sample processFx(unsigned track, float left, float right) noexcept {
+        auto& runtime = fxRuntimes[track];
+        if (!runtime.prepared) return {left, right};
+        const auto& fx = blockFxSettings[track];
+        if (!fx.chain.size) return {left, right};
+        for (const char code : fx.chain.text()) {
+            if (code == 'Q' && fx.equalizer.enabled && runtime.eqReady) {
+                runtime.equalizer.process(&left, &right, &left, &right, 1);
+            } else if (code == 'C' && fx.compressor.enabled && runtime.compReady) {
+                runtime.compressor.process(&left, &right, 2, &left, &right, 1);
+            } else if (code == 'D' && runtime.delayActive && runtime.delayReady) {
+                if (runtime.delayBpm != blockBpm) {
+                    (void)runtime.delay.set(runtime.delay.settings(), blockBpm);
+                    runtime.delayBpm = blockBpm;
+                }
+                runtime.delay.tick(left, right, left, right);
+            } else if (code == 'B' && runtime.reverbActive && runtime.reverbReady) {
+                runtime.reverb.tick(left, right, left, right);
+            } else if (code == 'K' && runtime.duskActive && runtime.duskReady) {
+                const float inLeft[1]{left}, inRight[1]{right};
+                float outLeft[1]{}, outRight[1]{};
+                if (runtime.dusk.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else if (code == 'Z' && runtime.zigZActive && runtime.zigZReady) {
+                const float inLeft[1]{left}, inRight[1]{right};
+                float outLeft[1]{}, outRight[1]{};
+                if (runtime.zigZ.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else if (code == 'G' && runtime.grizActive && runtime.grizReady) {
+                const float inLeft[1]{left}, inRight[1]{right};
+                float outLeft[1]{}, outRight[1]{};
+                if (runtime.griz.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else {
+                for (unsigned k = 0; k < 3; ++k) {
+                    if (code != driveCodes[k] || !fx.drives[k].enabled || !runtime.drivesReady[k]) continue;
+                    const auto out = runtime.drives[k].tick(left, right);
+                    left = out[0]; right = out[1];
+                }
+            }
+        }
+        return {left, right};
+    }
     void publishTransport(unsigned track, std::uint64_t serial, bool playing) noexcept {
         transportStampValue[track].store((serial << 1) | (playing ? 1u : 0u),
                                          std::memory_order_release);
@@ -599,6 +1116,7 @@ private:
                 updateIncrement(voice);
                 updatePan(voice);
                 updateGain(voice);     // stopped: adopt the audible level immediately
+                resetFxStages(track);  // fresh take starts with clean effect history
                 adoptedClip[track].store(command.clipId, std::memory_order_release);
                 publishTransport(track, command.serial, false);
                 break;
@@ -608,16 +1126,18 @@ private:
                 if (!voice.playing) updateGain(voice);
                 voice.position = 0;
                 voice.playing = true;
+                resetFxStages(track);
                 publishTransport(track, command.serial, true);
                 break;
             case SamplerCommandType::stop:
                 voice.playing = false;
+                resetFxStages(track);
                 publishTransport(track, command.serial, false);
                 break;
             case SamplerCommandType::toggle:
                 if (voice.slot < 0) break;
                 if (voice.playing) voice.playing = false;
-                else { updateGain(voice); voice.position = 0; voice.playing = true; }
+                else { updateGain(voice); voice.position = 0; voice.playing = true; resetFxStages(track); }
                 publishTransport(track, command.serial, voice.playing);
                 break;
             case SamplerCommandType::loop: voice.looping = command.flag; break;
@@ -643,6 +1163,7 @@ private:
                 voice.gainTarget = 0;
                 voice.rampIncrement = 0;
                 voice.rampRemaining = 0;
+                resetFxStages(track);
                 adoptedClip[track].store(0, std::memory_order_release);
                 publishTransport(track, command.serial, false);
                 break;
@@ -652,6 +1173,7 @@ private:
                 for (unsigned other = 0; other < capacity; ++other) {
                     voices[other].playing = false;
                     voices[other].position = 0;
+                    resetFxStages(other);
                     publishTransport(other, command.serial, false);
                 }
                 break;
@@ -676,5 +1198,22 @@ private:
     SamplerCommand held{};
     bool hasHeld = false;
     SpscQueue<SamplerCommand, samplerCommandCapacity> commands;
+
+    SamplerTripleBuffer<FxBank> fxSnapshot;
+    FxBank blockFxSettings{};
+    bool blockFxSettingsValid = false;
+    std::array<FxRuntime, capacity> fxRuntimes{};
+    std::array<DelayReplacement, capacity> delayReplacements{};
+    std::array<ReverbReplacement, capacity> reverbReplacements{};
+    unsigned replacementCount = 0;
+    bool delayReplacementFailureForTest = false, reverbReplacementFailureForTest = false;
+    std::array<DelaySettings, capacity> preparedDelay{};
+    std::array<bool, capacity> preparedDelayValid{};
+    std::array<ReverbSettings, capacity> preparedReverb{};
+    std::array<bool, capacity> preparedReverbValid{};
+    // Audio callback publishes its acquired tempo into blockBpm once per block;
+    // only this atomic crosses from the audio callback to message/prepare code.
+    std::atomic<double> bpm{120.0};
+    double blockBpm = 120.0;
 };
 } // namespace aion

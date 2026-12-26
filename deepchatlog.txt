@@ -21517,4 +21517,226 @@ OUTCOME: The retained candidate implements explicit RECORD MASTER / EXP ALL samp
 CHANGED FILES (retained candidate, 11 task files): source/core/Engine.cpp, source/core/Engine.h, source/core/MasterRecorder.h, source/core/SamplerBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/MasterRecordTests.cpp, resources/native/looper.js, tools/aion.py, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md. Unrelated pre-existing working-tree changes left untouched.
 EVIDENCE (fresh preflight for current source): build/agent-automation/runs/preflight-b097137297ba4dc1addfd5357bfbbcd7/validation-7d9ebfe29e884fc9b9d66405ace4a2ad.json (status passed), including check-b0553f280c0f4b33925d928b539a09e7.log (master-record-64), check-97c24b95740b48229c194cdd9fc4d1e1.log (master-record-128), check-ed417c81843c41189fb9c6a015b95861.log / check-077da78ea01b4ada9f27ecef6b9c0ad.log (processor-project 64/128), check-c06222f25f2c44f0bfa6a1807bcabb8d.log (master-record-ui), check-527a1db2e86b491ea45bcdb022ae8c9a.log (Linux isolated project contracts). Retained focused local logs: build/sampler-master-stems-local/master64-3-*.log, master128-1-*.log, master-ui-1-*.log, core-sampler-1-*.log, sampler-proc64-1-*.log.
 COVERAGE: ring wrap, invalid masks, single/paired source oracles, hard-left/volume alignment, combined drone+sampler order, mute/solo, stopped exclusion, overwrite conflict, publish rollback, finalize failure, cancel, device release and 64/128 callback allocation checks are present and passing in the cited checks.
-REMAINING: deterministic post-candidate validation, NEW independent audio/state/concurrency audit, guarded acceptance/push. Physical listening/device/OS-dialog checks and hosted instrument tracks/mastering remain unverified/out of scope. After acceptance the next assignment is the approved sampler effects chain per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt; not started.
+REMAINING: deterministic post-candidate validation, NEW independent audio/state/concurrency audit, guarded acceptance/push. Physical listening/device/OS-dialog checks and hosted instrument tracks/mastering remain unverified/out of scope. After acceptance the next assignment is the approved sampler effects chain per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt; not started.AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular track FX chain with Reverse and shared loop-track UI and controls
+ACTIVE ASSIGNMENT: After guarded acceptance and push of HEAD 74d5e793e9b83a85787816dd47c7a6b0f47bbe26 plus the sampler-stem slice, implement the owner-approved sampler regular effects chain per AGENTS.md and build/agent-automation/queued-sampler-effects-chain.txt. Reuse regular loop-track chain-letter ordering, colored effect hyperlinks and checkboxes, FX, CHAIN PRESET, FULL and global presets, named per-sampler Effects Controls tabs with back-to-source navigation, and regular non-destructive chain Reverse while preserving the existing destructive sample Reverse. Route through shared native effect kernels and shared GUI/CLI/state owners, and integrate actual pre-FX DRY and post-FX WET sampler stem taps so EXP ALL stems are no longer identical placeholders when FX are present. Keep one writer, exact scaled evidence, fresh independent audio/state/concurrency review and guarded publish.
+ACCEPTANCE CHECKLIST:
+- Sampler chain UI reuses regular loop-track controls and determines effect order and membership, with isolated sampler targets, presets and back navigation.
+- Regular effects including non-destructive chain Reverse process stereo sampler audio through shared native kernels while preserving the existing destructive sample Reverse and legacy project loading.
+- GUI and CLI share the validated native command and state path, and chain and full presets roundtrip with atomic rejection of invalid requests.
+- EXP ALL sampler DRY and WET stems tap before and after the actual sampler FX chain and remain sample-aligned inside the existing atomic RECORD MASTER transaction, with no permanent identical placeholder pair.
+- Retain bounded callback work and zero callback allocation/free, run focused affected Windows and Linux 64/128 audio, state, GUI, CLI and export regressions, then obtain fresh independent review before guarded push.AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain with Reverse, shared controls and FX-aware EXP ALL stems
+ACTIVE ASSIGNMENT: Candidate ready for fresh independent audio/state/concurrency review and coordinator deterministic validation; no audit/push/package performed here.
+
+OUTCOME
+- Added isolated per-sampler regular FX chain (`source/core/SamplerFxSettings.h`, `SamplerBank.h`) using shared SignalChain ordering and native Q/C/T/F/O/D/B/K/Z/G kernels through a wait-free settings snapshot. Unsupported known letters A/V/H stay canonical disabled metadata.
+- Added non-destructive pre-FX chain Reverse (matches destructive reversed-clip PCM without mutating immutable PCM); existing destructive sample Reverse retained.
+- Sampler DRY/WET stems now tap pre-FX source and post-FX chain output (before existing volume/pan/mute/solo), preserving aligned RECORD MASTER transaction behavior.
+- Shared `sampler` actions implemented: `chainGet`, `chainSet` (effect edits, EQ width, Delay repeats), `chainPreset`, `chainPresetById`, `chainReset`, `fullPreset`; Delay/Reverb storage replacements use bounded off-audio prepare/adopt handoffs. Added `samplerFullPresets` availability, shared chain-preset save (`target:"sampler"`), `SamplerState` v2 persistence with strict validation and v1 legacy bypass defaults.
+- CLI `tools/aion.py`: sampler chain/fx commands, chainpreset `--sampler`.
+- UI: sampler cards reuse regular loop-style FX toolbar, colored links/checkboxes, Rvers, FULL/CHAIN preset selectors, and named `sampler-<id>` Effects Controls tabs with BACK TO TRACK navigation via shared regular panels; no browser DSP/catalog clone.
+
+CHANGED FILES
+docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/SAMPLER_EFFECTS.md; resources/native/{equalizer.js,loop-view.js,looper.js}; source/core/{Engine.cpp,Engine.h,Reverb.h,SamplerBank.h,SamplerFxSettings.h}; source/plugin/{Processor.cpp,Processor.h}; tests/{SamplerFxUi.cjs,SamplerProcessorTests.cpp,SamplerTests.cpp}; tools/aion.py.
+
+EVIDENCE (run locally; paths under build/)
+- Core sampler (64/128, FX/Reverse/stems/zero alloc): `sampler-fx-core-sampler.log` PASS; build `sampler-fx-core-tests-build2.log`.
+- Production processor tests incl. new FX/state/full/chain preset block (64/128): `sampler-fx-processor-64.log`, `sampler-fx-processor-128.log` PASS; build `sampler-fx-processor-tests-build3.log`.
+- UI adapter/markup: `sampler-fx-ui.log` PASS; existing `sampler-fx-frontend.log` PASS; py_compile/JS syntax PASS.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator incremental Windows/Linux builds and mapped 64/128/automation/UI matrices (real Standalone WebView interaction not run here; no listening/hardware claims). Owner/protected files untouched. No commit/push/package.
+AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain with Reverse, shared controls and FX-aware EXP ALL stems - unblock deterministic Linux validation precondition
+ACTIVE ASSIGNMENT: Deterministic validation failed only at linux-isolated-project-contracts with exit code 1 before any WSL build ran (log build/agent-automation/runs/5e4ccc9c2e4e4196ab573c04ac5f1f68/check-97fff54146794c5c9e73360b64ef080f.log): "Linux gate requires new task files to be reviewed/staged first: source/core/SamplerFxSettings.h, tests/SamplerFxUi.cjs". build/agent-automation/linux_gate.py refuses untracked non-protected files under source/tests/resources, so both new task files are absent from the task patch and the gate aborted before the isolated Linux build and project-open/--project-save 64/128 checks. Stage exactly these two new task files in the working-tree index (git add -- source/core/SamplerFxSettings.h tests/SamplerFxUi.cjs; no commit, no push, no staging of protected or unrelated dirty files) so they appear in git diff HEAD and drop out of git ls-files --others --exclude-standard. Do not change product source/tests unless the Linux gate then exposes an actual Linux compile or test failure in the changed/new code, in which case fix the smallest real cause and retain the failure and repair evidence. All earlier validation steps passed (frontend-logic, native-ui-smoke, project-open, processor-project 64/128); the remaining mapped checks were recorded not_run only because this gate blocked them. Do not claim acceptance or publish.
+ACCEPTANCE CHECKLIST:
+- git ls-files --others --exclude-standard -- source tests resources lists no non-protected task file and git diff --name-only HEAD -- source tests resources tools/aion.py includes source/core/SamplerFxSettings.h and tests/SamplerFxUi.cjs.
+- Fresh coordinator validation passes linux-isolated-project-contracts (isolated Linux Release build plus aion_core_tests --project-open and aion_dusk_processor_tests --project-save 64/128) or any real Linux failure is repaired and rerun with retained logs.
+- Previously blocked checks processor-sampler-64, processor-sampler-128, incremental-full-preset-build, mouse-sampler-64, mouse-sampler-128, master-record-64, master-record-128, master-record-ui, full-preset-ui-64, full-preset-ui-128 and full-preset-standalone execute in the same validation run.
+- No protected owner/private path, unrelated dirty file, commit, push or package is included.
+AUTHOR: fresh managed implementation writer (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain with Reverse, shared controls and FX-aware EXP ALL stems - Linux gate staging precondition
+ACTIVE ASSIGNMENT: None (candidate ready for supervisor deterministic validation).
+OUTCOME: Staged exactly the two new task files in the working-tree index with git add -- source/core/SamplerFxSettings.h tests/SamplerFxUi.cjs (no commit, no push, no protected/unrelated file staged, no product source/test changes).
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree (staged additions).
+CHANGED FILES (staged): source/core/SamplerFxSettings.h (64 lines), tests/SamplerFxUi.cjs (170 lines).
+LOCAL EVIDENCE (independently verified): git status shows A for both files; git diff --name-only HEAD lists both; git ls-files --others --exclude-standard lists only protected VocalPitch*/Harmony* files.
+PENDING: Coordinator reruns validation: linux-isolated-project-contracts must pass, then all previously blocked checks execute. No acceptance or publish claim.
+AUTHOR: independent audit (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain with Reverse, shared controls and FX-aware EXP ALL stems - restore/reprepare FX activation and retained test coverage
+ACTIVE ASSIGNMENT: Fix the prepareFx activation defect in source/core/SamplerBank.h so Delay, Reverb, Dusk, ZigZ and Griz applied at prepare time are active on the next callback, then add focused per-effect regressions and register tests/SamplerFxUi.cjs in validation.
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree task changes.
+EVIDENCE: SamplerBank::prepareFx sets delayActive/reverbActive/duskActive/zigZActive/grizActive false and runtime.revision=fx.revision with forceApply=false, so beginBlock's revision gate never applies them until a later edit; host restore-before-prepare and prepareToPlay reconfigure silently bypass D/B/K/Z/G. Tests/SamplerTests.cpp enables all effects together and masks this; tests/SamplerFxUi.cjs is absent from validation-ecd4db32b6a241d49c93f3ac49def3e2.json.
+ACCEPTANCE CHECKLIST:
+- SamplerBank prepare/beginBlock activates all configured shared effects at the first callback after prepare or reprepare without requiring a revision bump and preserves message/audio ownership and revision fencing
+- Per-effect isolated tests for D, B, K, Z and G after publish+prepare and after AionProcessor restore-before-prepare/reprepare verify each changes sampler WET while DRY remains source and empty/bypassed chains stay identical
+- Retain the 64/128 callback allocation/free check while D/B/K/Z/G branches are actually active and verify finite bounded output
+- Run node tests/SamplerFxUi.cjs and ensure it is executed inside the retained validation receipt
+- Fresh independent review of the repaired diff and rerun the affected sampler processor and master-record gates before acceptanceAUTHOR: implementation worker (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain with Reverse, shared controls and FX-aware EXP ALL stems - restore/reprepare FX activation and retained test coverage
+ACTIVE ASSIGNMENT: Fix the prepareFx activation defect in source/core/SamplerBank.h so Delay, Reverb, Dusk, ZigZ and Griz applied at prepare time are active on the next callback, then add focused per-effect regressions and register tests/SamplerFxUi.cjs in validation.
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree task changes.
+
+CANDIDATE OUTCOME:
+- source/core/SamplerBank.h prepareFx sets runtime.forceApply=true after preparing the coherent snapshot, so beginBlock applies Delay/Reverb/Dusk/ZigZ/Griz once on the first callback after prepare/reprepare without a revision bump; revision fencing otherwise remains unchanged.
+- tests/SamplerTests.cpp adds isolated D/B/K/Z/G publish+prepare and reprepare checks: each changes sampler WET, DRY remains exact source, empty/disabled same-letter chains stay identical, output is finite bounded, and 64/128 callback allocation/free stays zero with active branches.
+- tests/SamplerProcessorTests.cpp adds AionProcessor restore-before-prepare and reprepare checks for D/B/K/Z/G through a narrow friend test access in source/plugin/Processor.h; DRY/WET are observed from the production restored processor SamplerBank.
+- build/agent-automation/config.json registers core-sampler in the sampler-processor profile, adds SamplerBank.h/SamplerFxSettings.h/SamplerTests.cpp to its paths, and adds a sampler-fx-ui profile running tests/SamplerFxUi.cjs.
+CHANGED FILES: source/core/SamplerBank.h, source/plugin/Processor.h, tests/SamplerTests.cpp, tests/SamplerProcessorTests.cpp, build/agent-automation/config.json (existing task changes retained).
+
+LOCAL EVIDENCE (development only, not coordinator acceptance):
+- build/agent-automation/runs/sampler-fx-prepare-dev/sampler-fx-ui-20261225T181657105595Z-24e698eb.log
+- build/agent-automation/runs/sampler-fx-prepare-dev/build-core-processor-20261225T181702512705Z-3a3fb112.log
+- build/agent-automation/runs/sampler-fx-prepare-dev/core-sampler-20261225T182948747095Z-2e954b49.log
+- build/agent-automation/runs/sampler-fx-prepare-dev/processor-sampler-64-20261225T182948747095Z-62d485c9.log
+- build/agent-automation/runs/sampler-fx-prepare-dev/processor-sampler-128-20261225T182948747125Z-ede420fd.log
+All exited 0. validation_gate.select_plan confirmed core-sampler, processor-sampler-64/128, sampler-fx-ui and master-record-64/128 are selected; no unmapped Sampler files.
+
+REMAINING FOR DETERMINISTIC VALIDATION:
+Coordinator must rerun configured incremental build, syntax/contract checks, retained validation receipt (including sampler-fx-ui, core-sampler, processor-sampler, master-record, Linux gate), then fresh independent audit/acceptance. No package/version bump; listening/device/OS-dialog claims remain unchanged.
+AUTHOR: independent audit (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler FX restore, concurrency, CLI and real UI repairs
+ACTIVE ASSIGNMENT: Repair the sampler FX slice: resolve the mouse-sampler-64 startup/tab failure in the real WebView2 editor, ensure restored and project-adopted sampler FX chains apply to actual SamplerBank audio with strictly newer revisions on every restore, remove the message/audio bpm race in Delay replacement preparation, and make the documented sampler FX CLI examples work with focused tests.
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree task changes.
+
+FAILURE EVIDENCE:
+- build/agent-automation/runs/ac718a2812b64f4c9444b03af0928be9/validation-c5d95e5d9bcd4c8c88cbcf6b3cf2645a.json status failed with failingChecks mouse-sampler-64; check-47ad8636703a4b0b88503c1ebc8f7f3b.log shows TypeError Cannot read properties of undefined (reading 'click') at tests/MouseWorkflow.cjs:203 from document.querySelectorAll('.main-tab-btn')[2].click().
+- source/plugin/Processor.cpp restoreSamplerFx assigns fx.revision = ++samplerSession.chainRevision after readSamplers returns a fresh SamplerSession with chainRevision 0, so every restore reuses revisions 1..10 while SamplerBank runtime revisions persist; a repeated restore can make beginBlock skip applying the restored chain to audio.
+- source/core/SamplerBank.h setClock writes the plain double bpm on the audio callback while prepareDelayReplacement reads it from the message owner.
+- tools/aion.py sampler fx --on requires an argument, so docs/CLI.md examples such as 'python tools/aion.py sampler fx 0 equalizer --on --preset 1' exit 2 with argument --on expected one argument; no focused CLI test covers the new sampler chain/fx/preset commands.
+
+ACCEPTANCE CHECKLIST:
+- Diagnose and fix mouse-sampler-64 so the real WebView2 page is ready and the sampler pointer workflow completes at 64 and 128 samples without replacing trusted pointer events or weakening existing audio assertions
+- Preserve the existing sampler card controls and verify the added FX button, FULL PRESET, CHAIN PRESET, chain field, effect links and named sampler Effects Controls scope in a real WebView2 UI test
+- Make restoreSamplerFx allocate strictly increasing revisions from the prior sampler session or otherwise guarantee every restore/project adoption applies to SamplerBank audio, with a regression covering two successive restores and project open at 64/128
+- Remove the bpm data race by using a fixed tempo for sampler Delay replacement preparation or an atomically coherent clock and retain prepare/adopt/commit and zero callback allocation checks
+- Fix sampler FX CLI --on parsing or docs so every documented sampler command parses, and add focused CLI coverage for sampler chain/fx/preset save/apply plus rejections
+- Rerun deterministic build, syntax and contract checks, core-sampler, processor-sampler-64/128, mouse-sampler-64/128, sampler-fx-ui, master-record-64/128 and the Linux gate with retained logs
+- Obtain fresh independent review of the repaired diff and retained validation receipt before any commit or pushAUTHOR: implementation worker (25 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler FX restore, concurrency, CLI and real UI repairs
+ACTIVE ASSIGNMENT: Candidate ready for supervisor acceptance; no commit/push performed.
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree changes.
+
+OUTCOME:
+- Mouse real-WebView startup: MouseWorkflow waits/asserts the real page DOM (4 main tabs, 20 loops, 10 sampler pads) before interactions; its real WebView2 sampler UI test now verifies retained pad controls, FX button, FULL PRESET/CHAIN PRESET catalogs, chain-field editing, colored links/bypass checkboxes, named sampler Effects Controls scope and return navigation. AionWebEditor appends offline-safe WebView2 flags (--disable-background-networking --disable-features=msSmartScreenProtection) while preserving test/debug arguments, fixing offline native-smoke page startup.
+- Restore revisions: restoreSamplerFx(baseRevision) allocates strictly increasing per-track revisions from the live sampler session counter on host restore and project adoption. Added 64/128 regressions for two successive host restores and two successive project opens proving the second chain applies to SamplerBank WET audio.
+- Tempo race: SamplerBank bpm is atomic; message-thread Delay replacement preparation uses fixed valid 120 tempo and audio re-derives live block bpm on adoption/apply; prepare/adopt/commit and zero callback allocation checks retained.
+- CLI: tools/aion.py sampler fx --on is a boolean flag, --off added, and non-reverb --preset converts to integer. New tests/SamplerCliTests.py exercises documented chain/fx/preset save/apply commands and rejections through LocalCommandServer embedded in sampler processor tests.
+
+CHANGED FILES: source/core/SamplerBank.h, source/plugin/Processor.{h,cpp}, source/ui/WebEditor.cpp, tools/aion.py, tests/MouseWorkflow.cjs, tests/SamplerProcessorTests.cpp, new tests/SamplerCliTests.py. Earlier working-tree sampler FX files remain intact.
+
+FOCUSED LOCAL EVIDENCE (commands passed; deterministic coordinator rerun still required):
+- aion_core_tests.exe --sampler
+- aion_dusk_processor_tests.exe --sampler 64 and --sampler 128
+- aion_dusk_processor_tests.exe --master-record 64 and 128
+- node tests/SamplerFxUi.cjs
+- python tests/CliDiscoveryTests.py
+- tools/TestMouseWorkflow.ps1 -Blocks 64 -SamplerOnly and -Blocks 128 -SamplerOnly
+- build/agent-automation/native-ui-smoke-input-fx.ps1
+- direct Windows incremental build of AionLooper_Standalone, aion_mouse_host, aion_core_tests, aion_dusk_processor_tests succeeded.
+
+REMAINING: fresh independent review, deterministic coordinator build/syntax/contracts, Linux gate and full configured suites; source/ui/WebEditor.cpp needs audit. No listening/device/OS-dialog claims.
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler FX restore, concurrency, CLI and real UI repairs
+ACTIVE ASSIGNMENT: Stage only the two remaining new task files (git add tests/SamplerCliTests.py docs/SAMPLER_EFFECTS.md; do not stage any protected Harmony research or owner paths), then rerun deterministic validation so linux-isolated-project-contracts can snapshot the complete patch and the blocked sampler, master-record, mouse and full-preset checks execute. Failure evidence: build/agent-automation/runs/2c24a69c52bf4c4fb41f8a45227e7758/check-760fe8c33eff4287a39793f01c23634f.log and validation-00f8c9ee862c4d85a8bad140816fe669.json. Fix any newly exposed failures without weakening checks.
+ACCEPTANCE CHECKLIST:
+- tests/SamplerCliTests.py and docs/SAMPLER_EFFECTS.md are tracked in the task diff and linux-isolated-project-contracts passes on the complete exact-input patch
+- core-sampler, processor-sampler 64/128, mouse-sampler 64/128, sampler-fx-ui and master-record 64/128/master-record-ui run without being blocked and pass
+- full-preset builds, UI and Standalone checks run and pass on the same exact-input snapshot
+- fresh independent HIGH review accepts the complete sampler FX diff with protected paths untouched and unrun Linux/hardware/listening coverage reported honestlyTASK TYPE: implementation
+FEATURE IDENTITY: Sampler FX restore, concurrency, CLI and real UI repairs
+ACTIVE ASSIGNMENT: Completed the staging repair for the sampler FX slice. Staged exactly tests/SamplerCliTests.py and docs/SAMPLER_EFFECTS.md (added to index; no protected paths staged). Working tree also contains the earlier sampler FX changes and pre-existing protected owner/Harmony edits left untouched.
+EVIDENCE (source checkpoint f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0):
+- linux-isolated-project-contracts rerun PASSED (exit 0; isolated WSL build + core project-open + processor project-save 64/128): build/agent-automation/worker-d3c5/linux-gate-20261225T213357880950Z-83a77a02.log; manifest runs/linux-gate-d7a5d655e02a44179d22b63e47a22fd3/run-manifest.json
+- core-sampler PASSED: worker-d3c5/core-sampler-20261225T215310004628Z-51b7440c.log
+- processor-sampler 64 PASSED (incl. external CLI): processor-sampler-64-20261225T215425033954Z-e74f55f5.log
+- processor-sampler 128 PASSED (incl. external CLI): processor-sampler-128-20261225T215450983382Z-a087378a.log
+- sampler-fx-ui PASSED: node tests/SamplerFxUi.cjs
+- master-record 64/128 PASSED: processor-master-record-64-20261225T215450982387Z-531dcfd6.log; processor-master-record-128-20261225T215548418953Z-1eb240d7.log
+- master-record-ui PASSED: node tests/MasterRecordUiTests.cjs
+All logs under build/agent-automation/worker-d3c5/.
+REMAINING FOR DETERMINISTIC VALIDATION: rerun full validation on exact staged snapshot (all above cached); runs incremental-full-preset-build (Standalone + aion_mouse_host), mouse-sampler 64/128, full-preset-ui 64/128 and full-preset-standalone. Fresh independent HIGH audit also required; unrun Linux/hardware/listening coverage must be reported honestly.
+ACCEPTANCE CHECKLIST:
+- tests/SamplerCliTests.py and docs/SAMPLER_EFFECTS.md tracked in task diff; linux-isolated-project-contracts passed on current patch
+- core-sampler, processor-sampler 64/128, sampler-fx-ui, master-record 64/128/UI passed locally; mouse-sampler and full-preset matrices remain for coordinator validation
+- full-preset builds/UI/Standalone checks still to run by coordinator on same snapshot
+- fresh independent HIGH review still required with protected paths untouched
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain bypass cleanup, replacement atomicity and restore safety
+ACTIVE ASSIGNMENT: Repair the sampler FX correctness defects found in source/core/SamplerBank.h and source/plugin/Processor.cpp. Reproducer for the main blocker: play sampler 0 with chain "QB" and enabled convolution Reverb (hall), allow wet/tail to build, chainSet effect reverb enabled=false (or set order "Q"), then re-enable the same Reverb shape; the old tail resumes and bypass cuts hard because applyFxSettings does not reset Reverb when inactive or B is absent (SamplerBank.h lines 953-961, 1007). Reset the kernel on inactive/absent Reverb and add focused 64/128 coverage for disable/enable, B removal/re-add and chainReset while playing. Also make rejected Delay/Reverb replacements atomic (do not expose/commit a Delay candidate if a later Reverb preparation fails) and make restoreSamplerFx handle prepareDelayReplacement/prepareReverbReplacement failures without publishing enabled but unrenderable effects. Address or explicitly scope the WebEditor.cpp process-wide WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS mutation and the sampler EQ/compressor target.curve parity gap noted in the audit findings. Preserve protected owner/Harmony paths and existing state/UI/CLI compatibility.
+ACCEPTANCE CHECKLIST:
+- Sampler Reverb disable, B removal, re-add and chainReset clear convolution/predelay history and bypass produces clean dry output at 64/128, with no stale tail returning when re-enabled.
+- Rejected Delay/Reverb replacement requests leave the previously accepted sampler chain and rendered audio unchanged; failed restore replacement does not report enabled unrenderable effects.
+- Focused core/processor/UI/CLI checks on the new snapshot pass; document WebEditor/curve disposition and keep protected paths untouched before fresh independent review.TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular FX chain bypass cleanup, replacement atomicity and restore safety
+ACTIVE ASSIGNMENT: None (candidate ready for supervisor deterministic validation; no commit/push).
+OUTCOME:
+- SamplerBank Reverb disable, B removal and chainReset now reset convolution/predelay history and bypass to exact dry; re-enable starts a fresh tail. Failed shape adoption explicitly disables/resets the kernel.
+- Delay/Reverb replacement preparation is two-phase: message-only staging (state 5, invisible to audio) then activation (state 1). Rejected requests discard staged candidates without changing accepted chain/audio. Added a message-only between-stage interleave test seam.
+- restoreSamplerFx stages/activates independently and disables effects whose replacement cannot be prepared, never publishing enabled unrenderable Delay/Reverb.
+- Implemented sampler EQ/Compressor curve reads via explicit samplerId and wired shared panel targets. Scoped WebView2 offline argument mutation to synchronous environment construction and restored caller env after; updated docs/SAMPLER_EFFECTS.md.
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree.
+CHANGED FILES: source/core/SamplerBank.h; source/plugin/Processor.cpp, Processor.h, ProcessorEqualizer.cpp, ProcessorCompressor.cpp; source/ui/WebEditor.cpp, WebEditor.h; resources/native/looper.js; tests/SamplerTests.cpp, SamplerProcessorTests.cpp, SamplerFxUi.cjs; docs/SAMPLER_EFFECTS.md.
+REPRODUCER/COVERAGE: core 64/128 disable/enable, B remove/re-add, chainReset fresh-tail control comparisons; processor 64/128 rejected replacement atomicity with audio-boundary interleave, both/partial restore failure safety, sampler curves; UI curve dispatch; CLI covered by processor suite.
+LOCAL EVIDENCE (reported; independent verification pending): build/agent-automation/dev-logs/sampler-fx-fix/core-sampler-run-20261225T225632657066Z-c7714149.log rc0; processor-sampler-64-fix-20261225T233234392085Z-cc11e974.log rc0; processor-sampler-128-fix-20261225T233437242053Z-5acd031a.log rc0; sampler-fx-ui-20261225T224519354231Z-833fe996.log rc0; node-syntax-20261225T224519078561Z-d270bbcf.log rc0; build-core-sampler-20261225T224907764455Z-09111187.log rc0; build-dusk-fix-20261225T231318820060Z-e938c6b1.log rc0; build-standalone-webeditor-20261225T233520247419Z-37a7b961.log rc0. Earlier failed dev logs retained.
+PENDING: Supervisor deterministic validation (configured Windows/Linux 64/128 matrices, UI smoke, fresh independent audit). Protected owner/Harmony paths untouched. No device/listening claim.
+TASK TYPE: implementation
+FEATURE IDENTITY: deterministic native UI smoke INPUT strip coverage independent of persisted Standalone app settings
+ACTIVE ASSIGNMENT: Repair the failed native-ui-smoke gate by making tests/NativeUiSmoke.cjs (and the smoke runner if needed) independent of the shared %APPDATA%/Aion-Looper/Aion-Looper.settings state. Do not require #native-input-fx-links to have nonzero height when INPUT 0 has zero FX placements: either seed a temporary shared native INPUT 0 FX placement before the strip visibility assertion and restore the exact original slots in finally, or assert exists/in-strip for the empty container and require visible links once chain members exist, while keeping all existing member-present visibility, label, placement and cleanup assertions. Keep production input-strip markup/CSS and sampler FX DSP/state unchanged unless a real product defect is reproduced.
+ACCEPTANCE CHECKLIST:
+- Reproducer with persisted settings having empty INPUT 0 FxSlots: native-ui-smoke passes without weakening member-present link visibility, labels, placement or cleanup assertions.
+- Verify both empty-chain and non-empty-chain persisted settings (and fresh settings isolation or exact restore) with no leftover temporary input FX slots/presets; keep the later NativeUiSmoke/InputFxLayoutUi shared-panel checks passing at 64/128.
+- Run node --check on changed JS, focused frontend/native checks and supervisor validation from f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree; report exact logs and leave all protected owner/private paths untouched and unstaged.
+FAILURE EVIDENCE: build/agent-automation/runs/582ba8822bca4150b38f6c95683e26b2/validation-23004a6fdb4945b9bae143e5629f95cb.json status=failed only native-ui-smoke; check-320ae0a223c641fdaf54c2993fa79e38.log AssertionError tests/NativeUiSmoke.cjs:149 #native-input-fx-links visible=false; read-only decode of %APPDATA%/Aion-Looper/Aion-Looper.settings shows MixerState v3 InputStrip <FxSlots /> and SamplerState v2. No product DSP/UI redesign, package/version bump, protected path change, commit or push.TASK TYPE: implementation
+FEATURE IDENTITY: deterministic native UI smoke INPUT strip coverage independent of persisted Standalone app settings
+SOURCE CHECKPOINT: main HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus candidate working tree
+ACTIVE ASSIGNMENT: COMPLETED CANDIDATE - awaiting deterministic validation and independent review
+OUTCOME: tests/NativeUiSmoke.cjs now accepts an empty persisted INPUT 0 FX chain: the letter-links container must exist/in-strip with zero links and is not required to have height; later member-present checks require the visible container, toggles and links after the native QCDT chain applies, waiting for all four links instead of the optimistic field value. Existing labels, placement, accessible names, exact slot restore and temporary preset cleanup assertions remain; added explicit no-temporary-input-FX-preset assertion. Production markup/CSS and sampler DSP/state unchanged.
+CHANGED FILES: tests/NativeUiSmoke.cjs
+EVIDENCE: node --check tests/NativeUiSmoke.cjs exit 0; git diff --check -- tests/NativeUiSmoke.cjs exit 0. Empty persisted settings run PASS: build/agent-automation/dev-logs/native-ui-smoke-empty-chain-fix-20261226T000440897058Z-44247b4a.log. Seeded non-empty persisted slot 0 native:eq run PASS, including InputFxLayoutUi shared-panel checks: build/agent-automation/dev-logs/native-ui-smoke-nonempty-chain-20261226T001048189263Z-02f3f35c.log (seed log native-ui-smoke-seed-nonempty-20261226T001033777830Z-26af9c97.log). Read-only settings decode confirmed both runs restored exact original input FX slots, InputFxLibrary children 0 and zero SMOKE leftovers; shared settings restored byte-exact SHA256 095d37fa5cf2ccaf4d32f14584db3c319c9f34e92ad8da6b6001cd9878f72705 after the seeded verification.
+REMAINING: Supervisor deterministic validation from f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus working tree (incremental build, syntax/contract checks, native-ui-smoke, Windows/Linux 64/128 matrices), independent audio/state/concurrency audit and guarded push. No package/version bump, commit or push.TASK TYPE: implementation
+FEATURE IDENTITY: deterministic NativeUiSmoke INPUT 0 FX chain coverage for every persisted slot layout
+SOURCE CHECKPOINT: main HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus current candidate working tree
+ACTIVE ASSIGNMENT: Repair tests/NativeUiSmoke.cjs so the QCDT input-chain wait requires the actual rendered chain order/labels/placed markers in #native-input-fx-links (or equivalent native-confirmed state plus DOM) instead of only the synchronous chain-field value and input count===4. Smallest reproducer: seed persisted INPUT 0 FX with four placements in order TQCD (a supported permutation of QCDT), run the native UI smoke, and observe the current wait pass before the async chain apply rebuilds links, causing stale-DOM label/placed assertion failure. Keep production code and all existing assertions unchanged; only the test wait/verification changes.
+ACCEPTANCE CHECKLIST:
+- Reproduce the pre-fix failure with a seeded four-placement persisted INPUT 0 order TQCD and retain the exact failure/log evidence.
+- Update only tests/NativeUiSmoke.cjs so the wait requires rendered QCDT order (labels eQ Comp Dlay disTr, placed CDQT, or equivalent native-confirmed chain state) and keeps empty-chain and existing visibility/accessibility/restore assertions intact.
+- Verify node --check and git diff --check, then run native UI smoke with empty, one-slot, and four-slot persisted states and confirm shared settings are restored byte-exact and no SMOKE presets/rows remain.
+- Supervisor deterministic validation from HEAD plus the repaired working tree, fresh independent review, and guarded commit/push of the reviewed sampler FX candidate plus smoke repair. No package or version bump.TASK TYPE: implementation
+FEATURE IDENTITY: deterministic NativeUiSmoke INPUT 0 FX chain coverage for every persisted slot layout
+SOURCE CHECKPOINT: main HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus current candidate working tree
+ACTIVE ASSIGNMENT: None (candidate ready for supervisor deterministic validation).
+OUTCOME: Repaired only the QCDT wait in tests/NativeUiSmoke.cjs so it requires rendered #native-input-fx-links order/labels/placed markers ('eQ Comp Dlay disTr', letters QCDT, placed CDQT, placed flags true) rather than the synchronous chain-field value and 4-link count. Reproduced the pre-fix stale-DOM failure with persisted four-placement INPUT 0 order TQCD; fixed smoke passes with empty, one-slot (Q), and four-slot TQCD persisted states, restores exact shared input FX slots and leaves no SMOKE presets/rows. Production code and existing assertions unchanged by this repair.
+CHANGED FILES: tests/NativeUiSmoke.cjs (working tree also contains prior sampler FX candidate/unrelated owner files; no extra protected edits; no package/version bump).
+EVIDENCE:
+- Pre-fix failure: build/agent-automation/dev-logs/native-ui-smoke-prefix-seeded-tqcd-20261226T011338774112Z-e8110b9b.log (actual labels 'disTr eQ Comp Dlay' vs expected 'eQ Comp Dlay disTr').
+- Persisted-state smoke passes: build/agent-automation/dev-logs/native-ui-smoke-fixed-seeded-empty-final-20261226T012317565336Z-fe86eb11.log; build/agent-automation/dev-logs/native-ui-smoke-fixed-seeded-one-slot-20261226T011957790178Z-2f985e40.log; build/agent-automation/dev-logs/native-ui-smoke-fixed-seeded-tqcd-final-20261226T012601461166Z-c78559e9.log.
+- Post-smoke readbacks confirm exact slots and smokeHits=[]: inspect-post-smoke-empty-20261226T012526345617Z-9e02f954.log; inspect-post-smoke-one-slot-20261226T012244640410Z-8dc0063f.log; inspect-post-smoke-tqcd-20261226T012814055570Z-d411e730.log.
+- node --check tests/NativeUiSmoke.cjs passed; scoped git diff --check f0c0d5a5 -- source tests resources tools/aion.py passed (only CRLF warning); owner Aion-Looper.settings restored byte-exact SHA256 62d51fdeb446d5afc32a0ce3a087b6868eca279dd168e57f378428f26f7184a3.
+REMAINING: Supervisor deterministic validation from HEAD plus repaired tree and fresh independent review; no listening/device claim.
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler Reverb preset consistency across manual edits, reset and saved-state restore
+SOURCE CHECKPOINT: main HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus current candidate working tree
+ACTIVE ASSIGNMENT: Repair source/plugin/Processor.cpp sampler Reverb handling so ReverbSettings.convolutionPreset and room stay consistent with validReverbSettings in every sampler chainSet path (preset, values/parameter edits, reset) and in samplerReadChain state restore, preserving custom preset=0 roundtrips. Add focused native/CLI/state regressions for named preset followed by manual value edit, named preset followed by reset, and host/project state save/restore with a named sampler Reverb preset (including mismatch rejection).
+ACCEPTANCE CHECKLIST:
+- Sampler chainSet reverb preset then values/parameter edit or reset succeeds with preset=0 and consistent convolutionPreset/room, and preset selection remains named-preset consistent.
+- Saving and restoring host/project state with a named sampler Reverb preset succeeds with exact settings and PCM behavior; malformed preset/value mismatches still reject atomically.
+- Focused native 64/128, CLI, sampler FX UI and existing sampler/stem regressions pass without weakening validation or checkout ownership.
+- Fresh independent audio/state review before guarded publish; no listening/device claim.AUTHOR: fresh managed implementation writer (26 December 2026 UTC)
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler Reverb preset consistency across manual edits, reset and saved-state restore
+SOURCE CHECKPOINT: HEAD f0c0d5a5bb1d7f6f0daaa5a589339b54baa495a0 plus current working tree
+ACTIVE ASSIGNMENT: None (candidate ready for supervisor deterministic validation).
+OUTCOME: Fixed source/plugin/Processor.cpp sampler Reverb chainSet/readChain so preset/convolutionPreset/room stay valid through named preset, manual values, reset, host/project restore and custom preset=0 roundtrips; added mismatch rejection, snapshot room and native/CLI regressions.
+CHANGED FILES: source/plugin/Processor.cpp; tests/SamplerProcessorTests.cpp; tests/SamplerCliTests.py.
+LOCAL EVIDENCE: build/agent-automation/runs/cad9103691a243fc8df171e9ed5d938c/dev-logs/native-build-20261226T020510208106Z-252f8cde.log exit 0; sampler-64-20261226T020728869356Z-7720dff6.log and sampler-128-20261226T020754060447Z-919c08e6.log exit 0 (CLI/native/host-state/project/PCM/mismatch). No listening/device claim.
+PENDING: Coordinator deterministic validation (builds, sampler FX UI, existing sampler/stem gates, fresh independent audio/state review before guarded publish).

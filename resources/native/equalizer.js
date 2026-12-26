@@ -324,7 +324,7 @@
             const extra=externalScopes.get(externalScope);
             for(const child of [...container.children]){
                 if(extra)child.style.display=child===extra.mount?'grid':'none';
-                else if(child.dataset?.fxScope==='drone')child.style.display='none';
+                else if(child.dataset?.fxScope==='drone'||child.dataset?.fxScope==='sampler')child.style.display='none';
                 else if(child===panelElement)child.style.display=inputScope?'block':'none';
                 else {
                     child.style.display=inputScope?'none':'';
@@ -341,7 +341,7 @@
         function registerScope(key,label,mount){
             let scope=externalScopes.get(key);
             if(!scope){
-                const button=document.createElement('button');button.type='button';button.className='tab-btn fx-drone-tab';button.dataset.fxScope='drone';
+                const button=document.createElement('button');button.type='button';button.className='tab-btn fx-drone-tab';button.dataset.fxScope=key.startsWith('sampler-')?'sampler':'drone';
                 button.id=`native-fx-tab-${key}`;button.addEventListener('click',()=>selectScope(key));tabs.append(button);
                 scope={button,mount};externalScopes.set(key,scope);
             }

@@ -566,6 +566,7 @@ public:
     void cancelSamplerChooser();
     void setSamplerPickerPathForTest(const juce::String& path) {samplerPickerPathForTest=path;}
     void setSamplerPickerBeforeLockHookForTest(std::function<void()> hook) {samplerPickerBeforeLockHook=std::move(hook);}
+    void setSamplerFxAfterDelayStageHookForTest(std::function<void()> hook) {samplerFxAfterDelayStageHook=std::move(hook);}
     std::uint64_t beginSamplerChooserForTest(unsigned id);
     void completeSamplerChooserForTest(std::uint64_t token,const juce::String& path);
     bool samplerChooserOpenForTest();
@@ -590,6 +591,7 @@ private:
     friend struct AionJointEffectsProcessorTestAccess;
     friend struct AionReverbStateTestAccess;
     friend struct AionLoadProcessorTestAccess;
+ friend struct AionSamplerProcessorTestAccess; // Native test access only; no RPC or product control.
     OutputLatencyReader outputLatencyReader; // Never invoked in processBlock or IPC.
     ProcessorClockReader processorClockReader=nullptr;
     aion::DeviceCallbackBinding* controlledDeviceClockOwner=nullptr; // Immutable controlled IO seam; never IPC.
@@ -1488,6 +1490,8 @@ public:
         float speed=1.0f, volume=0.8f;
         int pan=5;
         bool muted=false, looping=true, playing=false;
+        // Per-sampler regular FX chain with isolated settings and revision.
+        aion::SamplerFxSettings fx{};
         // Audio-published take identity: (command serial << 1) | playing. Only a
         // stamp at or after this model's last issued transport command may
         // overwrite `playing`, so an old one-shot completion cannot clear a
@@ -1501,6 +1505,9 @@ public:
         }
         std::array<SamplerModel,aion::samplerCapacity> samplers{};
         int soloId=-1;
+        // Monotonic message-owned FX revision; every accepted chain edit publishes
+        // a fresh value so the audio owner applies the complete settings once.
+        std::uint32_t chainRevision=0;
     };
 
     struct ProjectOpenStaged {
@@ -1596,6 +1603,9 @@ private:
     // clip identity changes; never copies PCM on every poll.
     std::array<std::uint64_t,aion::samplerCapacity> samplerPeakClipId{};
     std::array<std::vector<float>,aion::samplerCapacity> samplerPeaks{};
+    // Message-owned cache of full-preset applicability for sampler chains.
+    double samplerFullPresetBpm=-1;
+    juce::var samplerFullPresetJson;
     // Host restores and project adoptions supersede a picker intent captured
     // under the previous session even when the audio generation is unchanged.
     std::atomic<std::uint32_t> samplerPickerRestoreEpoch{0};
@@ -1605,6 +1615,20 @@ private:
     void requestSamplerRetireLocked();
     void serviceSamplerRetire();
     void publishSamplerControls();
+    // Per-sampler FX chain publication and prepared Delay/Reverb handoffs.
+    struct PendingSamplerFx {
+        bool active=false;
+        aion::SamplerFxSettings desired{};
+        bool waitingDelay=false, waitingReverb=false;
+        bool published=false;
+    };
+    std::array<PendingSamplerFx,aion::samplerCapacity> pendingSamplerFx{};
+    std::function<void()> samplerFxAfterDelayStageHook; // Message-only deterministic test seam.
+    void publishSamplerFx();
+    void discardSamplerFxReplacements();
+    void restoreSamplerFx(std::uint32_t baseRevision);
+    void serviceSamplerFxReplacements();
+    bool applySamplerFxSettings(unsigned id,aion::SamplerFxSettings next,juce::DynamicObject& result);
     void samplerSnapshot(juce::DynamicObject&);
     bool samplerRequest(const juce::var&,juce::DynamicObject&);
     bool loadSamplerFile(unsigned id,const juce::String& path,juce::String& error);

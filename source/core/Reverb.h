@@ -32,6 +32,10 @@ public:
     // Destructive reset: constant-sized convolution/filter clearing and O(1)
     // predelay invalidation. Ordinary playback restarts must not call reset.
     void reset() noexcept;
+    // Audio-owner adoption of a fully prepared replacement. Only noexcept swaps:
+    // no allocation, locking or freeing happens here. After the call `other`
+    // owns the previous complete state so its caller can destroy it off audio.
+    void adopt(Reverb& other) noexcept { state.swap(other.state); }
     ReverbSettings settings() const noexcept;
     double sampleRate() const noexcept;
     std::size_t predelayStorageFrames() const noexcept;

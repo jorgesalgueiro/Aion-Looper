@@ -1,6 +1,63 @@
 #include "ui/WebEditor.h"
 #include "UiData.h"
 #include <cstring>
+#if JUCE_WINDOWS
+#include <windows.h>
+#include <string>
+namespace {
+constexpr const wchar_t* offlineArgumentsVariable = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+} // namespace
+#endif
+AionWebEditor::ScopedOfflineWebViewOptions::ScopedOfflineWebViewOptions(AionProcessor& owner)
+    : options(AionWebEditor::options(owner)) {
+#if JUCE_WINDOWS
+    // WebView2 performs SmartScreen and background network lookups even for the
+    // embedded https://juce.backend resource provider. On an offline host those
+    // lookups can stall navigation before the local page loads. This editor
+    // serves every resource from its archive, so append the documented
+    // offline-safe switches while preserving any caller/test browser arguments.
+    // JUCE 9's WebView2 options expose no additional-arguments field, so the
+    // environment variable is read synchronously by CreateCoreWebView2Environment
+    // during browser construction; the destructor restores it immediately after.
+    ::SetLastError(ERROR_SUCCESS);
+    const DWORD needed = ::GetEnvironmentVariableW(offlineArgumentsVariable, nullptr, 0);
+    if (needed > 0) {
+        std::wstring value(needed, L'\0');
+        const DWORD read = ::GetEnvironmentVariableW(offlineArgumentsVariable, value.data(), needed);
+        if (read > 0 && read < needed) {
+            previous = juce::String(value.c_str());
+            hadPrevious = true;
+        }
+    } else if (::GetLastError() != ERROR_ENVVAR_NOT_FOUND) {
+        hadPrevious = true; // Present but empty.
+    }
+    auto arguments = previous;
+    bool append = false;
+    for (const auto* flag : {"--disable-background-networking",
+            "--disable-features=msSmartScreenProtection"}) {
+        if (!arguments.contains(flag)) {
+            if (arguments.isNotEmpty()) arguments += " ";
+            arguments += flag;
+            append = true;
+        }
+    }
+    if (append) {
+        changed = true;
+        (void)::SetEnvironmentVariableW(offlineArgumentsVariable,
+                                        arguments.toWideCharPointer());
+    }
+#endif
+}
+AionWebEditor::ScopedOfflineWebViewOptions::~ScopedOfflineWebViewOptions() {
+#if JUCE_WINDOWS
+    if (!changed) return;
+    if (hadPrevious)
+        (void)::SetEnvironmentVariableW(offlineArgumentsVariable,
+                                        previous.toWideCharPointer());
+    else
+        (void)::SetEnvironmentVariableW(offlineArgumentsVariable, nullptr);
+#endif
+}
 std::optional<juce::WebBrowserComponent::Resource> AionWebEditor::resource(const juce::String& request) {
     const auto path = request == "/" ? juce::String("index.html") : request.substring(1);
     if (path.contains("..") || path.containsChar('\\') || path.containsChar('%') || path.containsChar('?')) return std::nullopt;
@@ -71,7 +128,7 @@ juce::WebBrowserComponent::Options AionWebEditor::options(AionProcessor& process
     return settings;
 }
 AionWebEditor::AionWebEditor(AionProcessor& owner)
-    : AudioProcessorEditor(owner), owner(owner), browser(owner,options(owner)) {
+    : AudioProcessorEditor(owner), owner(owner), browser(owner,ScopedOfflineWebViewOptions(owner)) {
     addAndMakeVisible(browser); setResizable(true, true); setSize(1200, 800);
     browser.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 }

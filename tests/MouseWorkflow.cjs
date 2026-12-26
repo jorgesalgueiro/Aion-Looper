@@ -117,7 +117,15 @@ let socket;
     await call('Runtime.enable');await call('Page.enable');
     await call('Emulation.setFocusEmulationEnabled',{enabled:true});
     await call('Page.bringToFront'); // Activate the owned WebView before compositor-routed wheel input.
-    for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
+    let pageReady=null;
+    for(let n=0;n<300;++n){
+        try{
+            pageReady=await evaluate(`(()=>{const buttons=document.querySelectorAll('.main-tab-btn');return {native:typeof window.AionNative?.request==='function',tabs:buttons.length,loops:document.querySelectorAll('#loopContainer > div').length,samplers:document.querySelectorAll('#samplers-content .sampler-track').length,url:location.href,ready:document.readyState};})()`);
+            if(pageReady.native&&pageReady.tabs===4&&pageReady.loops===20&&pageReady.samplers===10)break;
+        }catch{pageReady=null;}
+        await delay(100);
+    }
+    assert(pageReady&&pageReady.native&&pageReady.tabs===4&&pageReady.loops===20&&pageReady.samplers===10,'Real WebView2 page did not become ready: '+JSON.stringify(pageReady));
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
     if(process.argv.includes('--sampler-only')){
@@ -202,6 +210,54 @@ let socket;
         assert(initial.samplers[0].state==='empty'&&initial.samplers[1].state==='empty','Sampler pointer test starts from empty pads');
         await evaluate(`document.querySelectorAll('.main-tab-btn')[2].click()`);
         assert(await evaluate(`document.getElementById('ws-tracker').classList.contains('active')&&document.querySelector('#samplers-content .sampler-track').getBoundingClientRect().height>0`),'Sampler pads are visible in the existing SONG TRACKER tab');
+        {
+            const samplerFxDom=async id=>evaluate(`(()=>{const root=document.getElementById('sampler-track-${id}');if(!root)return null;const q=s=>root.querySelector(s);const links=q('[data-sampler-fx-links="${id}"]');return {
+                fx:q('[data-sampler-fx-open="${id}"]')?.textContent,
+                fullOptions:[...(q('[data-sampler-full-preset="${id}"]')?.options||[])].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled})),
+                chainOptions:[...(q('[data-sampler-chain-preset="${id}"]')?.options||[])].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled})),
+                chain:q('[data-sampler-chain="${id}"]')?.value,
+                links:[...(links?.children||[])].map(h=>{const i=h.querySelector('input'),l=h.querySelector('button,a');return {letter:i?.dataset?.samplerFx,text:l?.textContent,checked:i?.checked,disabled:i?.disabled,linkDisabled:l?.disabled,placed:l?.dataset?.placed};}),
+                existing:['name','action','load','mute','solo','loop','reverse','normalize'].every(k=>!!q('[data-sampler-'+k+'="${id}"]'))};})()`);
+            const watchSamplerFxDom=async(id,predicate,label)=>{let value;for(let n=0;n<160;++n){value=await samplerFxDom(id);if(value&&predicate(value))return value;await delay(40);}assert.fail('Timed out: '+label+' '+JSON.stringify(value));};
+            const fxScopeState=async()=>evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-sampler-0'),mount=document.querySelector('#fx-controls-container > [data-fx-scope="sampler"][data-sampler-id="0"]');return {
+                exists:!!tab&&!!mount,text:tab?.textContent,label:tab?.getAttribute('aria-label'),active:!!tab?.classList.contains('active'),
+                display:mount?getComputedStyle(mount).display:'',
+                panels:mount?[...mount.querySelectorAll('.retro-module')].map(m=>({key:m.dataset.effectKey,title:m.querySelector('.module-header span')?.textContent,back:m.querySelector('[data-fx-return]')?.getAttribute('aria-label')})):[]};})()`);
+            const controls=await samplerFxDom(0);
+            assert(controls?.existing&&controls.fx==='FX','Sampler cards retain existing controls and add the FX button: '+JSON.stringify(controls));
+            assert(controls.fullOptions.length>1&&controls.fullOptions.some(o=>o.value&&!o.disabled)&&controls.fullOptions.some(o=>o.disabled),'Sampler FULL PRESET selector keeps catalog names and unavailable guards: '+JSON.stringify(controls.fullOptions.slice(0,8)));
+            assert(controls.chainOptions.some(o=>o.value==='factory:Master Glue'&&!o.disabled),'Sampler CHAIN PRESET selector lists shared factory orders: '+JSON.stringify(controls.chainOptions.slice(0,4)));
+            assert(controls.chain===''&&controls.links.length===1&&controls.links[0].letter==='reverse'&&controls.links[0].text==='Rvers','Empty sampler chain renders chain field and Rvers link');
+            const chainField='#sampler-track-0 [data-sampler-chain="0"]';
+            await click(chainField);
+            await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(chainField)});e.select();})()`);
+            await call('Input.insertText',{text:'QCB'});
+            await evaluate(`document.querySelector(${JSON.stringify(chainField)}).blur()`);
+            await wait(s=>s.samplers[0].signalChain==='QCB'&&s.samplers[0].chain?.order==='QCB','Sampler FX chain field edit accepted');
+            const chained=await watchSamplerFxDom(0,d=>d.chain==='QCB'
+                &&d.links.length===4&&d.links[0].letter==='reverse'
+                &&d.links.slice(1).map(l=>l.letter).join('')==='QCB','Sampler FX links reconcile edited chain');
+            assert(!chained.links[0].linkDisabled&&!chained.links[0].disabled
+                &&chained.links.slice(1).every(l=>!l.linkDisabled&&l.placed==='true'&&!l.disabled)
+                ,'Sampler effect links and bypass checkboxes are active for placed effects: '+JSON.stringify(chained.links));
+            assert.equal(chained.links[0].checked,false,'Sampler chain Reverse checkbox starts unchecked');
+            await click('#sampler-track-0 [data-sampler-fx-open="0"]');
+            const opened=await watchSamplerFxDom(0,()=>true,'Sampler FX scope selected');
+            void opened;
+            let scopeState;
+            for(let n=0;n<160;++n){scopeState=await fxScopeState();if(scopeState.exists&&scopeState.active&&scopeState.display==='grid')break;await delay(40);}
+            assert(scopeState.exists&&scopeState.text==='Sampler 1'&&scopeState.label==='Sampler 1 effects controls'&&scopeState.active&&scopeState.display==='grid','Sampler FX button opens named Effects Controls scope: '+JSON.stringify(scopeState));
+            assert.deepEqual(scopeState.panels.map(p=>p.key),['eq','compressor','reverb'],'Sampler FX scope provisions the shared regular panels for the placed chain');
+            assert(scopeState.panels.every(p=>p.title&&p.back==='Return to Sampler 1'),'Sampler FX panels carry sampler labels and return navigation: '+JSON.stringify(scopeState.panels));
+            await click('#sampler-track-0 [data-sampler-fx-link="Q"]');
+            await delay(80);
+            assert((await fxScopeState()).active,'Sampler effect link selects the named Effects Controls scope');
+            const fxReset=await padRequest({operation:'sampler',action:'chainReset',id:0});
+            assert(fxReset?.ok,'Sampler FX chain reset after UI inspection');
+            await wait(s=>s.samplers[0].signalChain===''&&s.samplers[0].chain?.order==='','Sampler FX chain reset accepted');
+            const cleared=await watchSamplerFxDom(0,d=>d.chain===''&&d.links.length===1&&d.links[0].letter==='reverse','Sampler FX links reconcile reset chain');
+            assert(cleared.links[0].text==='Rvers','Reset sampler chain keeps the Rvers link');
+        }
         assert((await padDom(0)).reverseDisabled&&(await padDom(0)).normalizeDisabled,'Empty sampler pad transform buttons stay disabled with truthful guards');
         assert((await padDom(1)).reverseDisabled&&(await padDom(1)).normalizeDisabled,'Second empty sampler pad transform buttons stay disabled');
         const baselineLoops=JSON.stringify(initial.tracks.map(t=>({waveformId:t.waveformId,length:t.length,state:t.state,undoCount:t.undoCount,redoCount:t.redoCount,muted:t.muted,solo:t.solo})));

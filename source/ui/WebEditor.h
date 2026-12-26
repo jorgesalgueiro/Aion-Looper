@@ -8,13 +8,27 @@ public:
     ~AionWebEditor() override;
     void resized() override;
 private:
+    // Scopes the WebView2 offline switches to the synchronous browser
+    // environment creation and restores the caller's process environment
+    // afterwards instead of leaking a process-wide mutation.
+    struct ScopedOfflineWebViewOptions {
+        juce::WebBrowserComponent::Options options;
+       #if JUCE_WINDOWS
+        juce::String previous;
+        bool hadPrevious = false, changed = false;
+       #endif
+        explicit ScopedOfflineWebViewOptions(AionProcessor&);
+        ScopedOfflineWebViewOptions(const ScopedOfflineWebViewOptions&) = delete;
+        ScopedOfflineWebViewOptions& operator=(const ScopedOfflineWebViewOptions&) = delete;
+        ~ScopedOfflineWebViewOptions();
+    };
     class Browser final : public juce::WebBrowserComponent
        #if JUCE_WINDOWS
         , private juce::ComponentMovementWatcher
        #endif
     {
     public:
-        Browser(AionProcessor& processor,const Options& options) : WebBrowserComponent(options),
+        Browser(AionProcessor& processor,ScopedOfflineWebViewOptions&& offline) : WebBrowserComponent(offline.options),
            #if JUCE_WINDOWS
             ComponentMovementWatcher(this),
            #endif

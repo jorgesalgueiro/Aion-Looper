@@ -84,10 +84,16 @@ bool AionProcessor::equalizerRequest(const juce::var& request,juce::DynamicObjec
     const auto fail=[&](const char* why){result.setProperty("error",why);return false;};
     std::lock_guard guard(midiSettingsMutex);
     const auto action=request.getProperty("action","get").toString();
+    const auto samplerId=request.getProperty("samplerId",{});
     const auto droneId=request.getProperty("droneId",{});
     unsigned track=0;
     auto next=eqSettings[0];
-    if(!droneId.isVoid()){
+    if(!samplerId.isVoid()){
+        if(!samplerId.isInt()||static_cast<int>(samplerId)<0
+            ||static_cast<unsigned>(static_cast<int>(samplerId))>=aion::samplerCapacity
+            ||(action!="get"&&action!="curve"))return fail("Invalid sampler EQ read target");
+        next=samplerSession.samplers[static_cast<unsigned>(static_cast<int>(samplerId))].fx.equalizer;
+    }else if(!droneId.isVoid()){
         if(!droneId.isInt()||static_cast<int>(droneId)<0||static_cast<unsigned>(static_cast<int>(droneId))>=droneSession.count
             ||(action!="get"&&action!="curve"))return fail("Invalid drone EQ read target");
         next=droneSession.drones[static_cast<unsigned>(static_cast<int>(droneId))].render.fx.equalizer;

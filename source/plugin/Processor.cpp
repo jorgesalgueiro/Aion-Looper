@@ -5775,6 +5775,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         inputFxLibrary=staged.inputFxLibrary;
         const auto droneChainRevision=droneSession.chainRevision;
         const auto droneParamRevision=droneSession.paramRevision;
+        const auto samplerChainRevision=samplerSession.chainRevision;
         discardDroneDelayReplacements();
         droneDelayRestoreRefused=reconcileRestoredDroneDelays(staged.drone);
         droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
@@ -5785,6 +5786,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);
         samplerSession=std::move(staged.sampler);
         publishSamplerControls();
+        restoreSamplerFx(samplerChainRevision);
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -6899,6 +6901,8 @@ void AionProcessor::prepareToPlay(double rate, int) {
      if(!reverbRestorePending&&!reverbOwner.restoring())
       for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
        if(reverbOwner.track(id)->pending)reverbSettings[id]=reverbOwner.track(id)->committed;
+     discardSamplerFxReplacements();
+     publishSamplerFx();
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
      // prepare rebuilds every D ring from the published state, so an unfinished
      // live replacement is retired with it instead of committing into the new
@@ -7201,10 +7205,11 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             inputFxLibrary=restoredLibrary;
             const auto droneChainRevision=droneSession.chainRevision;
             const auto droneParamRevision=droneSession.paramRevision;
+            const auto samplerChainRevision=samplerSession.chainRevision;
             discardDroneDelayReplacements();
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
-            samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();
+            samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();restoreSamplerFx(samplerChainRevision);
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -8544,6 +8549,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(!trackValue.isInt()||static_cast<int>(trackValue)<0
                         ||static_cast<int>(trackValue)>=static_cast<int>(chainSettings.size()))return fail("Invalid chain preset track");
                     order=std::string(chainSettings[static_cast<unsigned>(static_cast<int>(trackValue))].text());
+                }else if(target=="sampler"){
+                    const auto samplerValue=request.getProperty("samplerId",{});
+                    if(!samplerValue.isInt()||static_cast<int>(samplerValue)<0
+                        ||static_cast<int>(samplerValue)>=static_cast<int>(aion::samplerCapacity))return fail("Invalid chain preset sampler");
+                    order=std::string(samplerSession.samplers[static_cast<unsigned>(static_cast<int>(samplerValue))].fx.chain.text());
                 }else return fail("Unsupported chain preset source");
                 if(order.empty())return fail("Current chain is empty");
                 if(!aion::validUserChainOrder(order))return fail("Current chain is not a bounded unique order");
@@ -10349,10 +10359,337 @@ std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored
 }
 
 // ---------------------------------------------------------------------------
+// Native sampler FX chain state serialization shared by snapshot, project and
+// host-state paths. Same strict field/value validation as drone FX.
+// ---------------------------------------------------------------------------
+juce::var samplerChainValue(const aion::SamplerFxSettings& fx) {
+    auto* object = new juce::DynamicObject();
+    object->setProperty("order", juce::String::fromUTF8(fx.chain.codes.data(), static_cast<int>(fx.chain.size)));
+    object->setProperty("reverse", fx.reverse);
+    auto effect = [&](const char* name, const auto& settings) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", settings.enabled);
+        entry->setProperty("preset", static_cast<int>(settings.preset));
+        entry->setProperty("values", droneValuesValue(settings.values));
+        object->setProperty(name, juce::var(entry));
+    };
+    effect("equalizer", fx.equalizer);
+    effect("compressor", fx.compressor);
+    effect("dusk", fx.dusk);
+    effect("zigZ", fx.zigZ);
+    effect("griz", fx.griz);
+    effect("reverb", fx.reverb);
+    {
+        auto* entry = object->getProperty("reverb").getDynamicObject();
+        if (entry) {
+            entry->setProperty("engine", "convolution");
+            const auto& room = aion::reverbRooms[static_cast<unsigned>(fx.reverb.room)];
+            entry->setProperty("room", juce::String::fromUTF8(
+                room.name.data(), static_cast<int>(room.name.size())));
+        }
+    }
+    {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", fx.delay.enabled);
+        entry->setProperty("preset", static_cast<int>(fx.delay.preset));
+        entry->setProperty("values", droneValuesValue(fx.delay.values));
+        entry->setProperty("repeatMode", fx.delay.repeatMode == aion::DelayRepeatMode::exact ? "exact" : "feedback");
+        entry->setProperty("repeatCount", static_cast<int>(fx.delay.repeatCount));
+        object->setProperty("delay", juce::var(entry));
+    }
+    juce::Array<juce::var> drives;
+    for (const auto& drive : fx.drives) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", drive.enabled);
+        entry->setProperty("preset", static_cast<int>(drive.preset));
+        entry->setProperty("values", droneValuesValue(drive.values));
+        drives.add(juce::var(entry));
+    }
+    object->setProperty("drives", juce::var(drives));
+    return juce::var(object);
+}
+void samplerSaveChain(juce::ValueTree& sampler, const aion::SamplerFxSettings& fx) {
+    juce::ValueTree chain("Chain");
+    chain.setProperty("order", juce::String::fromUTF8(fx.chain.codes.data(), static_cast<int>(fx.chain.size)), nullptr);
+    chain.setProperty("reverse", fx.reverse, nullptr);
+    chain.setProperty("eq", droneValuesText(fx.equalizer.values), nullptr);
+    chain.setProperty("eqEnabled", fx.equalizer.enabled, nullptr);
+    chain.setProperty("eqPreset", static_cast<int>(fx.equalizer.preset), nullptr);
+    chain.setProperty("compressor", droneValuesText(fx.compressor.values), nullptr);
+    chain.setProperty("compressorEnabled", fx.compressor.enabled, nullptr);
+    chain.setProperty("compressorPreset", static_cast<int>(fx.compressor.preset), nullptr);
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto suffix = juce::String(k);
+        chain.setProperty(("drive" + suffix).toRawUTF8(), droneValuesText(fx.drives[k].values), nullptr);
+        chain.setProperty(("driveEnabled" + suffix).toRawUTF8(), fx.drives[k].enabled, nullptr);
+        chain.setProperty(("drivePreset" + suffix).toRawUTF8(), static_cast<int>(fx.drives[k].preset), nullptr);
+    }
+    chain.setProperty("dusk", droneValuesText(fx.dusk.values), nullptr);
+    chain.setProperty("duskEnabled", fx.dusk.enabled, nullptr);
+    chain.setProperty("duskPreset", static_cast<int>(fx.dusk.preset), nullptr);
+    chain.setProperty("delay", droneValuesText(fx.delay.values), nullptr);
+    chain.setProperty("delayEnabled", fx.delay.enabled, nullptr);
+    chain.setProperty("delayPreset", static_cast<int>(fx.delay.preset), nullptr);
+    chain.setProperty("delayRepeatMode", fx.delay.repeatMode == aion::DelayRepeatMode::exact ? "exact" : "feedback", nullptr);
+    chain.setProperty("delayRepeatCount", static_cast<int>(fx.delay.repeatCount), nullptr);
+    chain.setProperty("reverb", droneValuesText(fx.reverb.values), nullptr);
+    chain.setProperty("reverbEnabled", fx.reverb.enabled, nullptr);
+    chain.setProperty("reverbPreset", static_cast<int>(fx.reverb.preset), nullptr);
+    {
+        const auto& room = aion::reverbRooms[static_cast<unsigned>(fx.reverb.room)];
+        chain.setProperty("reverbRoom", juce::String::fromUTF8(
+            room.name.data(), static_cast<int>(room.name.size())), nullptr);
+    }
+    chain.setProperty("zigZ", droneValuesText(fx.zigZ.values), nullptr);
+    chain.setProperty("zigZEnabled", fx.zigZ.enabled, nullptr);
+    chain.setProperty("zigZPreset", static_cast<int>(fx.zigZ.preset), nullptr);
+    chain.setProperty("griz", droneValuesText(fx.griz.values), nullptr);
+    chain.setProperty("grizEnabled", fx.griz.enabled, nullptr);
+    chain.setProperty("grizPreset", static_cast<int>(fx.griz.preset), nullptr);
+    sampler.appendChild(chain, nullptr);
+}
+bool samplerReadChain(const juce::ValueTree& chain, aion::SamplerFxSettings& fx) {
+    if (!chain.hasType("Chain")) return false;
+    const auto order = chain.getProperty("order");
+    if (!order.isString()) return false;
+    const auto text = order.toString().toStdString();
+    if (text.size() > aion::SignalChain::capacity) return false;
+    fx.chain = text.empty() ? aion::SignalChain{{}, 0} : aion::normalizedSignalChain(text);
+    if (fx.chain.size != text.size()) return false;
+    auto boolean = [&](const char* name, bool& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        return droneBoolean(value, target);
+    };
+    auto preset = [&](const char* name, std::uint8_t& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        double number = 0;
+        if (!droneInteger(value, number) || number < 0 || number > 255) return false;
+        target = static_cast<std::uint8_t>(number);
+        return true;
+    };
+    auto values = [&](const char* name, auto& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        return value.isString() && droneReadValues(value.toString(), target);
+    };
+    auto room = [&](const char* name, aion::ReverbRoom& target, bool& present) {
+        const auto value = chain.getProperty(name);
+        present = false;
+        if (value.isVoid()) return true;
+        if (!value.isString()) return false;
+        const auto text = value.toString().toStdString();
+        for (unsigned r = 0; r < aion::reverbRooms.size(); ++r)
+            if (std::string_view(text) == aion::reverbRooms[r].name) {
+                target = static_cast<aion::ReverbRoom>(r);
+                present = true;
+                return true;
+            }
+        return false;
+    };
+    fx.reverse = false;
+    if (!boolean("reverse", fx.reverse)) return false;
+    if (!values("eq", fx.equalizer.values) || !boolean("eqEnabled", fx.equalizer.enabled) || !preset("eqPreset", fx.equalizer.preset)) return false;
+    if (!values("compressor", fx.compressor.values) || !boolean("compressorEnabled", fx.compressor.enabled) || !preset("compressorPreset", fx.compressor.preset)) return false;
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto suffix = juce::String(k);
+        if (!values(("drive" + suffix).toRawUTF8(), fx.drives[k].values)
+            || !boolean(("driveEnabled" + suffix).toRawUTF8(), fx.drives[k].enabled)
+            || !preset(("drivePreset" + suffix).toRawUTF8(), fx.drives[k].preset)) return false;
+    }
+    if (!values("dusk", fx.dusk.values) || !boolean("duskEnabled", fx.dusk.enabled) || !preset("duskPreset", fx.dusk.preset)) return false;
+    if (!values("delay", fx.delay.values) || !boolean("delayEnabled", fx.delay.enabled) || !preset("delayPreset", fx.delay.preset)) return false;
+    {
+        const auto modeValue = chain.getProperty("delayRepeatMode");
+        const auto countValue = chain.getProperty("delayRepeatCount");
+        if (!modeValue.isVoid() || !countValue.isVoid()) {
+            auto mode = fx.delay.repeatMode;
+            unsigned count = fx.delay.repeatCount;
+            if (!modeValue.isVoid()) {
+                const auto text = modeValue.toString();
+                if (text == "exact") mode = aion::DelayRepeatMode::exact;
+                else if (text == "feedback") mode = aion::DelayRepeatMode::feedback;
+                else return false;
+            }
+            if (!countValue.isVoid()) {
+                double number = 0;
+                if (!droneInteger(countValue, number) || number < 1 || number > aion::delayMaximumRepeats) return false;
+                count = static_cast<unsigned>(number);
+            }
+            const auto savedPreset = fx.delay.preset;
+            if (!aion::setDelayRepeats(fx.delay, mode, count)) return false;
+            fx.delay.preset = savedPreset;
+        }
+    }
+    fx.reverb = aion::ReverbSettings{};
+    if (!values("reverb", fx.reverb.values) || !boolean("reverbEnabled", fx.reverb.enabled) || !preset("reverbPreset", fx.reverb.preset)) return false;
+    {
+        bool roomPresent = false;
+        aion::ReverbRoom savedRoom = aion::ReverbRoom::studio;
+        if (!room("reverbRoom", savedRoom, roomPresent)) return false;
+        fx.reverb.engine = aion::ReverbEngine::convolution;
+        fx.reverb.machinePreset = 0;
+        fx.reverb.plate = aion::plateDefaults();
+        if (fx.reverb.preset) {
+            if (fx.reverb.preset > aion::reverbPresetNames.size()) return false;
+            aion::ReverbSettings expected{};
+            if (!aion::applyReverbPreset(expected, fx.reverb.preset)) return false;
+            if (fx.reverb.values != expected.values) return false;
+            if (roomPresent && savedRoom != expected.room) return false;
+            fx.reverb.convolutionPreset = fx.reverb.preset;
+            fx.reverb.room = expected.room;
+        } else {
+            fx.reverb.convolutionPreset = 0;
+            fx.reverb.room = roomPresent ? savedRoom : aion::ReverbRoom::studio;
+        }
+    }
+    if (!values("zigZ", fx.zigZ.values) || !boolean("zigZEnabled", fx.zigZ.enabled) || !preset("zigZPreset", fx.zigZ.preset)) return false;
+    if (!values("griz", fx.griz.values) || !boolean("grizEnabled", fx.griz.enabled) || !preset("grizPreset", fx.griz.preset)) return false;
+    return aion::validSamplerFxSettings(fx);
+}
+
+// ---------------------------------------------------------------------------
 // Native sampler foundation. The message owner keeps the reference inventory
 // (ten stable IDs), names and mixer parameters; immutable PCM lives in the
 // audio-owned SamplerBank clip pool. No browser AudioContext is involved.
 // ---------------------------------------------------------------------------
+void AionProcessor::publishSamplerFx() {
+    aion::SamplerBank::FxBank settings{};
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id)
+        settings[id] = samplerSession.samplers[id].fx;
+    engine.publishSamplerFx(settings);
+}
+void AionProcessor::discardSamplerFxReplacements() {
+    for (auto& pending : pendingSamplerFx) pending = {};
+    if (auto* bank = &engine.samplerBank()) {
+        bank->discardDelayReplacements();
+        bank->discardReverbReplacements();
+    }
+}
+void AionProcessor::serviceSamplerFxReplacements() {
+    auto& bank = engine.samplerBank();
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        auto& pending = pendingSamplerFx[id];
+        if (!pending.active) continue;
+        const bool delayReady = !pending.waitingDelay || bank.delayReplacementState(id) == 3;
+        const bool reverbReady = !pending.waitingReverb || bank.reverbReplacementState(id) == 3;
+        if (!delayReady || !reverbReady) continue;
+        if (pending.waitingDelay) {
+            aion::DelaySettings adopted;
+            if (!bank.commitDelayReplacement(id, adopted)) continue;
+            pending.desired.delay = adopted;
+        }
+        if (pending.waitingReverb) {
+            aion::ReverbSettings adopted;
+            if (!bank.commitReverbReplacement(id, adopted)) continue;
+            pending.desired.reverb = adopted;
+        }
+        if (!pending.published) {
+            auto next = pending.desired;
+            next.revision = ++samplerSession.chainRevision;
+            samplerSession.samplers[id].fx = next;
+            publishSamplerFx();
+        } else {
+            samplerSession.samplers[id].fx = pending.desired;
+        }
+        pending = {};
+    }
+}
+void AionProcessor::restoreSamplerFx(std::uint32_t baseRevision) {
+    // Allocate restored revisions above the live monotonic counter so a restore
+    // or project adoption can never collide with a revision the audio owner
+    // already applied (readSamplers starts each staged session at zero).
+    discardSamplerFxReplacements();
+    samplerSession.chainRevision = baseRevision;
+    auto& bank = engine.samplerBank();
+    for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
+        auto& fx = samplerSession.samplers[id].fx;
+        fx.revision = ++samplerSession.chainRevision;
+        bool delayWait = false, reverbWait = false;
+        if (fx.chain.contains('D') && fx.delay.enabled && !bank.canRenderDelay(id, fx.delay)) {
+            if (bank.stageDelayReplacement(id, fx.delay)) delayWait = true;
+            else fx.delay.enabled = false; // Never publish an enabled effect this generation cannot render.
+        }
+        if (fx.chain.contains('B') && fx.reverb.enabled && !bank.canRenderReverb(id, fx.reverb)) {
+            if (bank.stageReverbReplacement(id, fx.reverb)) reverbWait = true;
+            else fx.reverb.enabled = false;
+        }
+        if ((delayWait && !bank.activateDelayReplacement(id))
+            || (reverbWait && !bank.activateReverbReplacement(id))) {
+            if (delayWait) bank.discardDelayReplacement(id);
+            if (reverbWait) bank.discardReverbReplacement(id);
+            if (delayWait) fx.delay.enabled = false;
+            if (reverbWait) fx.reverb.enabled = false;
+            delayWait = reverbWait = false;
+        }
+        pendingSamplerFx[id] = {delayWait || reverbWait, fx, delayWait, reverbWait, true};
+    }
+    publishSamplerFx();
+}
+bool AionProcessor::applySamplerFxSettings(unsigned id, aion::SamplerFxSettings next,
+                                          juce::DynamicObject& result) {
+    auto& pending = pendingSamplerFx[id];
+    auto& bank = engine.samplerBank();
+    if (pending.active) {
+        result.setProperty("error", "Wait for the sampler effect replacement");
+        return false;
+    }
+    if (!aion::validSamplerFxSettings(next)) {
+        result.setProperty("error", "Invalid sampler chain settings");
+        return false;
+    }
+    bool delayWait = false, reverbWait = false;
+    if (next.chain.contains('D') && next.delay.enabled && !bank.canRenderDelay(id, next.delay)) {
+        if (!bank.stageDelayReplacement(id, next.delay)) {
+            result.setProperty("error", "Sampler delay needs a fresh audio prepare or more memory");
+            return false;
+        }
+        delayWait = true;
+    }
+    // Deterministic message-only interleave seam: simulates an audio block
+    // running between Delay staging and Reverb staging. Staged candidates are
+    // invisible to the audio owner.
+    if (delayWait && samplerFxAfterDelayStageHook) {
+        auto hook = std::move(samplerFxAfterDelayStageHook);
+        samplerFxAfterDelayStageHook = {};
+        hook();
+    }
+    if (next.chain.contains('B') && next.reverb.enabled && !bank.canRenderReverb(id, next.reverb)) {
+        if (!bank.stageReverbReplacement(id, next.reverb)) {
+            if (delayWait) bank.discardDelayReplacement(id);
+            result.setProperty("error", "Sampler reverb needs a fresh audio prepare or more memory");
+            return false;
+        }
+        reverbWait = true;
+    }
+    if ((delayWait && !bank.activateDelayReplacement(id))
+        || (reverbWait && !bank.activateReverbReplacement(id))) {
+        if (delayWait) bank.discardDelayReplacement(id);
+        if (reverbWait) bank.discardReverbReplacement(id);
+        result.setProperty("error", "Sampler effect replacement could not be activated");
+        return false;
+    }
+    if (delayWait || reverbWait) {
+        next.revision = 0;
+        pending.active = true;
+        pending.desired = next;
+        pending.waitingDelay = delayWait;
+        pending.waitingReverb = reverbWait;
+        pending.published = false;
+        result.setProperty("queued", true);
+        result.setProperty("chainRevision", static_cast<juce::int64>(samplerSession.samplers[id].fx.revision));
+        result.setProperty("chain", samplerChainValue(samplerSession.samplers[id].fx));
+        return true;
+    }
+    next.revision = ++samplerSession.chainRevision;
+    samplerSession.samplers[id].fx = next;
+    publishSamplerFx();
+    result.setProperty("chainRevision", static_cast<juce::int64>(next.revision));
+    result.setProperty("chain", samplerChainValue(next));
+    return true;
+}
+
 void AionProcessor::publishSamplerControls() {
     // Idempotent batch: every command states an absolute value, so a partial
     // batch is simply replayed by the next service instead of being lost.
@@ -10411,6 +10748,7 @@ void AionProcessor::serviceSamplers() {
     std::lock_guard guard(midiSettingsMutex);
     auto& bank = engine.samplerBank();
     bank.service();
+    serviceSamplerFxReplacements();
     const auto generation = bank.generation();
     if (generation != samplerGeneration) {
         // Prepare retained the immutable clips but stopped every voice and
@@ -10517,8 +10855,42 @@ void AionProcessor::serviceSamplerRetire() {
 
 void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
+    serviceSamplerFxReplacements();
     result.setProperty("samplerCount", static_cast<int>(aion::samplerCapacity));
     result.setProperty("soloId", samplerSession.soloId);
+    {
+        double bpm = latest.sync.settings.bpm;
+        if (!std::isfinite(bpm) || bpm < 30.0 || bpm > 300.0) bpm = 120.0;
+        if (bpm != samplerFullPresetBpm || !samplerFullPresetJson.isArray()) {
+            samplerFullPresetBpm = bpm;
+            const aion::FullPresetCompileInput input{bpm, 1u, aion::ArpVoicing::original};
+            juce::Array<juce::var> entries;
+            for (std::size_t i = 0; i < aion::fullPresetCount(); ++i) {
+                const auto& record = aion::fullPresetAt(i);
+                const auto compiled = aion::compileFullPreset(record.name, input);
+                bool available = compiled.status == aion::FullPresetStatus::ready;
+                std::string_view reason = compiled.reason;
+                if (available && compiled.settings.arp.enabled) {
+                    available = false; reason = "Arp Delay is not supported by samplers";
+                }
+                if (available && compiled.settings.reverb.enabled
+                    && compiled.settings.reverb.engine != aion::ReverbEngine::convolution) {
+                    available = false; reason = "Machine Reverb is not supported by samplers";
+                }
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty("name", juce::String::fromUTF8(
+                    record.name.data(), static_cast<int>(record.name.size())));
+                entry->setProperty("available", available);
+                entry->setProperty("status", available ? "ready"
+                    : (compiled.status == aion::FullPresetStatus::needsDecision ? "needsDecision" : "invalid"));
+                entry->setProperty("reason", juce::String::fromUTF8(
+                    reason.data(), static_cast<int>(reason.size())));
+                entries.add(juce::var(entry));
+            }
+            samplerFullPresetJson = juce::var(entries);
+        }
+        result.setProperty("samplerFullPresets", samplerFullPresetJson);
+    }
     juce::Array<juce::var> list;
     constexpr unsigned peakBins = 64;
     for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
@@ -10574,6 +10946,10 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
         entry->setProperty("clipSampleRate", clipRate);
         entry->setProperty("clipId", static_cast<juce::int64>(clipId));
         entry->setProperty("state", !hasClip ? "empty" : (model.playing ? "playing" : "stopped"));
+        entry->setProperty("signalChain", juce::String::fromUTF8(
+            model.fx.chain.codes.data(), static_cast<int>(model.fx.chain.size)));
+        entry->setProperty("chainRevision", static_cast<juce::int64>(model.fx.revision));
+        entry->setProperty("chain", samplerChainValue(model.fx));
         list.add(juce::var(entry));
     }
     result.setProperty("samplers", list);
@@ -10844,6 +11220,368 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
     }
     auto& model = samplerSession.samplers[id];
     auto& bank = engine.samplerBank();
+    serviceSamplerFxReplacements();
+    if (action == "chainGet" || action == "chainSet" || action == "chainPreset"
+        || action == "chainPresetById" || action == "chainReset" || action == "fullPreset") {
+        if (action == "chainGet") {
+            result.setProperty("chainRevision", static_cast<juce::int64>(model.fx.revision));
+            result.setProperty("chain", samplerChainValue(model.fx));
+            result.setProperty("signalChain", juce::String::fromUTF8(
+                model.fx.chain.codes.data(), static_cast<int>(model.fx.chain.size)));
+            result.setProperty("queued", pendingSamplerFx[id].active);
+            return true;
+        }
+        if (pendingSamplerFx[id].active) {
+            result.setProperty("error", "Wait for the sampler effect replacement");
+            return false;
+        }
+        const auto expected = request.getProperty("expectedRevision", {});
+        if (!expected.isVoid() && (!(expected.isInt() || expected.isInt64())
+                || static_cast<juce::int64>(expected) < 0
+                || static_cast<juce::int64>(expected) != static_cast<juce::int64>(model.fx.revision))) {
+            result.setProperty("error", "Sampler FX changed; retry the edit");
+            return false;
+        }
+        auto next = model.fx;
+        if (action == "chainReset") {
+            next = aion::SamplerFxSettings{};
+        } else if (action == "fullPreset") {
+            const auto nameValue = request.getProperty("name", {});
+            if (!nameValue.isString()) {
+                result.setProperty("error", "Expected factory full preset name"); return false;
+            }
+            const auto nameText = nameValue.toString().toStdString();
+            if (nameText.empty() || nameText.size() > 128) {
+                result.setProperty("error", "Invalid factory full preset name"); return false;
+            }
+            double bpm = latest.sync.settings.bpm;
+            if (!std::isfinite(bpm) || bpm < 30.0 || bpm > 300.0) bpm = 120.0;
+            const aion::FullPresetCompileInput input{bpm, 1u, aion::ArpVoicing::original};
+            const auto compiled = aion::compileFullPreset(nameText, input);
+            if (compiled.status != aion::FullPresetStatus::ready) {
+                result.setProperty("error", juce::String::fromUTF8(
+                    compiled.reason.data(), static_cast<int>(compiled.reason.size())));
+                return false;
+            }
+            if (compiled.settings.arp.enabled) {
+                result.setProperty("error", "Full preset needs Arp Delay, which samplers do not support");
+                return false;
+            }
+            if (compiled.settings.reverb.enabled
+                && compiled.settings.reverb.engine != aion::ReverbEngine::convolution) {
+                result.setProperty("error", "Full preset needs Machine Reverb, which samplers do not support");
+                return false;
+            }
+            next = aion::SamplerFxSettings{};
+            next.chain = compiled.settings.chain;
+            next.equalizer = compiled.settings.eq;
+            next.compressor = compiled.settings.compressor;
+            next.drives = compiled.settings.drives;
+            next.delay = compiled.settings.delay;
+            next.reverb = compiled.settings.reverb;
+            next.reverb.engine = aion::ReverbEngine::convolution;
+            next.dusk = compiled.settings.dusk;
+            next.zigZ = compiled.settings.zigZ;
+            next.griz = compiled.settings.griz;
+            next.reverse = false;
+        } else if (action == "chainSet") {
+            const auto order = request.getProperty("order", {});
+            if (!order.isVoid()) {
+                if (!order.isString() || order.toString().getNumBytesAsUTF8() > 256) {
+                    result.setProperty("error", "Expected bounded chain text"); return false;
+                }
+                const auto text = order.toString().toUpperCase().toStdString();
+                next.chain = text.empty() ? aion::SignalChain{{}, 0} : aion::normalizedSignalChain(text);
+                if (next.chain.size != text.size()) {
+                    result.setProperty("error", "Chain contains an unknown or duplicate letter"); return false;
+                }
+            }
+            const auto effectValue = request.getProperty("effect", {});
+            if (!effectValue.isVoid()) {
+                if (!effectValue.isString()) {
+                    result.setProperty("error", "Expected effect name"); return false;
+                }
+                const auto effect = effectValue.toString();
+                auto enabled = [&](bool& target) {
+                    const auto value = request.getProperty("enabled", {});
+                    if (value.isVoid()) return true;
+                    if (!value.isBool()) return false;
+                    target = static_cast<bool>(value);
+                    return true;
+                };
+                auto presetId = [&](int& target) {
+                    const auto value = request.getProperty("preset", {});
+                    if (value.isVoid()) return true;
+                    if (!value.isInt() || static_cast<int>(value) < 0) return false;
+                    target = static_cast<int>(value);
+                    return true;
+                };
+                auto values = [&](auto& target) {
+                    const auto value = request.getProperty("values", {});
+                    if (value.isVoid()) return true;
+                    if (!value.isArray() || value.size() != static_cast<int>(target.size())) return false;
+                    for (int i = 0; i < value.size(); ++i) {
+                        const auto element = value[i];
+                        if (!(element.isInt() || element.isDouble())) return false;
+                        const double number = static_cast<double>(element);
+                        if (!std::isfinite(number)) return false;
+                        target[static_cast<std::size_t>(i)] =
+                            static_cast<typename std::decay_t<decltype(target)>::value_type>(number);
+                    }
+                    return true;
+                };
+                const auto resetValue = request.getProperty("reset", false);
+                if (!resetValue.isBool()) {
+                    result.setProperty("error", "Expected effect reset boolean"); return false;
+                }
+                const bool reset = static_cast<bool>(resetValue);
+                int preset = 0;
+                if (effect == "reverse") {
+                    if (reset) next.reverse = false;
+                    if (!enabled(next.reverse)) {
+                        result.setProperty("error", "Invalid sampler reverse edit"); return false;
+                    }
+                } else if (effect == "equalizer" || effect == "eq") {
+                    if (reset) { next.equalizer.values = aion::eqDefaults(); next.equalizer.preset = 0; }
+                    if (!enabled(next.equalizer.enabled) || !presetId(preset) || !values(next.equalizer.values)) {
+                        result.setProperty("error", "Invalid equalizer edit"); return false;
+                    }
+                    if (preset) {
+                        if (preset > static_cast<int>(aion::eqPresetNames.size())) {
+                            result.setProperty("error", "Unknown equalizer preset"); return false;
+                        }
+                        next.equalizer.values = aion::eqPresetValues(static_cast<unsigned>(preset));
+                        next.equalizer.preset = static_cast<std::uint8_t>(preset);
+                    } else if (!request.getProperty("values", {}).isVoid()) next.equalizer.preset = 0;
+                    const auto widthValue = request.getProperty("width", {});
+                    if (!widthValue.isVoid()) {
+                        const auto* width = widthValue.getDynamicObject();
+                        if (!width) {
+                            result.setProperty("error", "Expected sampler EQ bandwidth object"); return false;
+                        }
+                        double bandNumber = 0, edge = 0;
+                        if (!droneInteger(width->getProperty("band"), bandNumber)
+                            || bandNumber < 1 || bandNumber > 6
+                            || !droneNumber(width->getProperty("edge"), edge)) {
+                            result.setProperty("error", "Invalid sampler EQ bandwidth edit"); return false;
+                        }
+                        const auto band = static_cast<unsigned>(bandNumber);
+                        const double rate = latest.sampleRate > 0 && std::isfinite(latest.sampleRate)
+                            ? latest.sampleRate : 48000.0;
+                        float q = 0;
+                        if (!aion::eqPeakQ(next.equalizer.values[3 + 3 * (band - 1)], edge, rate, q)) {
+                            result.setProperty("error", "Invalid sampler EQ bandwidth edge"); return false;
+                        }
+                        next.equalizer.values[3 + 3 * (band - 1) + 2] = q;
+                        next.equalizer.preset = 0;
+                    }
+                } else if (effect == "compressor" || effect == "comp") {
+                    if (reset) { next.compressor.values = aion::compressorDefaults(); next.compressor.preset = 0; }
+                    if (!enabled(next.compressor.enabled) || !presetId(preset) || !values(next.compressor.values)) {
+                        result.setProperty("error", "Invalid compressor edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::compressorPreset(static_cast<unsigned>(preset), next.compressor.values)) {
+                            result.setProperty("error", "Unknown compressor preset"); return false;
+                        }
+                        next.compressor.preset = static_cast<std::uint8_t>(preset);
+                    } else if (!request.getProperty("values", {}).isVoid()) next.compressor.preset = 0;
+                } else if (effect == "drive" || effect == "distortion" || effect == "overdrive" || effect == "fuzz") {
+                    unsigned index = 0;
+                    if (effect == "overdrive") index = 1;
+                    else if (effect == "fuzz") index = 2;
+                    else {
+                        const auto indexValue = request.getProperty("index", 0);
+                        if (!indexValue.isInt() || static_cast<int>(indexValue) < 0
+                            || static_cast<int>(indexValue) > 2) {
+                            result.setProperty("error", "Invalid drive index"); return false;
+                        }
+                        index = static_cast<unsigned>(static_cast<int>(indexValue));
+                    }
+                    auto& drive = next.drives[index];
+                    if (reset) {
+                        drive.values = aion::driveDefaults(static_cast<aion::DriveKind>(index)).values;
+                        drive.preset = 0;
+                    }
+                    if (!enabled(drive.enabled) || !presetId(preset) || !values(drive.values)) {
+                        result.setProperty("error", "Invalid drive edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::applyDrivePreset(static_cast<aion::DriveKind>(index), drive,
+                                static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown drive preset"); return false;
+                        }
+                    } else if (!request.getProperty("values", {}).isVoid()) drive.preset = 0;
+                } else if (effect == "dusk") {
+                    if (reset) { next.dusk.values = aion::duskDefaults(); next.dusk.preset = 0; }
+                    if (!enabled(next.dusk.enabled) || !presetId(preset) || !values(next.dusk.values)) {
+                        result.setProperty("error", "Invalid dusk edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::applyDuskPreset(next.dusk, static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown dusk preset"); return false;
+                        }
+                    } else if (!request.getProperty("values", {}).isVoid()) next.dusk.preset = 0;
+                } else if (effect == "zigZ") {
+                    if (reset) { next.zigZ.values = aion::zigZDefaults(); next.zigZ.preset = 0; }
+                    if (!enabled(next.zigZ.enabled) || !presetId(preset) || !values(next.zigZ.values)) {
+                        result.setProperty("error", "Invalid zigZ edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::applyZigZPreset(next.zigZ, static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown zigZ preset"); return false;
+                        }
+                    } else if (!request.getProperty("values", {}).isVoid()) next.zigZ.preset = 0;
+                } else if (effect == "griz") {
+                    if (reset) { next.griz.values = aion::grizDefaults(); next.griz.preset = 0; }
+                    if (!enabled(next.griz.enabled) || !presetId(preset) || !values(next.griz.values)) {
+                        result.setProperty("error", "Invalid griz edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::applyGrizPreset(next.griz, static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown griz preset"); return false;
+                        }
+                    } else if (!request.getProperty("values", {}).isVoid()) next.griz.preset = 0;
+                } else if (effect == "delay") {
+                    if (reset) { next.delay.values = aion::delayDefaults(); next.delay.preset = 0; }
+                    if (!enabled(next.delay.enabled) || !presetId(preset) || !values(next.delay.values)) {
+                        result.setProperty("error", "Invalid delay edit"); return false;
+                    }
+                    if (preset) {
+                        if (!aion::applyDelayPreset(next.delay, static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown delay preset"); return false;
+                        }
+                    } else if (!request.getProperty("values", {}).isVoid()) next.delay.preset = 0;
+                    const auto modeValue = request.getProperty("repeatMode", {});
+                    const auto countValue = request.getProperty("repeatCount", {});
+                    if (!modeValue.isVoid() || !countValue.isVoid()) {
+                        auto mode = next.delay.repeatMode;
+                        unsigned count = next.delay.repeatCount;
+                        if (!modeValue.isVoid()) {
+                            if (modeValue.toString() == "exact") mode = aion::DelayRepeatMode::exact;
+                            else if (modeValue.toString() == "feedback") mode = aion::DelayRepeatMode::feedback;
+                            else { result.setProperty("error", "Unknown delay repeat mode"); return false; }
+                        }
+                        if (!countValue.isVoid()) {
+                            if (!countValue.isInt() || static_cast<int>(countValue) < 1
+                                || static_cast<int>(countValue) > static_cast<int>(aion::delayMaximumRepeats)) {
+                                result.setProperty("error", "Invalid delay repeat count"); return false;
+                            }
+                            count = static_cast<unsigned>(static_cast<int>(countValue));
+                        }
+                        if (!aion::setDelayRepeats(next.delay, mode, count)) {
+                            result.setProperty("error", "Invalid delay repeat settings"); return false;
+                        }
+                    }
+                } else if (effect == "reverb") {
+                    if (reset) {
+                        next.reverb.values = aion::reverbDefaults();
+                        next.reverb.room = aion::ReverbRoom::studio;
+                        next.reverb.preset = 0;
+                        next.reverb.convolutionPreset = 0;
+                        next.reverb.machinePreset = 0;
+                        next.reverb.plate = aion::plateDefaults();
+                        next.reverb.engine = aion::ReverbEngine::convolution;
+                    }
+                    if (!request.getProperty("engine", {}).isVoid()) {
+                        const auto engine = request.getProperty("engine", {});
+                        if (!engine.isString() || engine.toString() != "convolution") {
+                            result.setProperty("error", "Sampler reverb supports convolution engine only");
+                            return false;
+                        }
+                    }
+                    const auto presetValue = request.getProperty("preset", {});
+                    if (!presetValue.isVoid()) {
+                        if (presetValue.isInt()) {
+                            preset = static_cast<int>(presetValue);
+                            if (preset < 1 || preset > static_cast<int>(aion::reverbPresetNames.size())) {
+                                result.setProperty("error", "Unknown reverb preset"); return false;
+                            }
+                        } else if (presetValue.isString()) {
+                            const auto presetText = presetValue.toString().toStdString();
+                            preset = 0;
+                            for (std::size_t i = 0; i < aion::reverbPresetNames.size(); ++i)
+                                if (aion::reverbPresetNames[i] == presetText) {
+                                    preset = static_cast<int>(i) + 1;
+                                    break;
+                                }
+                            if (!preset) {
+                                result.setProperty("error", "Unknown reverb preset"); return false;
+                            }
+                        } else {
+                            result.setProperty("error", "Unknown reverb preset"); return false;
+                        }
+                    }
+                    if (!enabled(next.reverb.enabled)) {
+                        result.setProperty("error", "Invalid reverb edit"); return false;
+                    }
+                    aion::ReverbValues requestedValues{};
+                    const bool valuesPresent = !request.getProperty("values", {}).isVoid();
+                    if (valuesPresent && !values(requestedValues)) {
+                        result.setProperty("error", "Invalid reverb edit"); return false;
+                    }
+                    if (preset) {
+                        // Preset selection owns values, room and both preset identities.
+                        aion::ReverbSettings applied{};
+                        applied.enabled = next.reverb.enabled;
+                        if (!aion::applyReverbPreset(applied, static_cast<unsigned>(preset))) {
+                            result.setProperty("error", "Unknown reverb preset"); return false;
+                        }
+                        applied.preset = static_cast<std::uint8_t>(preset);
+                        applied.convolutionPreset = static_cast<std::uint8_t>(preset);
+                        applied.machinePreset = 0;
+                        applied.plate = aion::plateDefaults();
+                        applied.engine = aion::ReverbEngine::convolution;
+                        next.reverb = applied;
+                    } else if (valuesPresent) {
+                        next.reverb.values = requestedValues;
+                        next.reverb.preset = 0;
+                        next.reverb.convolutionPreset = 0;
+                    }
+                    next.reverb.engine = aion::ReverbEngine::convolution;
+                } else {
+                    result.setProperty("error", "Unknown sampler effect"); return false;
+                }
+            }
+        } else {
+            std::string_view order;
+            if (action == "chainPreset") {
+                const auto name = request.getProperty("preset", {});
+                if (!name.isString()) {
+                    result.setProperty("error", "Expected factory chain preset name"); return false;
+                }
+                const auto* preset = aion::findChainPreset(name.toString().toStdString());
+                if (!preset) {
+                    result.setProperty("error", "Unknown factory chain preset"); return false;
+                }
+                order = preset->order;
+            } else {
+                const auto presetIdValue = request.getProperty("presetId", {});
+                if (!(presetIdValue.isInt() || presetIdValue.isInt64())) {
+                    result.setProperty("error", "Expected chain preset ID"); return false;
+                }
+                const auto number = static_cast<juce::int64>(presetIdValue);
+                if (number < 1 || number > 0xfffffffeLL) {
+                    result.setProperty("error", "Invalid chain preset ID"); return false;
+                }
+                const auto* preset = aion::findUserChainPreset(inputFxLibrary,
+                    static_cast<std::uint32_t>(number));
+                if (!preset) {
+                    result.setProperty("error", "Unknown chain preset"); return false;
+                }
+                order = preset->order;
+            }
+            next.chain = aion::normalizedSignalChain(order);
+            if (next.chain.size != order.size() || next.chain.text() != order) {
+                result.setProperty("error", "Chain preset needs unsupported or duplicate letters");
+                return false;
+            }
+        }
+        if (!aion::validSamplerFxSettings(next)) {
+            result.setProperty("error", "Invalid sampler chain settings"); return false;
+        }
+        return applySamplerFxSettings(id, next, result);
+    }
     if (action == "load") {
         const auto pathValue = request.getProperty("path", {});
         if (!pathValue.isString() || pathValue.toString().isEmpty()) {
@@ -10993,7 +11731,7 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
 void AionProcessor::saveSamplers(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("SamplerState"), nullptr);
     juce::ValueTree root("SamplerState");
-    root.setProperty("version", 1, nullptr);
+    root.setProperty("version", 2, nullptr);
     root.setProperty("count", static_cast<int>(aion::samplerCapacity), nullptr);
     root.setProperty("soloId", samplerSession.soloId, nullptr);
     for (unsigned id = 0; id < aion::samplerCapacity; ++id) {
@@ -11006,6 +11744,7 @@ void AionProcessor::saveSamplers(juce::ValueTree& state) {
         sampler.setProperty("pan", model.pan, nullptr);
         sampler.setProperty("muted", model.muted, nullptr);
         sampler.setProperty("looping", model.looping, nullptr);
+        samplerSaveChain(sampler, model.fx);
         root.appendChild(sampler, nullptr);
     }
     state.appendChild(root, nullptr);
@@ -11021,7 +11760,7 @@ bool AionProcessor::readSamplers(const juce::ValueTree& state, SamplerSession& r
         restored.samplers[id].name = "Sampler " + juce::String(id + 1);
     if (!root.isValid()) return true; // Older state has no native sampler bank.
     double version = 0;
-    if (!droneInteger(root.getProperty("version"), version) || version != 1) return false;
+    if (!droneInteger(root.getProperty("version"), version) || (version != 1 && version != 2)) return false;
     double countNumber = 0;
     if (!droneInteger(root.getProperty("count"), countNumber) || countNumber < 1
         || countNumber > static_cast<double>(aion::samplerCapacity)) return false;
@@ -11067,6 +11806,17 @@ bool AionProcessor::readSamplers(const juce::ValueTree& state, SamplerSession& r
         if (sampler.hasProperty("looping")) {
             if (!droneBoolean(sampler.getProperty("looping"), flag)) return false;
             model.looping = flag;
+        }
+        // Version 2 adds the isolated native FX chain. Older v1 entries keep
+        // the default (empty exact bypass) chain. Any present Chain must be strict.
+        if (version == 1) {
+            if (sampler.getNumChildren() != 0) return false;
+        } else {
+            const auto chain = sampler.getChildWithName("Chain");
+            if (chain.isValid()) {
+                if (sampler.getNumChildren() != 1) return false;
+                if (!samplerReadChain(chain, model.fx)) return false;
+            } else if (sampler.getNumChildren() != 0) return false;
         }
         // Transport is never persisted; a restored sampler starts stopped.
         model.playing = false;

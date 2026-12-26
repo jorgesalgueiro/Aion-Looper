@@ -75,10 +75,16 @@ bool AionProcessor::compressorRequest(const juce::var& request,juce::DynamicObje
     const auto fail=[&](const char* why){result.setProperty("error",why);return false;};
     std::lock_guard guard(midiSettingsMutex);
     const auto action=request.getProperty("action","get").toString();
+    const auto samplerId=request.getProperty("samplerId",{});
     const auto droneId=request.getProperty("droneId",{});
     unsigned track=0;
     auto next=compressorSettings[0];
-    if(!droneId.isVoid()){
+    if(!samplerId.isVoid()){
+        if(!samplerId.isInt()||static_cast<int>(samplerId)<0
+            ||static_cast<unsigned>(static_cast<int>(samplerId))>=aion::samplerCapacity
+            ||(action!="get"&&action!="curve"))return fail("Invalid sampler Compressor read target");
+        next=samplerSession.samplers[static_cast<unsigned>(static_cast<int>(samplerId))].fx.compressor;
+    }else if(!droneId.isVoid()){
         if(!droneId.isInt()||static_cast<int>(droneId)<0||static_cast<unsigned>(static_cast<int>(droneId))>=droneSession.count
             ||(action!="get"&&action!="curve"))return fail("Invalid drone Compressor read target");
         next=droneSession.drones[static_cast<unsigned>(static_cast<int>(droneId))].render.fx.compressor;

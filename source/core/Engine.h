@@ -299,6 +299,7 @@ public:
     // Message-owned sampler foundation: clip storage, bounded commands and the
     // audio-published adoption bookkeeping share one owner.
     SamplerBank& samplerBank() noexcept {return *samplers;}
+    void publishSamplerFx(const SamplerBank::FxBank& settings) noexcept {samplers->publishFx(settings);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}

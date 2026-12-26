@@ -544,13 +544,16 @@ sibling stems `<master-base>.sampler<samplerId>-dry.wav` and
 (0..9). `masterRecordStems`/`stems` appends `{samplerId, tap, path}` entries after
 drone entries, and all files join the same exact take frame range, hard cut and
 complete transactional overwrite/failure/rollback/cleanup set. Sampler stems
-reuse the existing native sampler voice pass: the sampler has no native FX chain,
-so DRY and WET are an identical per-track source-bus pair captured after clip
-interpolation/rate/loop/start and before gain ramp/volume/pan/mute/solo. Sampler
-volume, pan, mute and solo remain live-output controls and still write full-length
-unaffected source stems, matching the loop/input remixable-stem contract. EXP ALL
-beyond these sampler tracks and hosted instrument tracks, mastering/normalization,
-`.trk` replay, a common multi-export timeline and physical device/listening checks
+reuse the existing native sampler voice pass. DRY is the pre-FX per-track source
+bus after clip interpolation/rate/loop/start and the non-destructive chain
+Reverse flag, before the per-track FX chain and before gain ramp/volume/pan/
+mute/solo. WET is the actual post-FX output before that same gain/pan/mute/solo
+stage, so present sampler effects produce distinct aligned DRY/WET pairs while
+an empty chain remains the exact source-bus pair. Sampler volume, pan, mute and
+solo remain live-output controls and still write full-length unaffected source
+stems, matching the loop/input remixable-stem contract. EXP ALL beyond these
+sampler tracks and hosted instrument tracks, mastering/normalization, `.trk`
+replay, a common multi-export timeline and physical device/listening checks
 remain separate.
 
 ### Native drone dry/wet WAV export
@@ -676,9 +679,11 @@ python tools/aion.py loop undoGlobal
 python tools/aion.py loop redoGlobal
 ```
 
-Unported drone/sampler/tracker/FX and remaining persistence/routing features are
-not implemented by the CLI. Unknown operations are rejected. Newly ported
-features must extend the shared native command layer and CLI coverage together.
+Unported tracker and remaining routing/mastering features are not implemented
+by the CLI. Sampler tracks and their regular FX chain, InputId 0, loop FX and
+drone synth/export share the native command layer described above. Unknown
+operations are rejected. Newly ported features must extend the shared native
+command layer and CLI coverage together.
 
 ## Results and transport
 
@@ -1051,26 +1056,75 @@ CLI reports its error unchanged, never success. The read-only input
 `equalizer`/`compressor` `action:"curve"` request still has no dedicated CLI
 surface; use `request` for it. Loop FX commands are unchanged.
 
+### Native sampler FX chains and chain presets
+
+Each of the ten stable samplers owns an isolated regular FX chain in the
+`sampler` operation. `chainGet` returns `chainRevision` and the canonical
+`chain` object; `chainSet` accepts `order` (bounded chain routing text),
+`effect` plus shared panel edit fields (`enabled`, `preset`, `values`, `reset`,
+`width` for EQ bandwidth, `repeatMode`/`repeatCount` for Delay), and optional
+`expectedRevision`. `chainPreset` recalls a factory chain order;
+`chainPresetById` recalls a shared user chain preset by stable ID; `chainReset`
+returns the exact empty bypass chain; `fullPreset` applies a compatible factory
+full preset's complete FX state atomically. Unknown/duplicate letters, malformed
+fields, conflicting revisions, unsupported full presets (for example requiring
+Arp or Machine Reverb) and invalid effect edits reject without changing the
+previous chain or PCM. Chain order letters A/V/H are preserved as unavailable
+metadata positions, never silently dropped; the native sampler processes
+Q/C/T/F/O/D/B/K/Z/G through the shared loop effect kernels. `reverse` is a
+non-destructive pre-FX source toggle and remains independent of the destructive
+sample-clip `reverse` transform. Delay exact-repeat/shape changes and Reverb
+preset/shape changes prepare replacement storage off the audio callback and
+commit through a bounded handoff, while normal live edits apply on the next
+coherent audio snapshot. `SamplerState` version 2 persists the chain; older v1
+projects load with the empty exact-bypass chain. GUI sampler cards expose the
+same FX button, FULL PRESET, CHAIN PRESET, editable chain field, colored
+hyperlinks and bypass checkboxes plus named per-sampler Effects Controls tabs
+and back-to-source navigation as regular loop tracks, with sampler targets and
+presets isolated from loops, inputs and drones.
+
+Use the current `generation` from `status` (the development CLI adds it
+automatically; the snippets below show the equivalent native operations):
+
+```sh
+python tools/aion.py sampler chain 0 get
+python tools/aion.py sampler chain 0 set QCDB
+python tools/aion.py sampler fx 0 equalizer --on --preset 1
+python tools/aion.py sampler fx 0 reverse --on
+python tools/aion.py sampler fx 0 delay --on --preset 1 --repeat-mode exact --repeat-count 5
+python tools/aion.py sampler fx 0 reverb --on --preset hall
+python tools/aion.py sampler chain 0 preset "Master Glue"
+python tools/aion.py sampler chain 0 full "Init / Clean"
+python tools/aion.py sampler chain 0 reset
+python tools/aion.py chainpreset save --name "Sampler QCG" --sampler 0
+python tools/aion.py chainpreset apply --preset-id 1 --sampler 0
+```
+
 ### Shared user chain presets
 
-Order-only chain presets are shared by loop chains and InputId 0. Recall keeps
-each matching placement's settings and only changes order; it never enables an
-effect, loads parameters or edits PCM/transport.
+Order-only chain presets are shared by loop chains, InputId 0 and the native
+sampler chains. Recall keeps each matching placement's settings and only changes
+order; it never enables an effect, loads parameters or edits PCM/transport.
 
 ```sh
 python tools/aion.py chainpreset list
 python tools/aion.py chainpreset save --name "Verse QD"
 python tools/aion.py chainpreset save --name "Loop CQ" --track 2
+python tools/aion.py chainpreset save --name "Sampler QCG" --sampler 0
 python tools/aion.py chainpreset apply --preset-id 1
 python tools/aion.py chainpreset apply --preset-id 1 --track 2
+python tools/aion.py chainpreset apply --preset-id 1 --sampler 0
 python tools/aion.py chainpreset rename --preset-id 1 --name "Verse Renamed"
 python tools/aion.py chainpreset duplicate --preset-id 1 --name "Verse Copy"
 python tools/aion.py chainpreset move --preset-id 1 --direction up
 python tools/aion.py chainpreset delete --preset-id 1
 ```
 
-Without `--track`, save/apply use InputId 0 (the input FX owner); with
-`--track 1..20` they use that loop's signal chain. Unsupported letters,
-repeat letters on a loop, more than four input placements and malformed or
-duplicate requests are rejected by the native owner without changing the
-previous library or chain order.
+Without `--track` or `--sampler`, save/apply use InputId 0 (the input FX owner);
+with `--track 1..20` they use that loop's signal chain; with `--sampler 0..9`
+they use that sampler's isolated chain. Unsupported letters, repeat letters on a
+loop, more than four input placements and malformed or duplicate requests are
+rejected by the native owner without changing the previous library or chain
+order. Sampler chain presets containing letters the sampler does not render are
+listed but marked unavailable in its selector; saved metadata positions remain
+canonical.

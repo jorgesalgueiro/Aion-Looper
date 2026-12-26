@@ -745,15 +745,16 @@ and physical-device checks are not established by software regressions.
   entries. Saved/recording status text reports the sampler stem count.
 - Sampler stems derive from the existing audio-owned `SamplerBank` voice pass in
   the same callback frames as the performed master, input, loop and drone stems;
-  no second DSP graph, render pass or background recorder is added. The native
-  sampler has no FX chain, so the documented policy is a source-bus pair: DRY
-  and WET both capture the per-track source bus after clip interpolation/rate/
-  loop/start and before the existing 20 ms gain ramp, volume, pan, mute and solo
-  stage. Because there is no sampler FX chain they are sample-identical; live
-  sampler volume/pan/mute/solo remain audible on the performed master only, and a
-  muted or solo-excluded active sampler still writes full-length raw stems,
-  preserving live playback and the approved remixable-stem contract. No live
-  sound, saved schema/IDs, state or isolated sampler export behavior changed.
+  no second DSP graph, render pass or background recorder is added. DRY is the
+  pre-FX per-track source bus after clip interpolation/rate/loop/start and the
+  non-destructive chain Reverse flag; WET is the actual post-FX output of the
+  sampler's isolated regular effect chain (shared Q/C/T/F/O/D/B/K/Z/G kernels).
+  Both taps remain before the existing 20 ms gain ramp, volume, pan, mute and solo
+  stage. With an empty chain DRY and WET are exact source-identical; with FX
+  present WET carries the processed chain output while DRY preserves the source.
+  Live sampler volume/pan/mute/solo remain audible on the performed master only,
+  and a muted or solo-excluded active sampler still writes full-length raw stems,
+  preserving live playback and the approved remixable-stem contract.
 - Sampler stems join the complete temporary write, header finalize, overwrite
   backup, atomic publish, rollback and failure/cancel/device-release cleanup set
   with master, input, loop and drone stems. Existing derived sampler stem

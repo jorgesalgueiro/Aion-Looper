@@ -470,6 +470,16 @@ const effectColors = {
                     <button type="button" class="small sampler-transform-button" data-sampler-reverse="${id}" ${disabled}>REVERSE</button>
                     <button type="button" class="small sampler-transform-button" data-sampler-normalize="${id}" ${disabled}>NORMALIZE</button>
                 </div>
+                <div class="loop-track-fx-toolbar sampler-fx-toolbar" data-sampler-fx-toolbar="${id}">
+                    <div class="loop-track-fx-group">
+                        <button type="button" class="small" data-sampler-fx-open="${id}" title="Go to Sampler FX Controls">FX</button>
+                        <select data-sampler-full-preset="${id}" aria-label="Load Complete Sampler FX Preset" title="Load Complete Sampler FX Preset"><option value="">FULL PRESET</option></select>
+                        <select data-sampler-chain-preset="${id}" aria-label="Apply Sampler FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select>
+                        <input type="text" data-sampler-chain="${id}" maxlength="256" value="${escape(String(sampler.signalChain ?? ''))}" aria-label="Sampler FX Chain" title="Manual FX Chain — Q/C/T/F/O/D/B/K/Z/G available; unsupported positions stay metadata" placeholder="QCATFODBVKZG">
+                        <a href="#mod-sync" class="mixin-link" data-sampler-mixin-link="${id}">mixin time: 2s</a>
+                    </div>
+                    <span class="input-fx-links loop-track-fx-group" data-sampler-fx-links="${id}" role="group" aria-label="Sampler ${id + 1} effect toggles"></span>
+                </div>
             </div>
         </article>`;
     }).join('');

@@ -946,9 +946,11 @@ def main(argv=None):
     chain_preset_save = chain_preset_commands.add_parser('save', help='Save a current chain order under a new name')
     chain_preset_save.add_argument('--name', required=True)
     chain_preset_save.add_argument('--track', type=track, help='Save this loop chain instead of InputId 0')
+    chain_preset_save.add_argument('--sampler', type=int, help='Save this sampler chain instead of InputId 0')
     chain_preset_apply = chain_preset_commands.add_parser('apply', help='Recall a chain preset order only')
     chain_preset_apply.add_argument('--preset-id', type=int, required=True)
     chain_preset_apply.add_argument('--track', type=track, help='Apply to this loop instead of InputId 0')
+    chain_preset_apply.add_argument('--sampler', type=int, help='Apply to this sampler instead of InputId 0')
     chain_preset_rename = chain_preset_commands.add_parser('rename', help='Rename a chain preset')
     chain_preset_rename.add_argument('--preset-id', type=int, required=True)
     chain_preset_rename.add_argument('--name', required=True)
@@ -1073,7 +1075,7 @@ def main(argv=None):
     master_commands.add_parser('stop', help='Stop and finalize the current master take')
     master_commands.add_parser('status', help='Report the current master-recording state')
     sampler = commands.add_parser('sampler',
-        help='Native sampler tracks: load a WAV, play/stop, reverse/normalize, loop/speed/volume/pan/mute/solo/name')
+        help='Native sampler tracks: load/play/stop, destructive reverse/normalize, mixer controls, isolated regular FX chain and presets')
     sampler_commands = sampler.add_subparsers(dest='sampler_action', required=True)
     sampler_get = sampler_commands.add_parser('get', help='Report every sampler track')
     sampler_get.add_argument('id', nargs='?', type=int)
@@ -1103,6 +1105,28 @@ def main(argv=None):
         sampler_entry.add_argument('id', type=int)
         sampler_entry.add_argument('value')
     sampler_commands.add_parser('stopall', help='Stop every sampler')
+    sampler_chain = sampler_commands.add_parser('chain',
+        help='Read or edit the isolated regular FX chain on one sampler')
+    sampler_chain.add_argument('id', type=int)
+    sampler_chain.add_argument('action',
+        choices=('get', 'set', 'preset', 'preset-id', 'reset', 'full'))
+    sampler_chain.add_argument('value', nargs='?')
+    sampler_fx = sampler_commands.add_parser('fx',
+        help='Edit one sampler regular effect (including non-destructive chain Reverse)')
+    sampler_fx.add_argument('id', type=int)
+    sampler_fx.add_argument('effect',
+        choices=('reverse', 'equalizer', 'compressor', 'distortion', 'overdrive',
+                 'fuzz', 'delay', 'reverb', 'dusk', 'zigZ', 'griz'))
+    sampler_fx.add_argument('--on', dest='enabled', action='store_const', const=True, default=None,
+        help='Enable the target effect (boolean flag, takes no value)')
+    sampler_fx.add_argument('--off', dest='enabled', action='store_const', const=False,
+        help='Disable the target effect')
+    sampler_fx.add_argument('--preset')
+    sampler_fx.add_argument('--values', help='JSON array of effect values in native order')
+    sampler_fx.add_argument('--repeat-mode', choices=('feedback', 'exact'))
+    sampler_fx.add_argument('--repeat-count', type=int)
+    sampler_fx.add_argument('--reset', action='store_true')
+    sampler_fx.add_argument('--engine', choices=('convolution',))
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     project = commands.add_parser('project',
@@ -1460,12 +1484,23 @@ def main(argv=None):
             if action == 'save':
                 request = {'operation': 'mixer', 'action': 'saveChainPreset',
                            'name': args.name, 'generation': generation}
-                if args.track is None:
+                if args.sampler is not None:
+                    if args.track is not None:
+                        raise ValueError('chainpreset save accepts --track or --sampler, not both')
+                    request.update(target='sampler', samplerId=args.sampler)
+                elif args.track is None:
                     request['inputId'] = 0
                 else:
                     request.update(target='loop', track=args.track)
             elif action == 'apply':
-                if args.track is None:
+                if args.sampler is not None:
+                    if args.track is not None:
+                        raise ValueError('chainpreset apply accepts --track or --sampler, not both')
+                    request = {'operation': 'sampler', 'action': 'chainPresetById',
+                               'id': args.sampler, 'presetId': args.preset_id,
+                               'generation': generation,
+                               'expiresAt': int(time.time() * 1000) + 4000}
+                elif args.track is None:
                     request = {'operation': 'mixer', 'action': 'applyUserChainPreset',
                                'inputId': 0, 'presetId': args.preset_id,
                                'generation': generation}
@@ -1581,6 +1616,63 @@ def main(argv=None):
         if action == 'get':
             if args.id is not None:
                 request['id'] = args.id
+        elif action == 'chain':
+            request['id'] = args.id
+            chain_action = args.action
+            if chain_action == 'get':
+                request['action'] = 'chainGet'
+            elif chain_action == 'set':
+                if args.value is None:
+                    raise ValueError('sampler chain set requires an order')
+                request['action'] = 'chainSet'
+                request['order'] = args.value
+            elif chain_action == 'preset':
+                if not args.value:
+                    raise ValueError('sampler chain preset requires a name')
+                request['action'] = 'chainPreset'
+                request['preset'] = args.value
+            elif chain_action == 'preset-id':
+                if args.value is None:
+                    raise ValueError('sampler chain preset-id requires a preset ID')
+                request['action'] = 'chainPresetById'
+                request['presetId'] = int(args.value)
+            elif chain_action == 'reset':
+                request['action'] = 'chainReset'
+            else:
+                if not args.value:
+                    raise ValueError('sampler chain full requires a factory preset name')
+                request['action'] = 'fullPreset'
+                request['name'] = args.value
+        elif action == 'fx':
+            request['id'] = args.id
+            request['action'] = 'chainSet'
+            request['effect'] = args.effect
+            if args.enabled is not None:
+                request['enabled'] = args.enabled
+            if args.preset is not None:
+                if args.effect == 'reverb':
+                    request['preset'] = args.preset
+                else:
+                    try:
+                        preset = int(args.preset)
+                    except ValueError:
+                        raise ValueError('sampler fx --preset must be an integer for ' + args.effect)
+                    if preset < 0:
+                        raise ValueError('sampler fx --preset must be a non-negative integer')
+                    request['preset'] = preset
+            if args.values is not None:
+                values = json.loads(args.values)
+                if not isinstance(values, list):
+                    raise ValueError('sampler fx --values must be a JSON array')
+                request['values'] = values
+            if args.repeat_mode is not None:
+                request['repeatMode'] = args.repeat_mode
+            if args.repeat_count is not None:
+                request['repeatCount'] = args.repeat_count
+            if args.reset:
+                request['reset'] = True
+            if args.engine is not None:
+                request['engine'] = args.engine
         elif action != 'stopall':
             request['id'] = args.id
             if action == 'load':
