@@ -1127,6 +1127,46 @@ def main(argv=None):
     sampler_fx.add_argument('--repeat-count', type=int)
     sampler_fx.add_argument('--reset', action='store_true')
     sampler_fx.add_argument('--engine', choices=('convolution',))
+    tracker = commands.add_parser('tracker', help='Native loop-target tracker song, editing and transport')
+    tracker_commands = tracker.add_subparsers(dest='tracker_action', required=True)
+    tracker_commands.add_parser('status', help='Report playback row/pattern and song revision')
+    tracker_commands.add_parser('get', help='Read the complete tracker song')
+    tracker_play = tracker_commands.add_parser('play', help='Start pattern or playlist playback on the native sample clock')
+    tracker_play.add_argument('--mode', choices=('song', 'pattern'))
+    tracker_play.add_argument('--pattern', type=int, help='Pattern index to select before playing')
+    tracker_play.add_argument('--row', type=int, help='Starting row (default resumes retained cursor)')
+    tracker_play.add_argument('--playlist-index', type=int, help='Starting playlist position in song mode (default resumes retained cursor)')
+    tracker_commands.add_parser('stop', help='Stop tracker scheduling and reset its row/playlist position without touching loop audio')
+    tracker_commands.add_parser('pause', help='Pause tracker scheduling at its next row without touching loop audio')
+    tracker_commands.add_parser('clear', help='Reset the tracker song to one empty pattern')
+    tracker_mode = tracker_commands.add_parser('mode', help='Select song or pattern playback mode')
+    tracker_mode.add_argument('mode', choices=('song', 'pattern'))
+    tracker_select = tracker_commands.add_parser('select', help='Select the pattern shown/played in pattern mode')
+    tracker_select.add_argument('index', type=int)
+    tracker_playlist = tracker_commands.add_parser('playlist', help='Replace the playlist, e.g. 0,1,2')
+    tracker_playlist.add_argument('values', help='Comma or space separated pattern indices')
+    tracker_set = tracker_commands.add_parser('set', help='Create or replace one complete pattern')
+    tracker_set.add_argument('index', type=int)
+    tracker_set.add_argument('--rows', type=int, default=16)
+    tracker_set.add_argument('--data', type=strict_json,
+        help='Cell object like {"0_0":"ON"} or a compact rows*20 string of .NFMUL codes')
+    tracker_cell = tracker_commands.add_parser('cell', help='Set one loop-target cell')
+    tracker_cell.add_argument('pattern', type=int); tracker_cell.add_argument('row', type=int)
+    tracker_cell.add_argument('column', type=int); tracker_cell.add_argument('command')
+    tracker_clear_cell = tracker_commands.add_parser('clear-cell', help='Clear one loop-target cell')
+    tracker_clear_cell.add_argument('pattern', type=int); tracker_clear_cell.add_argument('row', type=int)
+    tracker_clear_cell.add_argument('column', type=int)
+    tracker_add = tracker_commands.add_parser('add', help='Append an empty 16-row pattern')
+    tracker_clone = tracker_commands.add_parser('clone', help='Clone a pattern at the end')
+    tracker_clone.add_argument('index', type=int)
+    tracker_delete = tracker_commands.add_parser('delete', help='Delete a pattern and remap the playlist')
+    tracker_delete.add_argument('index', type=int)
+    tracker_add_row = tracker_commands.add_parser('add-row', help='Append one row to a pattern')
+    tracker_add_row.add_argument('index', type=int)
+    tracker_save = tracker_commands.add_parser('save', help='Write the original .trk JSON schema to a file')
+    tracker_save.add_argument('path')
+    tracker_load = tracker_commands.add_parser('load', help='Import an original .trk JSON song file')
+    tracker_load.add_argument('path')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     project = commands.add_parser('project',
@@ -1267,6 +1307,56 @@ def main(argv=None):
         request = {'operation': 'loadLoop', 'track': args.track,
                    'path': str(Path(args.path).resolve()), 'generation': status['generation'],
                    'clearEpoch': target['clearEpoch'], 'expiresAt': int(time.time() * 1000) + 4000}
+    elif args.command == 'tracker':
+        action = args.tracker_action
+        if action == 'save':
+            reply = invoke(endpoint, {'operation': 'tracker', 'action': 'save'})
+            if reply.get('ok') and isinstance(reply.get('song'), dict):
+                path = Path(args.path).expanduser()
+                path.write_text(json.dumps(reply['song'], indent=2), encoding='utf-8')
+                return {'ok': True, 'command': 'tracker save', 'path': str(path),
+                        'patterns': len(reply['song'].get('patterns') or []),
+                        'playlist': reply['song'].get('playlist')}
+            return reply
+        if action == 'load':
+            path = Path(args.path).expanduser()
+            data = strict_json(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict):
+                raise ValueError('tracker load requires a .trk JSON object')
+            reply = invoke(endpoint, {'operation': 'tracker', 'action': 'load', 'song': data})
+            if not reply.get('ok'):
+                raise ValueError(reply.get('error') or 'Invalid tracker song file')
+            return reply
+        request = {'operation': 'tracker', 'action': action}
+        if action == 'play':
+            for key, value in (('mode', args.mode), ('pattern', args.pattern),
+                               ('row', args.row), ('playlistIndex', args.playlist_index)):
+                if value is not None:
+                    request[key] = value
+        elif action == 'mode':
+            request.update(action='setMode', mode=args.mode)
+        elif action == 'select':
+            request.update(action='selectPattern', index=args.index)
+        elif action == 'playlist':
+            request.update(action='setPlaylist',
+                           playlist=[int(part) for part in re.split(r'[,\s]+', args.values.strip()) if part])
+        elif action == 'set':
+            request.update(action='setPattern', index=args.index, rows=args.rows)
+            if args.data is not None:
+                request['data'] = args.data
+        elif action in ('cell', 'clear-cell'):
+            request.update(action='setCell' if action == 'cell' else 'clearCell',
+                           pattern=args.pattern, row=args.row, column=args.column)
+            if action == 'cell':
+                request['command'] = args.command
+        elif action == 'add':
+            request['action'] = 'addPattern'
+        elif action == 'clone':
+            request.update(action='clonePattern', index=args.index)
+        elif action == 'delete':
+            request.update(action='deletePattern', index=args.index)
+        elif action == 'add-row':
+            request.update(action='addRow', index=args.index)
     elif args.command in ('loop', 'export'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):

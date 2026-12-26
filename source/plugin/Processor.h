@@ -444,6 +444,11 @@ public:
         noteProjectAutosaveDirty();projectAutosaveNotBefore=0;
     }
     unsigned projectAutosaveAttemptsForTest() const noexcept {return projectAutosaveAttempts;}
+    std::uint64_t projectOpenEditRevisionForTest() const noexcept {return engine.projectOpenEditRevision();}
+    // Message-only deterministic audio interleave seam for native tracker load.
+    void setTrackerLoadDispatchHookForTest(std::function<void()> hook) {
+        trackerLoadDispatchHook=std::move(hook);
+    }
     unsigned projectAutosaveDeferredForTest() const noexcept {return projectAutosaveDeferred;}
     bool projectAutosaveActiveForTest() const noexcept {
         return projectAutosaveState==ProjectAutosaveState::capturing
@@ -855,7 +860,8 @@ private:
     std::array<ProjectOpenBarrier,projectOpenBarrierCapacity> projectOpenBarriers{};
     std::size_t projectOpenBarrierCount=0;
     std::function<void()> projectOpenBarrierDispatchHook; // Message-only deterministic audio interleave seam.
-    bool dispatchLoopBarrier(aion::LoopAction,std::uint32_t,std::uint32_t,std::uint32_t,float);
+    std::function<void()> trackerLoadDispatchHook; // Message-only deterministic audio interleave seam.
+    bool dispatchLoopBarrier(aion::LoopAction,std::uint32_t,std::uint32_t,std::uint32_t,float,bool preserveTracker=false);
     bool dispatchAndOwnProjectOpenBarrier(ProjectOpenBarrier);
     bool queueProjectOpenBarrier(const ProjectOpenBarrier&);
     bool flushProjectOpenBarriers(bool includeAfterAdoption);
@@ -891,7 +897,7 @@ private:
     void abortProjectOpen(const juce::String&);
     void noteProjectOpenEdit() noexcept {engine.noteProjectOpenEdit();}
     static bool projectOpenReadOnlyRequest(const juce::String& operation,const juce::String& action);
-    static bool projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action);
+    bool projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action,const juce::var& request);
     bool adoptProjectOpenMessageState();
     bool submitProjectOpenEffects();
     void drainProjectOpenBank();
@@ -1510,6 +1516,19 @@ public:
         std::uint32_t chainRevision=0;
     };
 
+    // Message-owned native tracker song (guarded by midiSettingsMutex, since
+    // host-thread state restores replace it). Playback is driven by the Engine's
+    // sample clock; this session is the editable source and saved state.
+    struct TrackerSession {
+        aion::TrackerSong song;
+        bool songMode=true;
+        unsigned selectedPattern=0;
+        std::uint32_t revision=0;
+        // Monotonic native restore/content generation, never persisted. Project
+        // and host restores can reuse the archived revision with different cells;
+        // the frontend status key compares this epoch to refresh the grid.
+        std::uint32_t contentEpoch=0;
+    };
     struct ProjectOpenStaged {
         EqBank eq{};
         CompressorBank compressors{};
@@ -1528,6 +1547,7 @@ public:
         DroneSession drone{};
         SamplerSession sampler{};
         SamplerArchive samplerClips{};
+        TrackerSession tracker{};
         RestoredFullPreset intent{};
         aion::LoopBank::EffectsBank effects{};
         aion::LoopBank::ArpBank arpRender{};
@@ -1645,5 +1665,13 @@ private:
     void saveSamplers(juce::ValueTree&);
     static bool readSamplers(const juce::ValueTree&,SamplerSession&);
     void serviceSamplers();
+    // Native tracker: message-owned bounded song, sample-clock playback in Engine.
+    TrackerSession trackerSession;
+    bool publishTrackers();
+    juce::var trackerStatusValue(const aion::TrackerView&) const;
+    juce::var trackerSongValue() const;
+    bool trackerRequest(const juce::var&,juce::DynamicObject&,const aion::TrackerView&);
+    void saveTracker(juce::ValueTree&);
+    static bool readTracker(const juce::ValueTree&,TrackerSession&);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AionProcessor)
 };

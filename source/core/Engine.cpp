@@ -56,7 +56,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
     else (void) loops.apply(LoopAction::stopAll, 0);
-    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);inputMixer.prepare(rate);drones->prepare(rate);samplers->prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
+    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);trackerPlayback->prepare(rate,generation());countIn.prepare(rate);inputMixer.prepare(rate);drones->prepare(rate);samplers->prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
     // Prepared bounded recorder storage: several seconds of unread performed mix
     // plus a hard per-take limit. Allocated only here, never in the callback.
     {
@@ -89,6 +89,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     clearRequestReceipts.fill(0);
     transport={};
     callbackClock={};
+    trackerPlayback->cancel();
     outputLatency=validatedOutputLatency(reportedOutputLatency,rate);
     frame = 0; gain = target = increment = renderedMasterPeak = 0.0f; remaining = 0;
     afxScheduleFrame.store(0,std::memory_order_release);
@@ -179,9 +180,10 @@ bool Engine::applyMidi(LoopAction action,std::uint32_t track,double value) noexc
     }
     return applyLoop(action,track,value);
 }
-bool Engine::applyLoop(LoopAction action,std::uint32_t track,double value) noexcept {
+bool Engine::applyLoop(LoopAction action,std::uint32_t track,double value,bool preserveTracker) noexcept {
     const bool ok=action==LoopAction::startDelay?loops.setStartDelay(track,value):action==LoopAction::clearMergedSource?loops.clearMergedSource(track,value):loops.apply(action,track,static_cast<float>(value));
     if(!ok)return false;
+    if((action==LoopAction::stopAll||action==LoopAction::clearAll)&&!preserveTracker)trackerPlayback->cancelAll();
     if(action==LoopAction::stopAll||action==LoopAction::clearAll){cancelArpPreparation();cancelStaleArpPreparations();}
     else if(action==LoopAction::clear){cancelArpPreparation(track);cancelStaleArpPreparations();}
     else if(action==LoopAction::clearMergedSource)cancelStaleArpPreparations();
@@ -223,7 +225,16 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     cancelStaleDelayEdits();
     cancelStaleReverbEdits();
     cancelStaleReverbBank();
+    const auto projectOpenEpochBefore=loops.projectOpenEpochValue();
     loops.beginBlock();
+    if(loops.projectOpenEpochValue()!=projectOpenEpochBefore){
+        // Audio-owned cancellation fence for an accepted project install: even
+        // a direct Engine caller cannot execute old tracker rows against the new
+        // clips before message adoption. Queued starts are rejected too.
+        trackerPlayback->requestStop();
+        trackerPlayback->cancel(true);
+    }
+    trackerPlayback->beginBlock(frame,loops);
     inputMixer.begin();
     serviceAfxInstall();
     serviceArpPreparations();
@@ -275,6 +286,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     // A host flush may carry a start/stop at the current sample boundary.
     if(frames==0)masterRecorder.applyRequests(frame,generation());
     for (int i = 0; i < frames; ++i, ++frame) {
+        trackerPlayback->tick(frame,loops,this,&Engine::applyTrackerEvent);
         masterRecorder.applyRequests(frame,generation());
         if (!hasPending) hasPending = commands.pop(pending);
         while (hasPending && pending.frame <= frame && applied < 128) {
@@ -349,7 +361,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       ?loops.setZigZ(pendingLoop.track,pendingLoop.zigZ,pendingLoop.requestId,pendingLoop.zigZClearEpoch,pendingLoop.zigZCheckEpoch,pendingLoop.zigZMidi,pendingLoop.zigZMask)
                       :pendingLoop.action==LoopAction::griz
                       ?loops.setGriz(pendingLoop.track,pendingLoop.griz,pendingLoop.requestId,pendingLoop.grizClearEpoch,pendingLoop.grizCheckEpoch,pendingLoop.grizMidi,pendingLoop.grizMask)
-                      :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value)));
+                      :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value,pendingLoop.preserveTracker)));
                 // A durable clear/clearAll receipt names the exact command that
                 // was applied. Rejected, unrelated, telemetry or panic commands
                 // never advance it, so admission alone cannot fake ownership.
@@ -495,7 +507,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts,inputMixer.view(),inputMixer.inputMeterReading(),inputMixer.recordMeterReading()});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,trackerPlayback->view(),lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts,inputMixer.view(),inputMixer.inputMeterReading(),inputMixer.recordMeterReading()});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

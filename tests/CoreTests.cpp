@@ -1,5 +1,6 @@
 #include "core/Engine.h"
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -382,6 +383,744 @@ static void droneTests() {
     }
     std::cout<<"PASS: drone tuning, audible stereo synthesis, noise/LFO controls, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
+static void trackerEnginePcmTests() {
+    using namespace aion;
+    for (const int block : {64, 128}) {
+        auto engineStorage = std::make_unique<Engine>();
+        Engine& engine = *engineStorage;
+        const double rate = 8000.0;
+        engine.prepare(rate, 16384);
+        engine.setMonitoring(false);
+        engine.setAutoPlay(false);
+        engine.configureSync({SyncMode::off, 999, 1, 1, 1, false, false});
+        check(engine.enqueue({0, 1.0f}), "Tracker Engine fixture master gain");
+        unsigned requestId = 0;
+        const auto command = [&](LoopAction action, unsigned track, double value = 0.0) {
+            check(engine.enqueueLoop({action, track, ++requestId, engine.generation(), 0, value}),
+                  "Tracker Engine command admission");
+        };
+        EngineView latest{};
+        const auto runBlock = [&](const float* inLeft, const float* inRight, int frames, bool nonRealtime,
+                                  std::vector<Stereo>* sink, std::size_t base) {
+            std::vector<float> left(static_cast<std::size_t>(frames)), right(static_cast<std::size_t>(frames));
+            for (int i = 0; i < frames; ++i) {
+                left[static_cast<std::size_t>(i)] = inLeft ? inLeft[i] : 0.0f;
+                right[static_cast<std::size_t>(i)] = inRight ? inRight[i] : 0.0f;
+            }
+            float* channels[] = {left.data(), right.data()};
+            const auto allocationsBefore = allocations.load();
+            watch = true;
+            engine.process(channels, 2, frames, {}, nonRealtime);
+            watch = false;
+            check(allocations.load() == allocationsBefore, "Tracker Engine callback performs zero new/delete");
+            EngineView view{};
+            while (engine.popView(view)) latest = view;
+            if (sink) for (int i = 0; i < frames; ++i)
+                (*sink)[base + static_cast<std::size_t>(i)] = {left[static_cast<std::size_t>(i)], right[static_cast<std::size_t>(i)]};
+        };
+        std::vector<Stereo> scratch(256);
+        for (int offset = 0; offset < 256; offset += block) runBlock(nullptr, nullptr, block, false, &scratch, static_cast<std::size_t>(offset));
+        // Deterministic stereo clip: distinct channels and non-zero first sample.
+        std::vector<float> clipLeft(512), clipRight(512);
+        for (int i = 0; i < 512; ++i) {
+            clipLeft[static_cast<std::size_t>(i)] = 0.25f + 0.12f * std::sin(0.11f * i);
+            clipRight[static_cast<std::size_t>(i)] = -0.2f + 0.08f * std::cos(0.07f * i);
+        }
+        unsigned loadRequestId = 0;
+        check(engine.enqueueLoad(0, latest.tracks[0].clearEpoch, engine.generation(), rate, 2,
+                                 std::vector<float>(clipLeft), std::vector<float>(clipRight), ++loadRequestId),
+              "Tracker Engine stereo load admitted");
+        LoopBank::LoadResult loadResult{};
+        for (int n = 0; n < 2000 && latest.tracks[0].waveformId == 0; ++n) {
+            runBlock(nullptr, nullptr, block, false, nullptr, 0);
+            while (engine.popLoadResult(loadResult)) {}
+            if (!latest.tracks[0].waveformId) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        while (engine.popLoadResult(loadResult)) {}
+        check(loadResult.status == LoopBank::LoadStatus::accepted && latest.tracks[0].waveformId != 0
+              && latest.tracks[0].length == 512 && latest.tracks[0].state == LoopState::stopped,
+              "Tracker Engine fixture adopted a stored stereo clip");
+        {
+            LoopCommand route{LoopAction::zigZ, 0, ++requestId, engine.generation()};
+            route.zigZ = ZigZSettings{};
+            route.zigZ.values = {4.0, 0.0, 0.0};
+            route.zigZ.enabled = true;
+            route.zigZMask = 0xf;
+            route.zigZClearEpoch = latest.tracks[0].clearEpoch;
+            check(engine.enqueueLoop(route), "Tracker Engine fixture stereo route admitted");
+            runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        }
+        const auto waveformBefore = latest.tracks[0].waveformId;
+        const auto lengthBefore = latest.tracks[0].length;
+        const auto undoBefore = latest.tracks[0].undoCount;
+        const auto redoBefore = latest.tracks[0].redoCount;
+        // Unsynced row scheduling: 50 ms start delay, one row per 0.1 s floor.
+        TrackerSong song;
+        song.patterns.resize(1);
+        song.patterns[0].resize(4);
+        song.patterns[0].set(0, 0, TrackerCommand::on);
+        song.patterns[0].set(1, 0, TrackerCommand::on);
+        song.patterns[0].set(2, 0, TrackerCommand::off);
+        song.playlist = {0};
+        check(engine.publishTrackerSong(song, true, 0, 1), "Tracker Engine snapshot publishes");
+        const std::uint64_t unsyncStart = engine.clock();
+        check(engine.startTracker(true, 0), "Tracker Engine unsync start admitted");
+        const std::size_t window = 4096;
+        std::vector<Stereo> pcm(window);
+        for (std::size_t offset = 0; offset < window; offset += static_cast<std::size_t>(block))
+            runBlock(nullptr, nullptr, block, false, &pcm, offset);
+        std::size_t firstAudible = window;
+        for (std::size_t i = 0; i < window; ++i)
+            if (pcm[i].left != 0.0f || pcm[i].right != 0.0f) { firstAudible = i; break; }
+        check(unsyncStart == 0 || firstAudible == static_cast<std::size_t>(400),
+              "Tracker Engine unsync ON starts at the exact 50 ms row sample");
+        check(pcm[480].left > 0.1f && pcm[480].right < -0.05f && pcm[480].left != pcm[480].right,
+              "Tracker Engine renders stereo stored PCM on ON");
+        // Row one ON restarts the playing loop at its exact row sample.
+        check(std::abs(pcm[1240].left - pcm[440].left) < 1e-4f
+              && std::abs(pcm[1240].right - pcm[440].right) < 1e-4f,
+              "Tracker Engine ON-on-playing restarts source phase at row one");
+        check(pcm[1199].left != pcm[440].left || pcm[1199].right != pcm[440].right,
+              "Tracker Engine restart is sample-accurate");
+        // OFF row keeps the bounded output tail, then falls silent; history and
+        // stored clip identity stay untouched.
+        bool tailAudible = false;
+        for (std::size_t i = 2000; i < 2040; ++i)
+            if (pcm[i].left != 0.0f || pcm[i].right != 0.0f) tailAudible = true;
+        check(tailAudible, "Tracker Engine OFF keeps the native output tail");
+        check(pcm[2300].left == 0.0f && pcm[2300].right == 0.0f,
+              "Tracker Engine OFF tail decays to silence");
+        check(latest.tracks[0].waveformId == waveformBefore && latest.tracks[0].length == lengthBefore
+              && latest.tracks[0].undoCount == undoBefore && latest.tracks[0].redoCount == redoBefore,
+              "Tracker Engine ON/OFF/restart preserves stored clip and Undo/Redo history");
+        engine.stopTracker();
+        command(LoopAction::stopImmediate, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        // Synchronized phase: ON starts on the quantized bar grid with the
+        // reference 30 ms lead, and row timing stays on that native grid.
+        engine.configureSync({SyncMode::fixed, 300, 1, 1, 1, false, false});
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        const auto syncBefore = latest.sync;
+        const std::uint64_t syncRequestFrame = engine.clock();
+        const double barSeconds = (60.0 / 300.0) * 1.0;
+        const double originSeconds = syncBefore.origin / rate;
+        const double nowSeconds = static_cast<double>(syncRequestFrame) / rate;
+        const double steps = std::max(0.0, std::ceil((nowSeconds + 0.03 - originSeconds) / barSeconds));
+        const double targetSeconds = originSeconds + steps * barSeconds;
+        const std::uint64_t expectedSyncStart = SyncClock::deadline(std::max(nowSeconds, targetSeconds) * rate);
+        check(engine.startTracker(true, 0), "Tracker Engine sync start admitted");
+        std::vector<Stereo> syncPcm(window);
+        for (std::size_t offset = 0; offset < window; offset += static_cast<std::size_t>(block))
+            runBlock(nullptr, nullptr, block, false, &syncPcm, offset);
+        std::size_t syncAudible = window;
+        for (std::size_t i = 0; i < window; ++i)
+            if (syncPcm[i].left != 0.0f || syncPcm[i].right != 0.0f) { syncAudible = i; break; }
+        check(expectedSyncStart >= syncRequestFrame
+              && syncAudible == static_cast<std::size_t>(expectedSyncStart - syncRequestFrame),
+              "Tracker Engine sync ON starts at the quantized bar grid with 30 ms lead");
+        const auto syncRow0 = static_cast<std::size_t>(expectedSyncStart - syncRequestFrame);
+        check(syncRow0 + 1700 < window && std::abs(syncPcm[syncRow0 + 1680].left - syncPcm[syncRow0 + 80].left) < 1e-4f
+              && std::abs(syncPcm[syncRow0 + 1680].right - syncPcm[syncRow0 + 80].right) < 1e-4f,
+              "Tracker Engine sync ON-on-playing restarts on the bar grid");
+        engine.stopTracker();
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        // Queued and stopping source interruption: tracker ON cuts both and
+        // restarts immediately at the row sample instead of waiting or decaying.
+        {
+            auto queuedEngineStorage = std::make_unique<Engine>();
+            Engine& queuedEngine = *queuedEngineStorage;
+            queuedEngine.prepare(rate, 16384);
+            queuedEngine.setMonitoring(false);
+            queuedEngine.setAutoPlay(false);
+            queuedEngine.configureSync({SyncMode::fixed, 300, 1, 1, 1, false, false});
+            check(queuedEngine.enqueue({0, 1.0f}), "Tracker queued fixture gain");
+            EngineView queuedLatest{};
+            const auto queuedRun = [&](std::vector<Stereo>* sink, std::size_t base) {
+                std::vector<float> left(static_cast<std::size_t>(block), 0.0f), right(static_cast<std::size_t>(block), 0.0f);
+                float* channels[] = {left.data(), right.data()};
+                watch = true;
+                queuedEngine.process(channels, 2, block, {}, false);
+                watch = false;
+                EngineView view{};
+                while (queuedEngine.popView(view)) queuedLatest = view;
+                if (sink) for (int i = 0; i < block; ++i)
+                    (*sink)[base + static_cast<std::size_t>(i)] = {left[static_cast<std::size_t>(i)], right[static_cast<std::size_t>(i)]};
+            };
+            for (int n = 0; n < 4; ++n) queuedRun(nullptr, 0);
+            unsigned queuedRequest = 0;
+            check(queuedEngine.enqueueLoad(0, queuedLatest.tracks[0].clearEpoch, queuedEngine.generation(), rate, 2,
+                                           std::vector<float>(clipLeft), std::vector<float>(clipRight), ++queuedRequest),
+                  "Tracker queued fixture load admitted");
+            LoopBank::LoadResult queuedLoad{};
+            for (int n = 0; n < 2000 && queuedLatest.tracks[0].waveformId == 0; ++n) {
+                queuedRun(nullptr, 0);
+                while (queuedEngine.popLoadResult(queuedLoad)) {}
+                if (!queuedLatest.tracks[0].waveformId) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(queuedLoad.status == LoopBank::LoadStatus::accepted && queuedLatest.tracks[0].waveformId != 0,
+                  "Tracker queued fixture clip installed");
+            {
+                LoopCommand route{LoopAction::zigZ, 0, ++queuedRequest, queuedEngine.generation()};
+                route.zigZ = ZigZSettings{};
+                route.zigZ.values = {4.0, 0.0, 0.0};
+                route.zigZ.enabled = true;
+                route.zigZMask = 0xf;
+                route.zigZClearEpoch = queuedLatest.tracks[0].clearEpoch;
+                check(queuedEngine.enqueueLoop(route), "Tracker queued fixture stereo route admitted");
+                queuedRun(nullptr, 0);
+            }
+            TrackerSong queuedSong;
+            queuedSong.patterns.resize(1);
+            queuedSong.patterns[0].resize(2);
+            queuedSong.patterns[0].set(0, 0, TrackerCommand::on);
+            queuedSong.patterns[0].set(1, 0, TrackerCommand::on);
+            queuedSong.playlist = {0};
+            check(queuedEngine.publishTrackerSong(queuedSong, true, 0, 3), "Tracker queued fixture snapshot publishes");
+            const std::uint64_t queuedFrame = queuedEngine.clock();
+            const double queuedBar = (60.0 / 300.0) * 1.0;
+            const double queuedOrigin = queuedLatest.sync.origin / rate;
+            const double queuedNow = static_cast<double>(queuedFrame) / rate;
+            double queuedSteps = std::max(0.0, std::ceil((queuedNow + 0.03 - queuedOrigin) / queuedBar));
+            std::uint64_t grid1 = SyncClock::deadline(std::max(queuedNow, queuedOrigin + queuedSteps * queuedBar) * rate);
+            while (grid1 <= queuedFrame + 300) {
+                ++queuedSteps;
+                grid1 = SyncClock::deadline((queuedOrigin + queuedSteps * queuedBar) * rate);
+            }
+            const std::uint64_t grid2 = grid1 + static_cast<std::uint64_t>(queuedBar * rate);
+            LoopCommand playCommand{LoopAction::play, 0, ++queuedRequest, queuedEngine.generation()};
+            playCommand.frame = grid1 - 100;
+            check(queuedEngine.enqueueLoop(playCommand), "Tracker queued fixture PLAY command admitted");
+            LoopCommand stopCommand{LoopAction::stop, 0, ++queuedRequest, queuedEngine.generation()};
+            stopCommand.frame = grid1 + 100;
+            check(queuedEngine.enqueueLoop(stopCommand), "Tracker stopping fixture STOP command admitted");
+            check(queuedEngine.startTracker(true, 0), "Tracker queued fixture start admitted");
+            const std::size_t queuedNeeded = static_cast<std::size_t>(grid2 + 400 - queuedFrame);
+            const std::size_t queuedTotal = ((queuedNeeded + static_cast<std::size_t>(block) - 1) / static_cast<std::size_t>(block)) * static_cast<std::size_t>(block);
+            std::vector<Stereo> queuedPcm(queuedTotal);
+            for (std::size_t offset = 0; offset < queuedTotal; offset += static_cast<std::size_t>(block))
+                queuedRun(&queuedPcm, offset);
+            const std::size_t atGrid1 = static_cast<std::size_t>(grid1 - queuedFrame);
+            const std::size_t atGrid2 = static_cast<std::size_t>(grid2 - queuedFrame);
+            check((queuedPcm[atGrid1].left != 0.0f || queuedPcm[atGrid1].right != 0.0f)
+                  && queuedPcm[atGrid1 - 1].left == 0.0f && queuedPcm[atGrid1 - 1].right == 0.0f,
+                  "Tracker ON cuts a queued source and starts at its exact row sample");
+            check((queuedPcm[atGrid2 + 80].left != 0.0f || queuedPcm[atGrid2 + 80].right != 0.0f)
+                  && queuedLatest.tracks[0].state == LoopState::playing,
+                  "Tracker ON cuts a stopping source and restarts beyond the stop tail");
+        }
+        // Actual Undo/Redo history remains usable after tracker playback.
+        engine.stopTracker();
+        command(LoopAction::stopImmediate, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        command(LoopAction::multiply, 0, 0.0);
+        for (int n = 0; n < 2000 && (latest.tracks[0].undoCount != 1
+                                      || latest.tracks[0].state != LoopState::stopped
+                                      || latest.tracks[0].length != 1024); ++n) {
+            runBlock(nullptr, nullptr, block, true, nullptr, 0);
+            if (latest.tracks[0].undoCount != 1 || latest.tracks[0].state != LoopState::stopped
+                || latest.tracks[0].length != 1024)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(latest.tracks[0].undoCount == 1 && latest.tracks[0].length == 1024
+              && latest.tracks[0].state == LoopState::stopped,
+              "Tracker Engine fixture created an Undo entry");
+        command(LoopAction::undo, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        check(latest.tracks[0].undoCount == 0 && latest.tracks[0].redoCount == 1
+              && latest.tracks[0].length == 512 && latest.tracks[0].waveformId == waveformBefore,
+              "Undo restores the pre-tracker stored clip after tracker playback");
+        command(LoopAction::redo, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        runBlock(nullptr, nullptr, block, false, nullptr, 0);
+        check(latest.tracks[0].undoCount == 1 && latest.tracks[0].redoCount == 0
+              && latest.tracks[0].length == 1024,
+              "Redo reapplies the stored edit after tracker playback");
+    }
+    std::cout << "PASS: actual Engine tracker stereo PCM ON/OFF/restart, unsync 50ms phase/tails/sync bar grid, queued/stopping source interruption, Undo/history preservation and zero callback allocations at 64/128\n";
+}
+static void trackerTests() {
+    using namespace aion;
+    // Bounded song model: defaults mirror TrackerManager.init().
+    TrackerSong song;
+    song.ensureDefaults();
+    check(song.patterns.size() == 1 && song.patterns[0].rows == 16 && song.playlist.size() == 1,
+          "Tracker defaults");
+    song.playlist = {5, 0};
+    song.ensureDefaults();
+    check(song.playlist.size() == 1 && song.playlist[0] == 0, "Tracker playlist drops out-of-range entries");
+    check(song.patterns[0].set(0, 0, TrackerCommand::mut), "Tracker cell in range");
+    check(!song.patterns[0].set(0, trackerLoopColumns, TrackerCommand::mut), "Tracker rejects a column past the loop bank");
+    check(!song.patterns[0].set(16, 0, TrackerCommand::mut), "Tracker rejects a row past the pattern");
+    auto snapshot = std::make_unique<TrackerSnapshot>();
+    check(compileTrackerSnapshot(song, true, 0, 7, 1, *snapshot), "Tracker compiles a bounded song");
+    check(snapshot->at(0, 0, 0) == TrackerCommand::mut && snapshot->at(0, 0, 1) == TrackerCommand::none,
+          "Tracker snapshot keeps row/column identity");
+    {
+        TrackerSong bad = song;
+        bad.patterns[0].rows = 0; bad.patterns[0].cells.clear();
+        check(!compileTrackerSnapshot(bad, true, 0, 7, 1, *snapshot), "Tracker rejects zero rows");
+        bad.patterns[0].rows = 513; bad.patterns[0].cells.assign(513 * trackerLoopColumns, 0);
+        check(!compileTrackerSnapshot(bad, true, 0, 7, 1, *snapshot), "Tracker rejects more than 512 rows");
+        bad = song;
+        bad.patterns.resize(trackerMaxPatterns + 1);
+        check(!compileTrackerSnapshot(bad, true, 0, 7, 1, *snapshot), "Tracker rejects more than 64 patterns");
+        bad = song;
+        bad.playlist.assign(trackerMaxPlaylist + 1, 0);
+        check(!compileTrackerSnapshot(bad, true, 0, 7, 1, *snapshot), "Tracker rejects an oversized playlist");
+    }
+    // One committed clip so ON/OFF have real playback states to observe.
+    auto bankStorage = std::make_unique<LoopBank>();
+    auto& bank = *bankStorage;
+    bank.prepare(48000, 8192);
+    bank.setAutoPlay(false);
+    bank.configureSync({SyncMode::off, 999, 1, 1, 1, false, false});
+    check(bank.apply(LoopAction::record, 0), "Tracker fixture record");
+    for (int i = 0; i < 512; ++i) bank.tick({0.25f, 0.25f});
+    check(bank.apply(LoopAction::finish, 0), "Tracker fixture finish");
+    for (int n = 0; bank.finalizationPending() && n < 20000; ++n) {
+        bank.beginBlock(); bank.tick({});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(!bank.finalizationPending() && bank.view()[0].state == LoopState::stopped,
+          "Tracker fixture clip settled stopped");
+    TrackerSong pattern;
+    pattern.patterns.resize(1);
+    pattern.patterns[0].resize(4);
+    pattern.patterns[0].set(0, 0, TrackerCommand::on);
+    pattern.patterns[0].set(1, 0, TrackerCommand::off);
+    pattern.patterns[0].set(2, 0, TrackerCommand::mut);
+    pattern.patterns[0].set(3, 0, TrackerCommand::unm);
+    pattern.playlist = {0};
+    check(compileTrackerSnapshot(pattern, true, 0, 1, 1, *snapshot), "Tracker playback song compiles");
+    TrackerPlayback playback;
+    playback.prepare(48000, 1);
+    playback.writeSnapshot() = *snapshot;
+    playback.publishSnapshot();
+    check(playback.requestStart(1, true, 0), "Tracker start request");
+    playback.beginBlock(0, bank);
+    const double rowSamples = std::max(0.1 * 48000.0, (60.0 / 999.0) * 1.0 * 48000.0);
+    const auto due = [&](unsigned row) { return static_cast<int>(std::ceil(2400.0 + row * rowSamples - 1e-9)); };
+    int playFrame = -1, stopFrame = -1, muteFrame = -1, unmuteFrame = -1;
+    bool wasPlaying = false, wasMuted = false;
+    for (std::uint64_t frame = 0; frame < 26000; ++frame) {
+        playback.tick(frame, bank);
+        const auto view = bank.view()[0];
+        const bool playing = view.state == LoopState::playing;
+        if (playing && !wasPlaying && playFrame < 0) playFrame = static_cast<int>(frame);
+        if (!playing && wasPlaying && stopFrame < 0) stopFrame = static_cast<int>(frame);
+        if (view.muted && !wasMuted) muteFrame = static_cast<int>(frame);
+        if (!view.muted && wasMuted) unmuteFrame = static_cast<int>(frame);
+        wasPlaying = playing; wasMuted = view.muted;
+    }
+    check(playFrame == due(0), "Tracker ON starts exactly at the native row sample");
+    check(stopFrame == due(1), "Tracker OFF stops exactly at the native row sample");
+    check(muteFrame == due(2), "Tracker MUT mutes exactly at the native row sample");
+    check(unmuteFrame == due(3), "Tracker UNM unmutes exactly at the native row sample");
+    check(playback.view().playing && playback.view().row == 0, "Tracker wraps at the end of the pattern");
+    // Cancellation: a start admitted before STOP must never resurrect playback.
+    playback.requestStop();
+    playback.beginBlock(12000, bank);
+    check(!playback.isPlaying(), "Tracker STOP cancels playback");
+    check(playback.requestStart(1, true, 0), "Tracker stale start admitted");
+    playback.requestStop();
+    playback.beginBlock(12001, bank);
+    check(!playback.isPlaying(), "Tracker start admitted before STOP is rejected");
+    check(playback.requestStart(1, true, 0), "Tracker fresh start admitted");
+    playback.beginBlock(12002, bank);
+    check(playback.isPlaying(), "Tracker start admitted after STOP runs");
+    playback.cancel();
+    check(!playback.isPlaying(), "Tracker direct panic cancel");
+    // LOP resets the row and, in song mode, the playlist: pattern 1 and row 2
+    // must never run.
+    TrackerSong looping;
+    looping.patterns.resize(2);
+    looping.patterns[0].resize(3);
+    looping.patterns[0].set(0, 1, TrackerCommand::mut);
+    looping.patterns[0].set(1, 0, TrackerCommand::lop);
+    looping.patterns[0].set(2, 1, TrackerCommand::unm);
+    looping.patterns[1].resize(1);
+    looping.patterns[1].set(0, 1, TrackerCommand::unm);
+    looping.playlist = {0, 1};
+    check(compileTrackerSnapshot(looping, true, 0, 2, 1, *snapshot), "Tracker LOP song compiles");
+    TrackerPlayback lopPlayback;
+    lopPlayback.prepare(48000, 1);
+    lopPlayback.writeSnapshot() = *snapshot;
+    lopPlayback.publishSnapshot();
+    check(lopPlayback.requestStart(1, true, 0), "Tracker LOP start");
+    lopPlayback.beginBlock(0, bank);
+    bank.view()[1].muted = false;
+    for (std::uint64_t frame = 0; frame < 14500; ++frame) lopPlayback.tick(frame, bank);
+    check(bank.view()[1].muted, "Tracker LOP prevents the following row from running");
+    check(lopPlayback.view().playlistIndex == 0 && lopPlayback.view().row == 0,
+          "Tracker LOP resets the playlist and row");
+    lopPlayback.cancel();
+    // Natural playlist advance and wrap: pattern 0 mutes, pattern 1 unmutes,
+    // then pattern 0 mutes again only if the playlist wrapped at its end.
+    TrackerSong sequence;
+    sequence.patterns.resize(2);
+    sequence.patterns[0].resize(1);
+    sequence.patterns[0].set(0, 2, TrackerCommand::mut);
+    sequence.patterns[1].resize(1);
+    sequence.patterns[1].set(0, 2, TrackerCommand::unm);
+    sequence.playlist = {0, 1};
+    check(compileTrackerSnapshot(sequence, true, 0, 3, 1, *snapshot), "Tracker playlist song compiles");
+    TrackerPlayback playlistPlayback;
+    playlistPlayback.prepare(48000, 1);
+    playlistPlayback.writeSnapshot() = *snapshot;
+    playlistPlayback.publishSnapshot();
+    check(playlistPlayback.requestStart(1, true, 0), "Tracker playlist start");
+    playlistPlayback.beginBlock(0, bank);
+    int secondRowMute = -1, secondRowUnmute = -1, wrappedMute = -1;
+    bool lastMuted = false;
+    for (std::uint64_t frame = 0; frame < 15000; ++frame) {
+        playlistPlayback.tick(frame, bank);
+        const bool muted = bank.view()[2].muted;
+        if (!lastMuted && muted) { if (secondRowMute < 0) secondRowMute = static_cast<int>(frame); else if (wrappedMute < 0) wrappedMute = static_cast<int>(frame); }
+        if (lastMuted && !muted && secondRowUnmute < 0) secondRowUnmute = static_cast<int>(frame);
+        lastMuted = muted;
+    }
+    check(secondRowMute >= 0 && secondRowUnmute > secondRowMute && wrappedMute > secondRowUnmute,
+          "Tracker playlist advances through entries and wraps to the first pattern");
+    playlistPlayback.cancel();
+    // Sync-enabled tracker rows are already on the native musical grid: ON and
+    // OFF apply at their exact row sample, not one grid/bar later. The 30 ms
+    // start lead skips an imminent bar, and ON-on-playing preserves startDelay.
+    auto syncBankStorage = std::make_unique<LoopBank>();
+    auto& syncBank = *syncBankStorage;
+    syncBank.prepare(48000, 8192);
+    syncBank.setAutoPlay(false);
+    syncBank.configureSync({SyncMode::off, 300, 1, 1, 1, false, false});
+    check(syncBank.apply(LoopAction::record, 0), "Tracker sync fixture record");
+    for (int i = 0; i < 512; ++i) syncBank.tick({0.25f, 0.25f});
+    check(syncBank.apply(LoopAction::finish, 0), "Tracker sync fixture finish");
+    for (int n = 0; syncBank.finalizationPending() && n < 20000; ++n) {
+        syncBank.beginBlock(); syncBank.tick({});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(!syncBank.finalizationPending() && syncBank.view()[0].state == LoopState::stopped,
+          "Tracker sync fixture clip settled stopped");
+    syncBank.configureSync({SyncMode::fixed, 300, 1, 1, 1, false, false});
+    check(syncBank.setStartDelay(0, 0.25), "Tracker sync fixture start delay");
+    TrackerSong syncSong;
+    syncSong.patterns.resize(1);
+    syncSong.patterns[0].resize(3);
+    syncSong.patterns[0].set(0, 0, TrackerCommand::on);
+    syncSong.patterns[0].set(1, 0, TrackerCommand::on);
+    syncSong.patterns[0].set(2, 0, TrackerCommand::off);
+    syncSong.playlist = {0};
+    check(compileTrackerSnapshot(syncSong, true, 0, 4, 1, *snapshot), "Tracker sync song compiles");
+    TrackerPlayback syncPlayback;
+    syncPlayback.prepare(48000, 1);
+    syncPlayback.writeSnapshot() = *snapshot;
+    syncPlayback.publishSnapshot();
+    check(syncPlayback.requestStart(1, true, 0), "Tracker sync start request");
+    syncPlayback.beginBlock(0, syncBank);
+    int syncPlayFrame = -1, syncRestartFrame = -1, syncStopFrame = -1;
+    bool wasSyncPlaying = false;
+    for (std::uint64_t frame = 0; frame < 36000; ++frame) {
+        syncPlayback.tick(frame, syncBank);
+        const auto view = syncBank.view()[0];
+        const bool playing = view.state == LoopState::playing;
+        if (playing && !wasSyncPlaying && syncPlayFrame < 0) syncPlayFrame = static_cast<int>(frame);
+        if (frame == 19200) {
+            syncRestartFrame = static_cast<int>(frame);
+            check(view.state == LoopState::playing, "Tracker sync ON-on-playing stays playing");
+            check(std::abs(view.startDelay - 0.25) < 1e-9, "Tracker sync restart preserves startDelay");
+        }
+        if (!playing && wasSyncPlaying && syncStopFrame < 0) syncStopFrame = static_cast<int>(frame);
+        wasSyncPlaying = playing;
+    }
+    check(syncPlayFrame == 9600, "Tracker sync ON starts at the quantized row sample");
+    check(syncRestartFrame == 19200, "Tracker sync row two executes on the bar grid");
+    check(syncStopFrame == 28800, "Tracker sync OFF stops at the row sample, not a later grid");
+    check(syncPlayback.view().playing, "Tracker sync pattern continues after OFF row");
+    // Start quantization keeps the original 30 ms lead: 9000 is only 12.5 ms
+    // before the 9600 boundary, so the next allowed boundary is 19200.
+    TrackerPlayback leadPlayback;
+    leadPlayback.prepare(48000, 1);
+    leadPlayback.writeSnapshot() = *snapshot;
+    leadPlayback.publishSnapshot();
+    check(leadPlayback.requestStart(1, true, 0), "Tracker lead start request");
+    leadPlayback.beginBlock(9000, syncBank);
+    int leadPlayFrame = -1;
+    for (std::uint64_t frame = 9000; frame < 25000; ++frame) {
+        const bool before = syncBank.view()[0].state == LoopState::playing;
+        leadPlayback.tick(frame, syncBank);
+        if (!before && syncBank.view()[0].state == LoopState::playing && leadPlayFrame < 0)
+            leadPlayFrame = static_cast<int>(frame);
+    }
+    check(leadPlayFrame == 19200, "Tracker sync start skips an imminent grid boundary with 30 ms lead");
+    leadPlayback.cancel();
+    // Pause keeps the next row cursor; stop resets row and playlist position.
+    syncBank.apply(LoopAction::stopImmediate, 0);
+    syncPlayback.prepare(48000, 1);
+    syncPlayback.writeSnapshot() = *snapshot;
+    syncPlayback.publishSnapshot();
+    check(syncPlayback.requestStart(1, true, 0), "Tracker pause fixture start");
+    syncPlayback.beginBlock(0, syncBank);
+    for (std::uint64_t frame = 0; frame < 10000; ++frame) syncPlayback.tick(frame, syncBank);
+    check(syncPlayback.isPlaying() && syncPlayback.view().playing, "Tracker pause fixture playing row one");
+    syncPlayback.requestPause();
+    syncPlayback.beginBlock(10000, syncBank);
+    check(!syncPlayback.isPlaying() && syncPlayback.view().row == 1 && syncPlayback.view().playlistIndex == 0,
+          "Tracker pause stops scheduling and reports the next row cursor");
+    syncPlayback.requestStop();
+    syncPlayback.beginBlock(10001, syncBank);
+    check(!syncPlayback.isPlaying() && syncPlayback.view().row == 0 && syncPlayback.view().playlistIndex == 0,
+          "Tracker stop resets row and playlist position");
+    // Stop/restore during an in-flight callback: a replacement snapshot
+    // published after the stop must never execute a row in this callback.
+    {
+        auto fenceBankStorage = std::make_unique<LoopBank>();
+        auto& fenceBank = *fenceBankStorage;
+        fenceBank.prepare(48000, 8192);
+        fenceBank.setAutoPlay(false);
+        fenceBank.configureSync({SyncMode::off, 999, 1, 1, 1, false, false});
+        check(fenceBank.apply(LoopAction::mute, 2, 1), "Tracker fence fixture mute");
+        TrackerSong runningSong;
+        runningSong.patterns.resize(1);
+        runningSong.patterns[0].resize(2);
+        runningSong.playlist = {0};
+        TrackerSong restoredSong;
+        restoredSong.patterns.resize(1);
+        restoredSong.patterns[0].resize(2);
+        restoredSong.patterns[0].set(0, 2, TrackerCommand::unm);
+        restoredSong.playlist = {0};
+        auto runningSnapshot = std::make_unique<TrackerSnapshot>();
+        auto restoredSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(runningSong, true, 0, 10, 1, *runningSnapshot), "Tracker fence running song compiles");
+        check(compileTrackerSnapshot(restoredSong, true, 0, 11, 1, *restoredSnapshot), "Tracker fence restored song compiles");
+        TrackerPlayback fencePlayback;
+        fencePlayback.prepare(48000, 1);
+        fencePlayback.writeSnapshot() = *runningSnapshot;
+        fencePlayback.publishSnapshot();
+        check(fencePlayback.requestStart(1, true, 0), "Tracker fence start admitted");
+        fencePlayback.beginBlock(0, fenceBank);
+        check(fencePlayback.isPlaying() && fenceBank.view()[2].muted, "Tracker fence callback started");
+        // Stop/restore lands after beginBlock but before the row deadline.
+        fencePlayback.requestStop();
+        fencePlayback.writeSnapshot() = *restoredSnapshot;
+        fencePlayback.publishSnapshot();
+        for (std::uint64_t frame = 0; frame < 5000; ++frame) fencePlayback.tick(frame, fenceBank);
+        check(fenceBank.view()[2].muted, "In-flight callback rejects a row from the restored replacement snapshot");
+        check(!fencePlayback.isPlaying(), "Stop fence cancels in-flight playback");
+        check(fencePlayback.requestStart(1, true, 0), "Fresh start after stop fence admitted");
+        fencePlayback.beginBlock(6000, fenceBank);
+        for (std::uint64_t frame = 6000; frame < 12000; ++frame) fencePlayback.tick(frame, fenceBank);
+        check(!fenceBank.view()[2].muted, "Fresh start after stop fence runs the replacement row");
+    }
+    // Pause retains the next row and playlist cursors; a resume request without
+    // explicit indices starts exactly at the retained position.
+    {
+        auto cursorBankStorage = std::make_unique<LoopBank>();
+        auto& cursorBank = *cursorBankStorage;
+        cursorBank.prepare(48000, 8192);
+        cursorBank.setAutoPlay(false);
+        cursorBank.configureSync({SyncMode::off, 999, 1, 1, 1, false, false});
+        check(cursorBank.apply(LoopAction::mute, 2, 1), "Tracker cursor fixture mute");
+        TrackerSong cursorSong;
+        cursorSong.patterns.resize(2);
+        cursorSong.patterns[0].resize(3);
+        cursorSong.patterns[0].set(0, 2, TrackerCommand::mut);
+        cursorSong.patterns[0].set(1, 2, TrackerCommand::unm);
+        cursorSong.patterns[0].set(2, 2, TrackerCommand::mut);
+        cursorSong.patterns[1].resize(1);
+        cursorSong.patterns[1].set(0, 2, TrackerCommand::unm);
+        cursorSong.playlist = {0, 1};
+        auto cursorSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(cursorSong, true, 0, 20, 1, *cursorSnapshot), "Tracker cursor song compiles");
+        TrackerPlayback cursorPlayback;
+        cursorPlayback.prepare(48000, 1);
+        cursorPlayback.writeSnapshot() = *cursorSnapshot;
+        cursorPlayback.publishSnapshot();
+        check(cursorPlayback.requestStart(1, true, 0), "Tracker cursor start admitted");
+        cursorPlayback.beginBlock(0, cursorBank);
+        for (std::uint64_t frame = 0; frame < 3000; ++frame) cursorPlayback.tick(frame, cursorBank);
+        check(cursorBank.view()[2].muted && cursorPlayback.view().row == 0, "Tracker cursor row zero executed");
+        check(cursorPlayback.view().playlistIndex == 0, "Tracker cursor playlist starts at zero");
+        cursorPlayback.requestPause();
+        cursorPlayback.beginBlock(3000, cursorBank);
+        check(!cursorPlayback.isPlaying() && cursorPlayback.view().row == 1, "Tracker pause retains next row cursor");
+        check(cursorPlayback.requestStart(1, true, 0, 0, 0, true, true), "Tracker resume request admitted");
+        cursorPlayback.beginBlock(4000, cursorBank);
+        for (std::uint64_t frame = 4000; frame < 7000; ++frame) cursorPlayback.tick(frame, cursorBank);
+        check(!cursorBank.view()[2].muted, "Tracker resume executes retained row one without replaying row zero");
+        cursorPlayback.requestStop();
+        cursorPlayback.beginBlock(5000, cursorBank);
+        // Playlist pause retains the next playlist entry in SONG mode.
+        TrackerSong playlistSong;
+        playlistSong.patterns.resize(2);
+        playlistSong.patterns[0].resize(1);
+        playlistSong.patterns[0].set(0, 2, TrackerCommand::mut);
+        playlistSong.patterns[1].resize(1);
+        playlistSong.patterns[1].set(0, 2, TrackerCommand::unm);
+        playlistSong.playlist = {0, 1};
+        auto playlistSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(playlistSong, true, 0, 21, 1, *playlistSnapshot), "Tracker playlist cursor song compiles");
+        cursorPlayback.prepare(48000, 1);
+        cursorPlayback.writeSnapshot() = *playlistSnapshot;
+        cursorPlayback.publishSnapshot();
+        check(cursorPlayback.requestStart(1, true, 0), "Tracker playlist cursor start admitted");
+        cursorPlayback.beginBlock(6000, cursorBank);
+        for (std::uint64_t frame = 6000; frame < 9000; ++frame) cursorPlayback.tick(frame, cursorBank);
+        check(cursorPlayback.view().playlistIndex == 0, "Tracker playlist first entry running");
+        cursorPlayback.requestPause();
+        cursorPlayback.beginBlock(9000, cursorBank);
+        check(!cursorPlayback.isPlaying() && cursorPlayback.view().playlistIndex == 1,
+              "Tracker pause retains next playlist entry");
+        check(cursorPlayback.requestStart(1, true, 0, 0, 0, true, true), "Tracker playlist resume admitted");
+        cursorPlayback.beginBlock(10000, cursorBank);
+        for (std::uint64_t frame = 10000; frame < 13000; ++frame) cursorPlayback.tick(frame, cursorBank);
+        check(!cursorBank.view()[2].muted, "Tracker resume executes retained playlist entry immediately");
+    }
+    // Pause is row-atomic across a concurrent mid-row pause: already applied
+    // columns are never replayed, the completed row advances its retained
+    // row/playlist cursor, and resume timing uses the normal 50 ms lead. A
+    // stop/restore during the row still aborts immediately and resets cursors.
+    {
+        auto pauseBankStorage = std::make_unique<LoopBank>();
+        auto& pauseBank = *pauseBankStorage;
+        pauseBank.prepare(48000, 8192);
+        pauseBank.setAutoPlay(false);
+        pauseBank.configureSync({SyncMode::off, 999, 1, 1, 1, false, false});
+        struct RowCancellationLog {
+            TrackerPlayback* playback = nullptr;
+            bool pauseAfterFirst = false, stopAfterFirst = false;
+            unsigned count = 0;
+            unsigned track[8]{};
+            LoopAction action[8]{};
+            unsigned value[8]{};
+        };
+        auto rowCancellationApply = [](void* context, LoopAction action, unsigned track, double value) noexcept {
+            auto& log = *static_cast<RowCancellationLog*>(context);
+            if (log.count < 8) {
+                log.track[log.count] = track;
+                log.action[log.count] = action;
+                log.value[log.count] = static_cast<unsigned>(value);
+            }
+            if (log.count == 0) {
+                if (log.pauseAfterFirst) log.playback->requestPause();
+                if (log.stopAfterFirst) log.playback->requestStop();
+            }
+            ++log.count;
+            return true;
+        };
+        // Row cursor: row 0 has two MUT columns; pausing after column 0 must
+        // finish column 1 once, stop at row 1, and resume row 1 exactly 50 ms
+        // after the next callback admission without replaying row 0.
+        TrackerSong rowSong;
+        rowSong.patterns.resize(1);
+        rowSong.patterns[0].resize(2);
+        rowSong.patterns[0].set(0, 0, TrackerCommand::mut);
+        rowSong.patterns[0].set(0, 1, TrackerCommand::mut);
+        rowSong.patterns[0].set(1, 0, TrackerCommand::mut);
+        rowSong.playlist = {0};
+        auto rowPauseSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(rowSong, true, 0, 40, 1, *rowPauseSnapshot),
+              "Tracker mid-row pause song compiles");
+        TrackerPlayback rowPausePlayback;
+        rowPausePlayback.prepare(48000, 1);
+        rowPausePlayback.writeSnapshot() = *rowPauseSnapshot;
+        rowPausePlayback.publishSnapshot();
+        check(rowPausePlayback.requestStart(1, true, 0), "Tracker mid-row pause start admitted");
+        rowPausePlayback.beginBlock(0, pauseBank);
+        RowCancellationLog rowLog;
+        rowLog.playback = &rowPausePlayback;
+        rowLog.pauseAfterFirst = true;
+        for (std::uint64_t frame = 0; frame < 2400; ++frame)
+            rowPausePlayback.tick(frame, pauseBank, &rowLog, rowCancellationApply);
+        check(rowLog.count == 0 && rowPausePlayback.isPlaying() && rowPausePlayback.view().row == 0,
+              "Tracker mid-row pause fixture waits for the row due sample");
+        rowPausePlayback.tick(2400, pauseBank, &rowLog, rowCancellationApply);
+        check(rowLog.count == 2 && rowLog.track[0] == 0 && rowLog.track[1] == 1
+              && rowLog.action[0] == LoopAction::mute && rowLog.action[1] == LoopAction::mute
+              && rowLog.value[0] == 1 && rowLog.value[1] == 1,
+              "Tracker mid-row pause applies each column of the started row exactly once");
+        check(!rowPausePlayback.isPlaying() && rowPausePlayback.view().row == 1
+              && rowPausePlayback.view().playlistIndex == 0,
+              "Tracker mid-row pause advances the retained row cursor and stops");
+        check(rowPausePlayback.requestStart(1, true, 0, 0, 0, true, true),
+              "Tracker row-atomic resume request admitted");
+        rowPausePlayback.beginBlock(10000, pauseBank);
+        for (std::uint64_t frame = 10000; frame < 12400; ++frame)
+            rowPausePlayback.tick(frame, pauseBank, &rowLog, rowCancellationApply);
+        check(rowLog.count == 2, "Tracker row-atomic resume never replays the completed row");
+        rowPausePlayback.tick(12400, pauseBank, &rowLog, rowCancellationApply);
+        check(rowLog.count == 3 && rowLog.track[2] == 0 && rowLog.action[2] == LoopAction::mute,
+              "Tracker row-atomic resume runs the retained next row at its due sample");
+        rowPausePlayback.cancelAll();
+        // Playlist cursor: pausing after column 0 of a one-row pattern in SONG
+        // mode finishes the row, advances to playlist entry 1 and resumes there.
+        TrackerSong playlistPauseSong;
+        playlistPauseSong.patterns.resize(2);
+        playlistPauseSong.patterns[0].resize(1);
+        playlistPauseSong.patterns[0].set(0, 0, TrackerCommand::mut);
+        playlistPauseSong.patterns[0].set(0, 1, TrackerCommand::mut);
+        playlistPauseSong.patterns[1].resize(1);
+        playlistPauseSong.patterns[1].set(0, 2, TrackerCommand::mut);
+        playlistPauseSong.playlist = {0, 1};
+        auto playlistPauseSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(playlistPauseSong, true, 0, 41, 1, *playlistPauseSnapshot),
+              "Tracker mid-row playlist pause song compiles");
+        TrackerPlayback playlistPausePlayback;
+        playlistPausePlayback.prepare(48000, 1);
+        playlistPausePlayback.writeSnapshot() = *playlistPauseSnapshot;
+        playlistPausePlayback.publishSnapshot();
+        check(playlistPausePlayback.requestStart(1, true, 0), "Tracker playlist mid-row pause start admitted");
+        playlistPausePlayback.beginBlock(0, pauseBank);
+        RowCancellationLog playlistLog;
+        playlistLog.playback = &playlistPausePlayback;
+        playlistLog.pauseAfterFirst = true;
+        for (std::uint64_t frame = 0; frame < 2400; ++frame)
+            playlistPausePlayback.tick(frame, pauseBank, &playlistLog, rowCancellationApply);
+        playlistPausePlayback.tick(2400, pauseBank, &playlistLog, rowCancellationApply);
+        check(playlistLog.count == 2 && playlistLog.track[0] == 0 && playlistLog.track[1] == 1,
+              "Tracker playlist mid-row pause finishes both row columns once");
+        check(!playlistPausePlayback.isPlaying() && playlistPausePlayback.view().playlistIndex == 1
+              && playlistPausePlayback.view().row == 0,
+              "Tracker playlist mid-row pause retains the advanced playlist entry");
+        check(playlistPausePlayback.requestStart(1, true, 0, 0, 0, true, true),
+              "Tracker playlist mid-row resume admitted");
+        playlistPausePlayback.beginBlock(20000, pauseBank);
+        for (std::uint64_t frame = 20000; frame < 22400; ++frame)
+            playlistPausePlayback.tick(frame, pauseBank, &playlistLog, rowCancellationApply);
+        check(playlistLog.count == 2, "Tracker playlist mid-row resume waits for its due sample without replay");
+        playlistPausePlayback.tick(22400, pauseBank, &playlistLog, rowCancellationApply);
+        check(playlistLog.count == 3 && playlistLog.track[2] == 2
+              && playlistLog.action[2] == LoopAction::mute,
+              "Tracker playlist mid-row resume runs the retained next playlist pattern");
+        playlistPausePlayback.cancelAll();
+        // Stop/restore mid-row remains an immediate reset abort: no later column
+        // executes and row/playlist cursors reset rather than advancing.
+        TrackerSong stopRowSong;
+        stopRowSong.patterns.resize(2);
+        stopRowSong.patterns[0].resize(1);
+        stopRowSong.patterns[0].set(0, 0, TrackerCommand::mut);
+        stopRowSong.patterns[0].set(0, 1, TrackerCommand::mut);
+        stopRowSong.patterns[1].resize(1);
+        stopRowSong.playlist = {0, 1};
+        auto stopRowSnapshot = std::make_unique<TrackerSnapshot>();
+        check(compileTrackerSnapshot(stopRowSong, true, 0, 42, 1, *stopRowSnapshot),
+              "Tracker mid-row stop song compiles");
+        TrackerPlayback stopRowPlayback;
+        stopRowPlayback.prepare(48000, 1);
+        stopRowPlayback.writeSnapshot() = *stopRowSnapshot;
+        stopRowPlayback.publishSnapshot();
+        check(stopRowPlayback.requestStart(1, true, 0), "Tracker mid-row stop start admitted");
+        stopRowPlayback.beginBlock(0, pauseBank);
+        RowCancellationLog stopLog;
+        stopLog.playback = &stopRowPlayback;
+        stopLog.stopAfterFirst = true;
+        stopRowPlayback.tick(2400, pauseBank, &stopLog, rowCancellationApply);
+        check(stopLog.count == 1 && !stopRowPlayback.isPlaying() && stopRowPlayback.view().row == 0
+              && stopRowPlayback.view().playlistIndex == 0,
+              "Tracker mid-row stop aborts remaining columns and resets the cursors");
+    }
+    trackerEnginePcmTests();
+    std::cout << "PASS: native tracker bounded song/snapshot, sample-accurate ON/OFF/MUT/UNM, sync rows, row wrap, LOP reset, stop/pause cancellation, in-flight stop fence, retained row/playlist cursors, .trk load validation and Engine stereo PCM\n";
+}
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();return 0;}
@@ -422,6 +1161,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--load"){wavLoadTests();loadCoreTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-snapshot"){projectSnapshotTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();droneTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--tracker"){trackerTests();return 0;}
     deviceCallbackScopeTests();
     hostTransportTests();
     callbackAudibleTimeTests();
@@ -483,5 +1223,6 @@ int main(int argc,char** argv) {
     liveInputTests();
     droneTests();
     samplerTests();
+    trackerTests();
     std::cout<<"PASS: queue bounds/concurrency, sample timing, smoothing, 64/128 invariance, no callback new/delete, finite output\n";
 }

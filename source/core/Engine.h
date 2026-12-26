@@ -5,6 +5,7 @@
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
 #include "core/LoopBank.h"
+#include "core/Tracker.h"
 #include "core/InputMixer.h"
 #include "core/MasterRecorder.h"
 #include "core/ArpSettings.h"
@@ -80,6 +81,9 @@ struct LoopCommand {
     // bumps it, so ordinary transport/control work admitted before that
     // boundary is refused at dispatch instead of mutating the new clips.
     std::uint64_t installEpoch=0;
+    // Internal tracker-import loop stop already cancelled tracker ownership on
+    // the message thread; applying it must not cancel a newer admitted start.
+    bool preserveTracker=false;
 };
 // AFX D1: bounded file-defined effect registry transaction. The payload is a
 // fixed snapshot (no strings, no heap) so the audio owner can install or reject
@@ -252,6 +256,7 @@ struct EngineView {
     MidiView midi{};
     Transport hostTransport{};
     CallbackClockStamp callbackClock{};
+    TrackerView tracker{};
     // Passive dispatched-command identity for boundary acceptance. lastRequestId
     // alone cannot distinguish the own STOP from an unrelated queued preset edit
     // presented in the same callback; these fields describe the last ordinary
@@ -304,6 +309,39 @@ public:
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
     void setAutoPlay(bool enabled) noexcept { loops.setAutoPlay(enabled); }
+    // Native tracker. The message owner compiles its complete bounded song into
+    // the unpublished snapshot slot; nothing reaches audio on a failed compile.
+    bool stageTrackerSong(const TrackerSong& song,bool songMode,unsigned selectedPattern,std::uint32_t revision) noexcept {
+        return compileTrackerSnapshot(song,songMode,selectedPattern,revision,generation(),trackerPlayback->writeSnapshot());
+    }
+    void publishStagedTrackerSong() noexcept { trackerPlayback->publishSnapshot(); }
+    bool publishTrackerSong(const TrackerSong& song,bool songMode,unsigned selectedPattern,std::uint32_t revision) noexcept {
+        if(!stageTrackerSong(song,songMode,selectedPattern,revision))return false;
+        publishStagedTrackerSong();return true;
+    }
+    bool startTracker(bool songMode,unsigned pattern,unsigned startRow=0,unsigned startPlaylist=0,
+                      bool resumeRow=false,bool resumePlaylist=false) noexcept {
+        return trackerPlayback->requestStart(generation(),songMode,pattern,startRow,startPlaylist,resumeRow,resumePlaylist);
+    }
+    enum class TrackerStartResult : std::uint8_t {accepted,queueFull,songTooLarge};
+    // One message owner transaction: check queue room, compile into the
+    // unpublished slot, publish and enqueue without a partial snapshot on
+    // rejection. Single-producer SPSC room cannot shrink before requestStart.
+    TrackerStartResult startTrackerSong(const TrackerSong& song,bool songMode,unsigned selectedPattern,
+                                        std::uint32_t revision,unsigned pattern,unsigned startRow,
+                                        unsigned startPlaylist,bool resumeRow,bool resumePlaylist) noexcept {
+        if(!trackerPlayback->canRequestStart())return TrackerStartResult::queueFull;
+        if(!compileTrackerSnapshot(song,songMode,selectedPattern,revision,generation(),trackerPlayback->writeSnapshot()))
+            return TrackerStartResult::songTooLarge;
+        trackerPlayback->publishSnapshot();
+        if(!trackerPlayback->requestStart(generation(),songMode,pattern,startRow,startPlaylist,resumeRow,resumePlaylist))
+            return TrackerStartResult::queueFull;
+        return TrackerStartResult::accepted;
+    }
+    void stopTracker() noexcept {trackerPlayback->requestStop();}
+    void pauseTracker() noexcept {trackerPlayback->requestPause();}
+    TrackerView trackerView() const noexcept {return trackerPlayback->view();}
+    bool canEnqueueLoop() const noexcept {return loopCommands->canPush();}
     bool enqueueLoop(LoopCommand command) noexcept;
     // Sole message owner. Compile original controls; one FIFO entry admits the
     // complete preset and consumes one dispatch budget slot, never a prefix.
@@ -685,7 +723,10 @@ private:
     std::atomic<std::uint32_t> midiOverflowRevision{0};
     std::uint32_t seenMidiOverflow=0;
     bool midiInputAvailable=true;
-    bool applyLoop(LoopAction,std::uint32_t,double) noexcept;
+    bool applyLoop(LoopAction,std::uint32_t,double,bool preserveTracker=false) noexcept;
+    static bool applyTrackerEvent(void* context,LoopAction action,std::uint32_t track,double value) noexcept {
+        return static_cast<Engine*>(context)->applyLoop(action,track,value);
+    }
     bool applyMidi(LoopAction,std::uint32_t,double) noexcept;
     bool applyInputMidi(unsigned control,int value) noexcept {return inputMidiIntents->push(MidiInputIntent{control,value,generation()});}
     // Construction-time heap storage: keeps Engine small for stack-heavy test
@@ -880,6 +921,7 @@ private:
     std::unique_ptr<MeterTransfer> meterTransfer=std::make_unique<MeterTransfer>();
     std::unique_ptr<MeterGraphStarts> meterGraphStarts=std::make_unique<MeterGraphStarts>();
     Metronome metronome;
+    std::unique_ptr<TrackerPlayback> trackerPlayback = std::make_unique<TrackerPlayback>();
     CountIn countIn;
     std::uint32_t countInTrack=0;
     std::unique_ptr<SpscQueue<LoopCommand,256>> loopCommands=std::make_unique<SpscQueue<LoopCommand,256>>();

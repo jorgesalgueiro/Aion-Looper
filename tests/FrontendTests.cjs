@@ -3741,3 +3741,443 @@ ${looper.slice(titleStart,titleEnd)}
  assert.deepEqual(plain(model.stateInfo('bogus')),{state:'stopped',label:'STOPPED',color:'#0ff'},'unknown stages fall back to stopped');
  console.log('PASS: native drone rack keeps reference note math, bounded values, native FX letters, copy direction and transport palette');
 }
+
+// Native tracker UI wiring: the preserved controls/canvas are activated and
+// bound by the self-contained native controller; edits, transport, polling and
+// original .trk save/load reach the shared native state even though the page
+// CSP prevents the original tracker module from executing.
+(async()=>{
+ const html=fs.readFileSync(path.join(root,'resources/ui/index.html'),'utf8');
+ for(const needle of ['id="trackerPlayBtn"','id="trackerStopBtn"','class="tracker-transport-actions"','class="tracker-pattern-actions"','id="loadSongFile"','id="trackerSongModeBtn"','id="trackerPatternModeBtn"','id="patternSelect"','id="trackerSequenceInput"','id="trackerAddRowBtn"','id="trackerFollow"'])
+  assert(html.includes(needle),'reference tracker markup keeps '+needle);
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const begin=source.indexOf('// TRACKER_UI_BEGIN'),end=source.indexOf('// TRACKER_UI_END',begin);
+ assert(begin>=0&&end>begin,'locate production tracker UI wiring');
+ const factory=source.slice(source.indexOf('\n',begin)+1,end);
+ const lib={};
+ vm.runInNewContext(factory+'\nglobalThis.createTrackerUi=createTrackerUi;',lib);
+ assert.equal(typeof lib.createTrackerUi,'function','production native tracker factory loads without original page scripts');
+ const drawn=[];
+ const makeElement=(id='')=>{const listeners={};const el={id,disabled:true,title:'Unavailable in this preview',value:'',checked:true,textContent:'',width:0,height:0,style:{},dataset:{},children:[],attrs:{},listeners,
+  classList:{toggle(){},add(){},remove(){}},
+  addEventListener(type,fn){(listeners[type]??=[]).push(fn);},
+  emit(type,event={}){for(const fn of listeners[type]||[])fn(event);},
+  setAttribute(name,value){this.attrs[name]=String(value);},
+  getAttribute(name){return this.attrs[name]??null;},
+  removeAttribute(name){if(name==='title')delete this.title;delete this.attrs[name];},
+  replaceChildren(...nodes){this.children=nodes;},
+  appendChild(node){this.children.push(node);return node;},
+  click(){this.clicked=(this.clicked||0)+1;}};return el;};
+ const dom=Object.fromEntries(['trackerPlayBtn','trackerStopBtn','trackerSongModeBtn','trackerPatternModeBtn','patternSelect','trackerSequenceInput','trackerAddRowBtn','trackerFollow','loadSongFile','trackerRunState','trackerModeState','trackerPatternInfo','trackerCanvas'].map(id=>[id,makeElement(id)]));
+ dom.trackerFollow.checked=true;dom.loadSongFile.value='';dom.loadSongFile.files=[];
+ dom.trackerRunState.dataset={};const runStrong=makeElement('run-strong');dom.trackerRunState.querySelector=selector=>selector==='strong'?runStrong:null;
+ const transportButtons=[dom.trackerPlayBtn,dom.trackerStopBtn,makeElement('saveSong'),makeElement('loadSong')];
+ const patternButtons=[makeElement('addPattern'),makeElement('clonePattern'),makeElement('deletePattern')];
+ const ctx={fillStyle:'',strokeStyle:'',font:'',textAlign:'',
+  resetTransform(){},setTransform(){},scale(){},fillRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},
+  fillText(text,x,y){drawn.push({text:String(text),x,y});}};
+ dom.trackerCanvas.width=0;dom.trackerCanvas.height=0;
+ dom.trackerCanvas.getContext=()=>ctx;
+ dom.trackerCanvas.getBoundingClientRect=()=>({left:10,top:20,width:670,height:276});
+ let createdOptions=0;
+ const document={activeElement:null,
+  getElementById:id=>dom[id]??null,
+  querySelectorAll:selector=>selector==='.tracker-transport-actions button'?transportButtons:selector==='.tracker-pattern-actions button'?patternButtons:[],
+  createElement:tag=>{if(tag==='option')++createdOptions;return makeElement(tag);}};
+ // Fake native tracker state and RPC bridge.
+ const nativeState={patterns:[{rows:2,data:{'0_0':'MUT'}},{rows:1,data:{'0_1':'ON'}}],playlist:[0,1],mode:'pattern',selected:1,revision:5,playing:false,row:0,playlistIndex:0};
+ const status=()=>({revision:nativeState.revision,patternCount:nativeState.patterns.length,playlistLength:nativeState.playlist.length,selectedPattern:nativeState.selected,mode:nativeState.mode,playing:nativeState.playing,row:nativeState.row,playlistIndex:nativeState.playlistIndex,pattern:nativeState.selected});
+ const codes={N:'ON',F:'OFF',M:'MUT',U:'UNM',L:'LOP'};
+ const decode=request=>{const data={},rows=Number(request.rows),text=String(request.data||'');for(let row=0;row<rows;++row)for(let col=0;col<20;++col){const ch=text[row*20+col];if(ch&&ch!=='.'&&codes[ch])data[`${row}_${col}`]=codes[ch];}return{rows,data};};
+ const calls=[];
+ let lastPlayReply=null;
+ const rpc=async request=>{
+  calls.push(JSON.parse(JSON.stringify(request)));
+  if(request.operation!=='tracker')return {ok:true};
+  const action=request.action;
+  if(action==='get'||action==='save')return {ok:true,song:{version:1,type:'ascii_tracker_song',loopColumns:20,droneColumns:0,playlist:nativeState.playlist.slice(),patterns:nativeState.patterns.map(p=>({rows:p.rows,data:{...p.data}}))},tracker:status()};
+  if(action==='status')return {ok:true,tracker:status()};
+  if(action==='setPattern'){nativeState.patterns[request.index]=decode(request);nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='deletePattern'){nativeState.patterns.splice(request.index,1);nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='setPlaylist'){nativeState.playlist=Array.isArray(request.playlist)?request.playlist.slice():[0];nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='setMode'){nativeState.mode=request.mode==='pattern'?'pattern':'song';nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='selectPattern'){nativeState.selected=Number(request.index)||0;nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='setCell'){const p=nativeState.patterns[request.pattern];if(p){if(request.command==='---')delete p.data[`${request.row}_${request.column}`];else p.data[`${request.row}_${request.column}`]=request.command;}nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='play'){
+   if(request.row!==undefined)nativeState.row=Number(request.row)||0;
+   if(request.playlistIndex!==undefined)nativeState.playlistIndex=Number(request.playlistIndex)||0;
+   if(request.pattern!==undefined)nativeState.selected=Number(request.pattern)||0;
+   if(request.mode!==undefined)nativeState.mode=request.mode==='pattern'?'pattern':'song';
+   nativeState.playing=true;nativeState.revision++;
+   lastPlayReply={ok:true,started:true,tracker:status()};return lastPlayReply;
+  }
+  if(action==='pause'||action==='stop'){nativeState.playing=false;if(action==='stop'){nativeState.row=0;nativeState.playlistIndex=0;}nativeState.revision++;return {ok:true,tracker:status()};}
+  if(action==='load'){
+   const song=request.song;
+   if(!song||typeof song!=='object'||Array.isArray(song)||!Array.isArray(song.patterns)||!song.patterns.length)
+    return {ok:false,error:'Invalid song patterns'};
+   const patterns=[];
+   for(const pattern of song.patterns){
+    if(!pattern||!Number.isInteger(pattern.rows)||pattern.rows<1||!pattern.data||typeof pattern.data!=='object'||Array.isArray(pattern.data))
+     return {ok:false,error:'Invalid song pattern data'};
+    const data={};
+    for(const [key,command] of Object.entries(pattern.data)){
+     if(!/^(0|[1-9]\d*)_(0|[1-9]\d*)$/.test(key)||!['---','ON','OFF','MUT','UNM','LOP'].includes(command))
+      return {ok:false,error:'Invalid song pattern cell'};
+     const [row]=key.split('_').map(Number);
+     if(row<0||row>=pattern.rows)return {ok:false,error:'Invalid song pattern cell'};
+     // Deliberately retain an unsupported column in the reply: the GUI's
+     // working/saved state must still prune columns >= 20.
+     data[key]=command;
+    }
+    patterns.push({rows:pattern.rows,data});
+   }
+   nativeState.patterns=patterns;
+   nativeState.playlist=Array.isArray(song.playlist)&&song.playlist.length?song.playlist.slice():[0];
+   if(song.mode==='pattern'||song.mode==='song')nativeState.mode=song.mode;
+   nativeState.selected=0;nativeState.row=0;nativeState.playlistIndex=0;nativeState.playing=false;nativeState.revision++;
+   return {ok:true,song:{version:1,type:'ascii_tracker_song',loopColumns:20,droneColumns:0,playlist:nativeState.playlist.slice(),patterns:nativeState.patterns.map(p=>({rows:p.rows,data:{...p.data}}))},tracker:status()};
+  }
+  return {ok:true,tracker:status()};
+ };
+ const notices=[];
+ const savedBlobs=[];
+ const env={rpc,notify:message=>notices.push(String(message)),document,getSnapshot:()=>({audioReady:true,generation:7,syncBpm:120,syncNum:4,syncDen:4}),
+  window:{devicePixelRatio:1,alert:message=>notices.push('alert:'+message),
+   Blob:function(parts){this.text=String(parts.join(''));savedBlobs.push(this.text);},
+   URL:{createObjectURL:()=> 'blob:tracker-song',revokeObjectURL:()=>{}},setTimeout:fn=>0}};
+ const ui=lib.createTrackerUi(env);
+ assert(ui&&typeof ui.applyStatus==='function','factory returns status receiver');
+ for(const el of [dom.trackerPlayBtn,dom.trackerStopBtn,dom.trackerSongModeBtn,dom.trackerPatternModeBtn,dom.patternSelect,dom.trackerSequenceInput,dom.trackerAddRowBtn,dom.trackerFollow,dom.loadSongFile,...transportButtons,...patternButtons]){assert.equal(el.disabled,false,'tracker control enabled: '+el.id);assert(!el.title&&!el.attrs.title,'preview disable tooltip removed');}
+ const flush=async(n=600)=>{for(let i=0;i<n;++i)await Promise.resolve();};
+ await flush();
+ assert.deepEqual(dom.patternSelect.children.map(option=>[option.value,option.textContent]),[['0','00'],['1','01']],'native patterns populate preserved selector');
+ assert.equal(dom.patternSelect.value,'1');
+ assert.equal(dom.trackerPatternInfo.textContent,'PAT 01 · 1 ROWS');
+ assert.equal(dom.trackerSequenceInput.value,'00, 01');
+ assert.equal(dom.trackerPlayBtn.textContent,'[P]LAY PATTERN');
+ assert.equal(dom.trackerModeState.textContent,'PATTERN MODE');
+ assert.equal(dom.trackerCanvas.width,670,'canvas draws the 20 native loop columns');
+ assert.equal(dom.trackerCanvas.height,20+16,'canvas draws the selected pattern rows');
+ assert(drawn.some(entry=>entry.text==='20'),'loop column 20 header rendered');
+ assert(drawn.some(entry=>entry.text==='ON'),'native cell data rendered on preserved canvas');
+ assert(dom.trackerCanvas.style.width==='670px'&&dom.trackerCanvas.style.height==='36px');
+ // Real canvas click edits the selected native pattern and ignores unported/header clicks.
+ dom.patternSelect.value='0';dom.patternSelect.emit('change');await flush();
+ assert(calls.some(call=>call.operation==='tracker'&&call.action==='selectPattern'&&call.index===0),'select control sends pattern choice');
+ assert(drawn.some(entry=>entry.text==='MUT'),'selected pattern row redraws native cell data');
+ const beforeCell=calls.length;
+ dom.trackerCanvas.emit('click',{clientX:10+30+16,clientY:20+20+8});await flush();
+ assert.deepEqual(calls.slice(beforeCell).filter(call=>call.operation==='tracker'&&call.action==='setCell').at(-1),
+  {operation:'tracker',action:'setCell',pattern:0,row:0,column:0,command:'UNM'});
+ const afterCell=calls.length;
+ dom.trackerCanvas.emit('click',{clientX:10+30+20*32+5,clientY:20+20+8});await flush();
+ dom.trackerCanvas.emit('click',{clientX:10+10,clientY:20+20+8});await flush();
+ assert.equal(calls.slice(afterCell).filter(call=>call.operation==='tracker').length,0,'column 20 and row header stay unported/non-editing');
+ // Play -> native play; second click pauses only; no loop/drone stopAll.
+ dom.trackerPlayBtn.emit('click');await flush();
+ const play=calls.filter(call=>call.operation==='tracker'&&call.action==='play').at(-1);
+ assert.deepEqual(play,{operation:'tracker',action:'play',mode:'pattern',pattern:0});
+ assert.equal(dom.trackerPlayBtn.textContent,'STOP PATTERN');
+ assert.equal(runStrong.textContent,'RUNNING PATTERN');
+ assert(!calls.some(call=>call.operation==='loop'&&call.action==='stopAll'),'play never touches loop audio directly');
+ const beforePause=calls.length;
+ dom.trackerPlayBtn.emit('click');await flush();
+ assert(calls.slice(beforePause).some(call=>call.operation==='tracker'&&call.action==='pause'),'playing click sends native pause');
+ assert(!calls.some(call=>call.operation==='loop'&&call.action==='stopAll'),'pause keeps loop audio running');
+ assert(!calls.some(call=>call.operation==='drone'&&call.action==='stopAll'),'pause keeps drones running');
+ assert.equal(dom.trackerPlayBtn.textContent,'[P]LAY PATTERN');
+ // Poll progress updates row/mode and follow; rapid pause/play omits stale cursor.
+ nativeState.row=1;
+ ui.applyStatus({...status(),revision:nativeState.revision+1,playing:true,mode:'pattern',pattern:0,row:1,playlistIndex:0});
+ assert.equal(dom.trackerPlayBtn.textContent,'STOP PATTERN');assert.equal(runStrong.textContent,'RUNNING PATTERN');
+ const beforeRapid=calls.length;
+ dom.trackerPlayBtn.emit('click');await flush();
+ dom.trackerPlayBtn.emit('click');await flush();
+ const rapid=calls.slice(beforeRapid);
+ assert(rapid.some(call=>call.operation==='tracker'&&call.action==='pause'),'rapid toggle sends pause first');
+ const rapidPlay=rapid.filter(call=>call.operation==='tracker'&&call.action==='play').at(-1);
+ assert.deepEqual(rapidPlay,{operation:'tracker',action:'play',mode:'pattern',pattern:0},'rapid play omits stale cursor');
+ assert.equal(lastPlayReply.tracker.row,1,'native retained pause cursor resumes at the next row');
+ // Explicit STOP resets tracker position and stops loops/drones.
+ const beforeStop=calls.length;
+ dom.trackerStopBtn.emit('click');await flush();
+ const stopCalls=calls.slice(beforeStop);
+ assert(stopCalls.some(call=>call.operation==='tracker'&&call.action==='stop'),'STOP sends tracker stop');
+ assert(stopCalls.some(call=>call.operation==='loop'&&call.action==='stopAll'&&call.generation===7),'STOP sends native loop stopAll');
+ assert(stopCalls.some(call=>call.operation==='drone'&&call.action==='stopAll'),'STOP sends drone stopAll');
+ assert.equal(dom.trackerPlayBtn.textContent,'[P]LAY PATTERN');
+ // Structural add/clone/delete persist even while stopped.
+ const beforeAdd=calls.length;
+ patternButtons[0].emit('click');await flush();
+ const addCalls=calls.slice(beforeAdd);
+ assert(addCalls.some(call=>call.action==='setPattern'&&call.index===2&&call.rows===16),'ADD persists a new pattern');
+ assert.equal(dom.patternSelect.children.length,3);
+ patternButtons[1].emit('click');await flush();
+ assert.equal(dom.patternSelect.children.length,4);assert(calls.some(call=>call.action==='setPattern'&&call.index===3));assert(calls.some(call=>call.action==='setPattern'));
+ const beforeDelete=calls.length;
+ patternButtons[2].emit('click');await flush();
+ assert.equal(dom.patternSelect.children.length,3);
+ assert(calls.slice(beforeDelete).some(call=>call.action==='deletePattern'),'delete pattern removes native excess');
+ assert(calls.slice(beforeDelete).some(call=>call.action==='setPlaylist'),'delete pattern remaps native playlist');
+ // ADD ROW sends the bounded compact payload and updates disabled/label state.
+ const beforeRow=calls.length;
+ patternButtons[0].emit('click');await flush(); // pattern index 3
+ dom.trackerAddRowBtn.emit('click');await flush();
+ const rowCall=calls.slice(beforeRow).filter(call=>call.action==='setPattern').at(-1);
+ assert.equal(rowCall.index,3);assert.equal(rowCall.rows,17);assert.equal(rowCall.data.length,17*20);
+ assert.equal(dom.trackerPatternInfo.textContent,'PAT 03 · 17 ROWS');
+ // Sequence editor sanitizes like the original and sends normalized playlist.
+ dom.trackerSequenceInput.value='0,a1';dom.trackerSequenceInput.emit('input');
+ assert.equal(dom.trackerSequenceInput.value,'0,1');
+ const beforeSequence=calls.length;
+ dom.trackerSequenceInput.emit('change');await flush();
+ assert.deepEqual(calls.slice(beforeSequence).filter(call=>call.action==='setPlaylist').at(-1),
+  {operation:'tracker',action:'setPlaylist',playlist:[0,1]});
+ // Original .trk LOAD is one validated native import; malformed replies leave state intact.
+ const beforeLoad=calls.length;
+ dom.loadSongFile.files=[{text:async()=>JSON.stringify({type:'ascii_tracker_song',loopColumns:20,playlist:[0],patterns:[{rows:1,data:{'0_0':'LOP','0_20':'ON'}}]})}];
+ dom.loadSongFile.emit('change',{target:dom.loadSongFile});await flush();
+ const loadCalls=calls.slice(beforeLoad);
+ const loadCall=loadCalls.find(call=>call.operation==='tracker'&&call.action==='load');
+ assert(loadCall&&loadCall.song.patterns[0].data['0_0']==='LOP','loaded .trk document reaches one native import action');
+ assert(!loadCalls.some(call=>call.action==='setPattern'||call.action==='setPlaylist'||call.action==='setMode'),'load never applies partial sequential edits');
+ assert(notices.some(message=>String(message).includes('Song loaded')),'original loaded confirmation retained');
+ assert.equal(dom.patternSelect.children.length,1);
+ const beforeSave=calls.length;
+ transportButtons[2].emit('click');await flush();
+ assert(savedBlobs.length>0,'native save builds a .trk JSON blob');
+ const exported=JSON.parse(savedBlobs.at(-1));
+ assert.equal(exported.loopColumns,20);assert.equal(exported.droneColumns,0);
+ assert.equal(exported.patterns[0].data['0_0'],'LOP');
+ assert(!('0_20' in exported.patterns[0].data),'working/saved tracker state drops columns >= 20');
+ assert.equal(calls.length,beforeSave,'saveSong is local and sends no native mutation');
+ const afterLoad=calls.length;
+ dom.loadSongFile.files=[{text:async()=>JSON.stringify({type:'ascii_tracker_song',patterns:[{rows:1,data:{'0_x':'LOP'}}]})}];
+ dom.loadSongFile.emit('change',{target:dom.loadSongFile});await flush();
+ const failedLoads=calls.slice(afterLoad).filter(call=>call.operation==='tracker');
+ assert.equal(failedLoads.length,1,'malformed .trk load submits one validation request');
+ assert.equal(failedLoads[0].action,'load');
+ assert(notices.length>0,'malformed .trk load reports without damaging state');
+ assert.equal(dom.patternSelect.children.length,1,'malformed load preserves working patterns');
+ assert.equal(dom.trackerPlayBtn.textContent,'[P]LAY PATTERN');
+ console.log('PASS: native tracker UI rewires preserved controls/canvas without original scripts, edits 20 loop columns and syncs play/pause/stop/.trk');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Deterministic tracker state-sync regressions: rejected optimistic writes roll
+// back, failed reloads retry with the native restore/content epoch, and a .trk
+// load fences an in-flight structural syncAll.
+(async()=>{
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const begin=source.indexOf('// TRACKER_UI_BEGIN'),end=source.indexOf('// TRACKER_UI_END',begin);
+ assert(begin>=0&&end>begin,'locate production tracker UI wiring for sync regressions');
+ const factory=source.slice(source.indexOf('\n',begin)+1,end);
+ const lib={};vm.runInNewContext(factory+'\nglobalThis.createTrackerUi=createTrackerUi;',lib);
+ const makeElement=(id='')=>{const listeners={};const el={id,disabled:true,title:'Unavailable in this preview',value:'',checked:true,textContent:'',width:0,height:0,style:{},dataset:{},children:[],attrs:{},listeners,
+  classList:{toggle(){},add(){},remove(){}},
+  addEventListener(type,fn){(listeners[type]??=[]).push(fn);},
+  emit(type,event={}){for(const fn of listeners[type]||[])fn(event);},
+  setAttribute(name,value){this.attrs[name]=String(value);},
+  getAttribute(name){return this.attrs[name]??null;},
+  removeAttribute(name){if(name==='title')delete this.title;delete this.attrs[name];},
+  replaceChildren(...nodes){this.children=nodes;},
+  appendChild(node){this.children.push(node);return node;},
+  click(){this.clicked=(this.clicked||0)+1;}};return el;};
+ const build=()=>{
+  const dom=Object.fromEntries(['trackerPlayBtn','trackerStopBtn','trackerSongModeBtn','trackerPatternModeBtn','patternSelect','trackerSequenceInput','trackerAddRowBtn','trackerFollow','loadSongFile','trackerRunState','trackerModeState','trackerPatternInfo','trackerCanvas'].map(id=>[id,makeElement(id)]));
+  dom.trackerFollow.checked=true;dom.loadSongFile.value='';dom.loadSongFile.files=[];
+  dom.trackerRunState.dataset={};const runStrong=makeElement('run-strong');dom.trackerRunState.querySelector=selector=>selector==='strong'?runStrong:null;
+  const transportButtons=[dom.trackerPlayBtn,dom.trackerStopBtn,makeElement('saveSong'),makeElement('loadSong')];
+  const patternButtons=[makeElement('addPattern'),makeElement('clonePattern'),makeElement('deletePattern')];
+  const drawn=[];
+  const ctx={fillStyle:'',strokeStyle:'',font:'',textAlign:'',
+   resetTransform(){},setTransform(){},scale(){},fillRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},
+   fillText(text,x,y){drawn.push({text:String(text),x,y});}};
+  dom.trackerCanvas.width=0;dom.trackerCanvas.height=0;
+  dom.trackerCanvas.getContext=()=>ctx;
+  dom.trackerCanvas.getBoundingClientRect=()=>({left:10,top:20,width:670,height:276});
+  const document={activeElement:null,
+   getElementById:id=>dom[id]??null,
+   querySelectorAll:selector=>selector==='.tracker-transport-actions button'?transportButtons:selector==='.tracker-pattern-actions button'?patternButtons:[],
+   createElement:tag=>makeElement(tag)};
+  const nativeState={patterns:[{rows:2,data:{'0_0':'MUT','1_0':'UNM'}},{rows:1,data:{'0_1':'ON'}}],playlist:[0,1],mode:'pattern',selected:0,revision:5,epoch:1,playing:false,row:0,playlistIndex:0};
+  const control={reject:null,failGets:0,failStatus:0,holdPatternIndex:null,pendingPatternResolve:null};
+  const calls=[],notices=[],savedBlobs=[];
+  const cloneSong=()=>({version:1,type:'ascii_tracker_song',loopColumns:20,droneColumns:0,playlist:nativeState.playlist.slice(),patterns:nativeState.patterns.map(p=>({rows:p.rows,data:{...p.data}}))});
+  const status=()=>({epoch:nativeState.epoch,revision:nativeState.revision,patternCount:nativeState.patterns.length,playlistLength:nativeState.playlist.length,selectedPattern:nativeState.selected,mode:nativeState.mode,playing:nativeState.playing,row:nativeState.row,playlistIndex:nativeState.playlistIndex,pattern:nativeState.selected});
+  const codes={N:'ON',F:'OFF',M:'MUT',U:'UNM',L:'LOP'};
+  const decode=request=>{const data={},rows=Number(request.rows),text=String(request.data||'');for(let row=0;row<rows;++row)for(let col=0;col<20;++col){const ch=text[row*20+col];if(ch&&ch!=='.'&&codes[ch])data[`${row}_${col}`]=codes[ch];}return{rows,data};};
+  const rpc=async request=>{
+   calls.push(JSON.parse(JSON.stringify(request)));
+   if(request.operation!=='tracker')return {ok:true};
+   const action=request.action;
+   if(action==='get'){
+    if(control.failGets>0){--control.failGets;return {ok:false,error:'fetch failed'};}
+    return {ok:true,song:cloneSong(),tracker:status()};
+   }
+   if(action==='status'){
+    if(control.failStatus>0){--control.failStatus;return {ok:false,error:'status failed'};}
+    return {ok:true,tracker:status()};
+   }
+   if(control.reject===action)return {ok:false,error:'rejected '+action};
+   if(action==='setPattern'){
+    const plan=decode(request);
+    if(request.index>nativeState.patterns.length)return {ok:false,error:'Pattern gap'};
+    if(request.index===nativeState.patterns.length)nativeState.patterns.push(plan);
+    else nativeState.patterns[request.index]=plan;
+    nativeState.revision++;
+    if(control.holdPatternIndex===request.index&&!control.pendingPatternResolve)
+     return new Promise(resolve=>{control.pendingPatternResolve=()=>resolve({ok:true,tracker:status()});});
+    return {ok:true,tracker:status()};
+   }
+   if(action==='deletePattern'){
+    if(request.index<0||request.index>=nativeState.patterns.length)return {ok:false,error:'Invalid tracker pattern index'};
+    nativeState.patterns.splice(request.index,1);
+    nativeState.playlist=nativeState.playlist.map(entry=>entry>request.index?entry-1:entry).filter(entry=>entry<nativeState.patterns.length);
+    if(!nativeState.playlist.length)nativeState.playlist=[0];
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='setPlaylist'){
+    nativeState.playlist=Array.isArray(request.playlist)?request.playlist.slice():[0];
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='setMode'){
+    nativeState.mode=request.mode==='pattern'?'pattern':'song';
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='selectPattern'){
+    nativeState.selected=Number(request.index)||0;
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='setCell'){
+    const p=nativeState.patterns[request.pattern];
+    if(p){if(request.command==='---')delete p.data[`${request.row}_${request.column}`];else p.data[`${request.row}_${request.column}`]=request.command;}
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='play'){
+    if(request.row!==undefined)nativeState.row=Number(request.row)||0;
+    if(request.playlistIndex!==undefined)nativeState.playlistIndex=Number(request.playlistIndex)||0;
+    if(request.pattern!==undefined)nativeState.selected=Number(request.pattern)||0;
+    if(request.mode!==undefined)nativeState.mode=request.mode==='pattern'?'pattern':'song';
+    nativeState.playing=true;nativeState.revision++;return {ok:true,started:true,tracker:status()};
+   }
+   if(action==='pause'||action==='stop'){
+    nativeState.playing=false;if(action==='stop'){nativeState.row=0;nativeState.playlistIndex=0;}
+    nativeState.revision++;return {ok:true,tracker:status()};
+   }
+   if(action==='load'){
+    const song=request.song;
+    if(!song||typeof song!=='object'||Array.isArray(song)||!Array.isArray(song.patterns)||!song.patterns.length)
+     return {ok:false,error:'Invalid song patterns'};
+    const patterns=[];
+    for(const pattern of song.patterns){
+     if(!pattern||!Number.isInteger(pattern.rows)||pattern.rows<1||!pattern.data||typeof pattern.data!=='object'||Array.isArray(pattern.data))
+      return {ok:false,error:'Invalid song pattern data'};
+     const data={};
+     for(const [key,command] of Object.entries(pattern.data)){
+      if(!/^(0|[1-9]\d*)_(0|[1-9]\d*)$/.test(key)||!['---','ON','OFF','MUT','UNM','LOP'].includes(command))
+       return {ok:false,error:'Invalid song pattern cell'};
+      const [row]=key.split('_').map(Number);
+      if(row<0||row>=pattern.rows)return {ok:false,error:'Invalid song pattern cell'};
+      data[key]=command;
+     }
+     patterns.push({rows:pattern.rows,data});
+    }
+    nativeState.patterns=patterns;
+    nativeState.playlist=Array.isArray(song.playlist)&&song.playlist.length?song.playlist.slice():[0];
+    if(song.mode==='pattern'||song.mode==='song')nativeState.mode=song.mode;
+    nativeState.selected=0;nativeState.row=0;nativeState.playlistIndex=0;nativeState.playing=false;
+    nativeState.revision++;nativeState.epoch++;
+    return {ok:true,song:cloneSong(),tracker:status()};
+   }
+   return {ok:true,tracker:status()};
+  };
+  const env={rpc,notify:message=>notices.push(String(message)),document,getSnapshot:()=>({audioReady:true,generation:7,syncBpm:120,syncNum:4,syncDen:4}),
+   window:{devicePixelRatio:1,alert:message=>notices.push('alert:'+message),
+    Blob:function(parts){this.text=String(parts.join(''));savedBlobs.push(this.text);},
+    URL:{createObjectURL:()=> 'blob:tracker-song',revokeObjectURL:()=>{}},setTimeout:fn=>0}};
+  const ui=lib.createTrackerUi(env);
+  return {dom,ui,calls,notices,savedBlobs,drawn,transportButtons,patternButtons,nativeState,control,status};
+ };
+ const flush=async(n=800)=>{for(let i=0;i<n;++i)await Promise.resolve();};
+ const lastSaved=h=>{h.transportButtons[2].emit('click');assert(h.savedBlobs.length,'saved tracker blob');return JSON.parse(h.savedBlobs.at(-1));};
+ // 1. Rejected optimistic cell, mode, selection, playlist and add-row edits
+ // roll back to the authoritative native state.
+ {
+  const h=build();await flush();
+  assert.equal(h.dom.trackerPatternInfo.textContent,'PAT 00 · 2 ROWS');
+  h.control.reject='setCell';
+  h.dom.trackerCanvas.emit('click',{clientX:10+30+16,clientY:20+20+8});await flush();
+  assert.equal(h.nativeState.patterns[0].data['0_0'],'MUT','rejected cell leaves native song unchanged');
+  assert.equal(lastSaved(h).patterns[0].data['0_0'],'MUT','rejected cell edit rolls back optimistic UI data');
+  assert(h.notices.some(text=>text.includes('rejected setCell')),'rejected cell reports native error');
+  h.control.reject=null;
+  h.control.reject='setMode';
+  h.dom.trackerSongModeBtn.emit('click');await flush();
+  assert.equal(h.nativeState.mode,'pattern');
+  assert.equal(h.dom.trackerModeState.textContent,'PATTERN MODE','rejected mode edit rolls back local mode');
+  assert.equal(h.dom.trackerPlayBtn.textContent,'[P]LAY PATTERN');
+  h.control.reject=null;
+  h.control.reject='selectPattern';
+  h.dom.patternSelect.value='1';h.dom.patternSelect.emit('change');await flush();
+  assert.equal(h.nativeState.selected,0);
+  assert.equal(h.dom.patternSelect.value,'0','rejected selection rolls back pattern selector');
+  assert.equal(h.dom.trackerPatternInfo.textContent,'PAT 00 · 2 ROWS');
+  h.control.reject=null;
+  h.control.reject='setPlaylist';
+  assert.equal(h.dom.trackerSequenceInput.value,'00, 01');
+  h.dom.trackerSequenceInput.value='1,0';h.dom.trackerSequenceInput.emit('change');await flush();
+  assert.deepEqual(h.nativeState.playlist,[0,1]);
+  assert.equal(h.dom.trackerSequenceInput.value,'00, 01','rejected playlist rolls back sequence field');
+  assert.deepEqual(lastSaved(h).playlist,[0,1],'rejected playlist rolls back local working playlist');
+  h.control.reject=null;
+  h.control.reject='setPattern';
+  h.dom.trackerAddRowBtn.emit('click');await flush();
+  assert.equal(h.nativeState.patterns[0].rows,2);
+  assert.equal(h.dom.trackerPatternInfo.textContent,'PAT 00 · 2 ROWS','rejected add-row restores row count label');
+  assert.equal(h.dom.trackerCanvas.height,20+2*16,'rejected add-row restores canvas grid height');
+  assert.equal(lastSaved(h).patterns[0].rows,2,'rejected add-row restores local pattern rows');
+ }
+ // 2. Same revision/count/mode but different cells: a native restore/content
+ // epoch refresh survives one failed get and retries until the authoritative song loads.
+ {
+  const h=build();await flush();
+  assert.equal(lastSaved(h).patterns[0].data['0_0'],'MUT');
+  h.nativeState.patterns[0].data={'0_0':'OFF','1_0':'ON'};
+  h.nativeState.epoch++;
+  h.control.failGets=2;
+  h.ui.applyStatus({...h.status(),playing:false});await flush();
+  assert.equal(lastSaved(h).patterns[0].data['0_0'],'MUT','failed status fetch keeps previous authoritative grid');
+  assert(h.notices.filter(text=>text.includes('fetch failed')).length>=1,'failed status fetch reported');
+  h.drawn.length=0;
+  h.ui.applyStatus({...h.status(),playing:false});await flush();
+  assert.equal(lastSaved(h).patterns[0].data['0_0'],'OFF','epoch refresh retries failed status fetch and loads restored cells');
+  assert(h.drawn.some(entry=>entry.text==='OFF'),'restored same-revision song redraws canvas');
+  const callsBefore=h.calls.length;
+  h.ui.applyStatus({...h.status(),playing:false});await flush();
+  assert.equal(h.calls.slice(callsBefore).filter(call=>call.operation==='tracker'&&call.action==='get').length,0,'successful epoch refresh does not refetch unchanged status');
+ }
+ // 3. An in-flight structural syncAll is fenced before .trk load; cancelled
+ // trailing pattern/playlist/mode/selection writes never overwrite the loaded song.
+ {
+  const h=build();await flush();
+  h.control.holdPatternIndex=2;
+  h.patternButtons[0].emit('click');await flush();
+  assert(h.control.pendingPatternResolve,'in-flight syncAll setPattern request is held');
+  const beforeLoad=h.calls.length;
+  h.dom.loadSongFile.files=[{text:async()=>JSON.stringify({type:'ascii_tracker_song',loopColumns:20,playlist:[1,0,1],patterns:[{rows:1,data:{'0_0':'ON'}},{rows:1,data:{'0_0':'OFF'}}]})}];
+  h.dom.loadSongFile.emit('change',{target:h.dom.loadSongFile});await flush(1000);
+  assert(!h.calls.slice(beforeLoad).some(call=>call.operation==='tracker'&&call.action==='load'),'load waits for in-flight syncAll fence');
+  h.control.pendingPatternResolve();h.control.pendingPatternResolve=null;h.control.holdPatternIndex=null;
+  await flush(1200);
+  const loadIndex=h.calls.findIndex(call=>call.operation==='tracker'&&call.action==='load');
+  assert(loadIndex>=0,'fenced .trk load dispatches after in-flight sync settles');
+  assert(!h.calls.slice(loadIndex+1).some(call=>call.operation==='tracker'&&['setPattern','deletePattern','setPlaylist','setMode','selectPattern'].includes(call.action)),'cancelled syncAll sends no stale writes after .trk load');
+  const finalSong=lastSaved(h);
+  assert.deepEqual(finalSong.playlist,[1,0,1],'loaded playlist survives fenced syncAll');
+  assert.equal(finalSong.patterns.length,2);assert.equal(finalSong.patterns[0].data['0_0'],'ON');assert.equal(finalSong.patterns[1].data['0_0'],'OFF');
+  assert.equal(h.dom.trackerSequenceInput.value,'01, 00, 01');
+  assert.equal(h.dom.patternSelect.children.length,2);
+ }
+ console.log('PASS: native tracker UI rolls back rejected optimistic edits, retries failed status fetches with restore/content epoch and fences syncAll before .trk load');
+})().catch(error=>{console.error(error);process.exitCode=1;});

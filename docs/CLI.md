@@ -679,11 +679,18 @@ python tools/aion.py loop undoGlobal
 python tools/aion.py loop redoGlobal
 ```
 
-Unported tracker and remaining routing/mastering features are not implemented
-by the CLI. Sampler tracks and their regular FX chain, InputId 0, loop FX and
-drone synth/export share the native command layer described above. Unknown
-operations are rejected. Newly ported features must extend the shared native
-command layer and CLI coverage together.
+Unported drone/sampler tracker columns/FX and remaining persistence/routing
+features are not implemented by the CLI. Sampler tracks and their regular FX
+chain, InputId 0, loop FX, drone synth/export and native loop-target tracker
+song, editing and transport commands share the native command layer described
+above. Native tracker commands are documented in `docs/TRACKER.md`; GUI and CLI
+`.trk` import share the bounded native validation/pruning load action, including
+stop/reset/select while playing and retained pause/resume cursors. Tracker
+`.trk` load sends the complete document in one request, so the 32 KiB request
+and 2 MiB reply bounds below apply explicitly: oversized files or replies fail
+with clear byte-limit errors and leave the live song unchanged (see
+`docs/TRACKER.md`). Unknown operations are rejected. Newly ported features must
+extend the shared native command layer and CLI coverage together.
 
 ## Results and transport
 

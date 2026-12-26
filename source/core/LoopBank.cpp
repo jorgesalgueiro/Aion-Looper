@@ -1667,6 +1667,28 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
                 publishMeterQueue(id,std::max(0.0,grid-static_cast<double>(frame)/rate-.1));return true;
             }
             s=LoopState::playing;t.phase=0;t.info.position=0;t.tailRemaining=0;restartSource(t);blend(t);publishImmediateMeterPlay(id);return true;
+        case LoopAction::trackerPlay: {
+            if(!t.clip||s==LoopState::playing)return false;
+            // Capturing/armed/finalizing states belong to the existing
+            // owners; a tracker edge must not tear them down.
+            if(s==LoopState::recording||s==LoopState::armed||s==LoopState::overdubbing
+                ||s==LoopState::substituting||s==LoopState::multiplying||s==LoopState::finalizing)return false;
+            if(s==LoopState::queued||s==LoopState::stopping)cutQueuedSource(t);
+            else if(s!=LoopState::stopped)return false;
+            // A tracker row deadline is already on the native musical grid.
+            // Start at this exact sample with the reference start-phase policy
+            // instead of waiting for a second grid lead.
+            t.queuedSourcePending=false;t.queuedGainAt=0;t.info.stopPending=false;
+            s=LoopState::playing;t.phase=0;t.info.position=0;t.tailRemaining=0;
+            restartSource(t);blend(t);publishImmediateMeterPlay(id);return true;
+        }
+        case LoopAction::trackerRestart: {
+            if(!t.clip||s!=LoopState::playing)return false;
+            // Reference tracker ON calls Loop.restart(rowTime): preserve
+            // startDelay and replace the source at the exact row sample.
+            const bool master=sync.settings.mode!=SyncMode::off&&(soloTrack<0||soloTrack==static_cast<int>(id));
+            return schedulePhase(t,id,static_cast<double>(frame)/rate,master,true);
+        }
         case LoopAction::overdub:
         case LoopAction::substitute:
             if(s!=LoopState::playing||!t.clip||hasCapture()||t.info.playbackRate!=1||t.rateRemaining)return false;

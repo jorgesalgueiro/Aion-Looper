@@ -5586,6 +5586,166 @@ int projectSaveProcessorTests(int block){
         loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
             ==static_cast<int>(crossBaseline["tracks"][0]["waveformId"]),
             "cross-rate replacement preserves the stopped take");
+
+        // Native tracker song/mode/selection survives the complete project-open
+        // archive roundtrip and restored rows still drive the restored loop.
+        {
+            ReplaceHarness trackerHarness(block,48000);
+            loadWav(trackerHarness,0,monoFile,"tracker project fixture loop load");
+            auto trackerSong=juce::JSON::parse(
+                R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":2,"data":{"0_0":"ON","1_0":"OFF"}}]}})");
+            loadCheck(post(trackerHarness,trackerSong)["ok"],"tracker project fixture song load");
+            loadCheck(trackerHarness.processor->request({juce::JSON::parse(
+                R"({"operation":"tracker","action":"setMode","mode":"pattern"})")})["ok"],
+                "tracker project fixture pattern mode");
+            loadCheck(trackerHarness.processor->request({juce::JSON::parse(
+                R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})")})["ok"],
+                "tracker project fixture play admitted");
+            bool fixturePlaying=false;
+            for(unsigned n=0;n<300;++n){
+                trackerHarness.pump();
+                if(static_cast<bool>(trackerHarness.snapshot()["tracker"]["playing"])){fixturePlaying=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(fixturePlaying,"tracker project fixture playing");
+            const juce::File trackerArchive=root.getChildFile("tracker-roundtrip.aionp");
+            auto trackerSave=juce::JSON::parse(R"({"operation":"project","action":"save"})");
+            trackerSave.getDynamicObject()->setProperty("path",trackerArchive.getFullPathName());
+            trackerSave.getDynamicObject()->setProperty("overwrite",false);
+            trackerSave.getDynamicObject()->setProperty("projectName","Tracker Roundtrip");
+            const auto trackerSaveReply=post(trackerHarness,trackerSave);
+            loadCheck(trackerSaveReply["ok"],"tracker project save admitted");
+            const auto trackerSaveRequest=static_cast<int>(trackerSaveReply["requestId"]);
+            bool trackerSaveDone=false;
+            for(unsigned n=0;n<12000;++n){
+                const auto state=trackerHarness.pump();
+                if(static_cast<int>(state["projectSaveRequest"])==trackerSaveRequest
+                   &&!static_cast<bool>(state["projectSaveBusy"])){
+                    loadCheck(state["projectSaveState"].toString()=="saved",
+                              "tracker project save completed");
+                    trackerSaveDone=true;break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(trackerSaveDone,"tracker project save timeout");
+            ReplaceHarness trackerOpen(block,48000);
+            const auto trackerOpenReply=openPath(trackerOpen,trackerArchive,false);
+            const auto trackerOpened=waitOpen(trackerOpen,trackerOpenReply,"tracker project open terminal");
+            loadCheck(trackerOpened["projectOpenState"].toString()=="opened","tracker project archive opens");
+            const auto restoredSong=trackerOpen.processor->request({juce::JSON::parse(
+                R"({"operation":"tracker","action":"get"})")});
+            loadCheck(restoredSong["ok"]
+                &&static_cast<int>(restoredSong["song"]["patterns"][0]["rows"])==2
+                &&restoredSong["song"]["patterns"][0]["data"]["0_0"].toString()=="ON"
+                &&restoredSong["song"]["patterns"][0]["data"]["1_0"].toString()=="OFF"
+                &&static_cast<int>(restoredSong["tracker"]["selectedPattern"])==0
+                &&restoredSong["tracker"]["mode"].toString()=="pattern"
+                &&!static_cast<bool>(restoredSong["tracker"]["playing"])
+                &&static_cast<juce::int64>(restoredSong["tracker"]["epoch"])>=1,
+                "project open restores persisted tracker song/mode/selection stopped with restore epoch");
+            auto openPlay=juce::JSON::parse(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0,"row":0})");
+            loadCheck(trackerOpen.processor->request({openPlay})["ok"],"reopened tracker play admitted");
+            bool reopenedPlaying=false;
+            for(unsigned n=0;n<300;++n){
+                const auto state=trackerOpen.pump();
+                if(static_cast<bool>(state["tracker"]["playing"])){reopenedPlaying=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(reopenedPlaying,"reopened tracker plays the restored session");
+        }
+        // Project open/replace fences an active tracker before the audio install
+        // boundary. A tracker play admitted during preparation with unchanged
+        // persisted mode/selection is non-durable, and its old row due between
+        // the accepted install and message adoption must never start or mutate
+        // the newly installed project clips. The adopted project stays stopped.
+        {
+            ReplaceHarness trackerFence(block,48000);
+            loadWav(trackerFence,0,monoFile,"tracker project-open fence fixture load");
+            bool fenceStopped=false;
+            for(unsigned n=0;n<8000;++n){
+                const auto loaded=trackerFence.pump();
+                if(static_cast<int>(loaded["tracks"][0]["length"])==static_cast<int>(monoSamples.size())
+                    &&loaded["tracks"][0]["state"].toString()=="stopped"){
+                    fenceStopped=true;break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(fenceStopped,"tracker project-open fence fixture settles stopped");
+            loadCheck(post(trackerFence,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"syncMode","value":0})"))["ok"],
+                "tracker project-open fence unsync mode");
+            loadCheck(post(trackerFence,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"syncBpm","value":999})"))["ok"],
+                "tracker project-open fence fast tempo");
+            loadCheck(post(trackerFence,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"syncNum","value":1})"))["ok"],
+                "tracker project-open fence single beat");
+            for(const auto* command:{
+                R"({"operation":"tracker","action":"setPattern","index":0,"rows":2,"data":{"1_0":"ON"}})",
+                R"({"operation":"tracker","action":"setPlaylist","playlist":[0]})",
+                R"({"operation":"tracker","action":"setMode","mode":"pattern"})",
+                R"({"operation":"tracker","action":"selectPattern","index":0})"}){
+                loadCheck(post(trackerFence,juce::JSON::parse(command))["ok"],
+                    "tracker project-open fence song setup");
+            }
+            trackerFence.pump();
+            trackerFence.processor->holdProjectOpenStageForTest(2);
+            auto fenceReply=openPath(trackerFence,target,true);
+            loadCheck(fenceReply["ok"],"tracker project-open fence replacement admitted");
+            for(unsigned n=0;n<12000&&!trackerFence.processor->projectOpenStageHeldForTest();++n){
+                trackerFence.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(trackerFence.processor->projectOpenStageHeldForTest(),
+                "tracker project-open fence preparation held");
+            loadCheck(post(trackerFence,juce::JSON::parse(
+                R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})"))["ok"],
+                "tracker project-open fence play admitted during preparation");
+            bool fencePlaying=false;
+            for(unsigned n=0;n<300;++n){
+                const auto playing=trackerFence.pump();
+                if(static_cast<bool>(playing["tracker"]["playing"])){fencePlaying=true;break;}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(fencePlaying,"tracker project-open fence fixture is playing during preparation");
+            trackerFence.processor->holdProjectOpenStageForTest(0);
+            trackerFence.processor->holdProjectOpenStageForTest(3);
+            bool adoptionHeld=false;
+            for(unsigned n=0;n<12000;++n){
+                const auto state=trackerFence.pump();
+                if(trackerFence.processor->projectOpenStageHeldForTest()){adoptionHeld=true;break;}
+                if(state["projectOpenState"].toString()=="failed"
+                    ||state["projectOpenState"].toString()=="cancelled"){
+                    loadCheck(false,"tracker project-open fence replacement failed before install");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(adoptionHeld,"tracker project-open fence reaches post-install adoption hold");
+            // The accepted install has replaced track 0 with the archive clip.
+            // Pump past the old song's next row due sample before adoption.
+            bool fenceStayedStopped=true;
+            for(unsigned n=0;n<200;++n){
+                const auto installed=trackerFence.pump();
+                if(installed["tracks"][0]["state"].toString()!="stopped"
+                    ||static_cast<double>(installed["tracks"][0]["position"])!=0.0){
+                    fenceStayedStopped=false;break;
+                }
+            }
+            loadCheck(fenceStayedStopped,
+                "old tracker rows never start or mutate newly installed project clips before adoption");
+            const auto heldState=trackerFence.pump();
+            loadCheck(!static_cast<bool>(heldState["tracker"]["playing"]),
+                "project-open stop fence cancels tracker playback before adoption");
+            trackerFence.processor->holdProjectOpenStageForTest(0);
+            const auto fenceState=waitOpen(trackerFence,fenceReply,"tracker project-open fence terminal");
+            loadCheck(fenceState["projectOpenState"].toString()=="opened",
+                "tracker project-open fence replacement adopts project");
+            loadCheck(fenceState["tracks"][0]["state"].toString()=="stopped"
+                &&static_cast<int>(fenceState["tracks"][0]["length"])==static_cast<int>(monoSamples.size())
+                &&static_cast<int>(fenceState["tracks"][0]["waveformId"])!=0
+                &&static_cast<double>(fenceState["tracks"][0]["position"])==0.0
+                &&!static_cast<bool>(fenceState["tracker"]["playing"]),
+                "adopted project stays stopped at zero with tracker cancelled");
+        }
     });
 
     projectRecoveryProcessorTests(block);

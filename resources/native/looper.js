@@ -3725,6 +3725,603 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             return { refresh };
         }
+        // Native tracker transport. The preserved tracker module keeps its
+        // grid, editing, copy/clear and .trk dialogs; native owns row deadlines
+        // and state. Loop columns 0..19 are supported; drone and sampler columns
+        // remain unported.
+        // TRACKER_UI_BEGIN
+        function createTrackerUi(env) {
+            const { rpc, notify, document, window, getSnapshot } = env;
+            if (!rpc || !document) return null;
+            const currentSnapshot = typeof getSnapshot === 'function' ? getSnapshot : () => null;
+            const tracker = {
+                isPlaying: false, mode: 'song', currentPatternIdx: 0, currentRow: 0,
+                playlist: [0], playlistIndex: 0, patterns: [{ rows: 16, data: {} }],
+            };
+            const columns = 20, maxRows = 512, maxPatterns = 64;
+            const metrics = { cellW: 32, cellH: 16, headerH: 20, rowHeaderW: 30 };
+            let nativeKey = '', pendingWrites = 0, applyingSong = false, reloadPending = false;
+            let activeSongApply = null;
+            let syncing = false, syncDirty = false, syncWaiters = [], syncEpoch = 0, activeSync = null;
+            let loadingSong = false;
+            let lastHighlightedRow = -1, highlightedPatternIdx = -1;
+            let playRequest = 0, pausePending = Promise.resolve();
+            const playButton = document.getElementById('trackerPlayBtn');
+            const stopButton = document.getElementById('trackerStopBtn');
+            const transportButtons = [...document.querySelectorAll('.tracker-transport-actions button')];
+            const extraTransport = transportButtons.filter(button => button !== playButton && button !== stopButton);
+            const saveSongButton = extraTransport[0], loadSongButton = extraTransport[1];
+            const loadSongFile = document.getElementById('loadSongFile');
+            const patternButtons = [...document.querySelectorAll('.tracker-pattern-actions button')];
+            const addPatternButton = patternButtons[0], clonePatternButton = patternButtons[1], deletePatternButton = patternButtons[2];
+            const songModeButton = document.getElementById('trackerSongModeBtn');
+            const patternModeButton = document.getElementById('trackerPatternModeBtn');
+            const patternSelect = document.getElementById('patternSelect');
+            const sequenceInput = document.getElementById('trackerSequenceInput');
+            const addRowButton = document.getElementById('trackerAddRowBtn');
+            const followToggle = document.getElementById('trackerFollow');
+            const runState = document.getElementById('trackerRunState');
+            const modeState = document.getElementById('trackerModeState');
+            const patternInfo = document.getElementById('trackerPatternInfo');
+            const canvas = document.getElementById('trackerCanvas');
+            const ctx = canvas && typeof canvas.getContext === 'function'
+                ? canvas.getContext('2d', { alpha: false }) : null;
+            const activate = element => {
+                if (!element) return;
+                element.disabled = false;
+                if (typeof element.removeAttribute === 'function') element.removeAttribute('title');
+            };
+            [playButton, stopButton, saveSongButton, loadSongButton, loadSongFile,
+                addPatternButton, clonePatternButton, deletePatternButton, songModeButton,
+                patternModeButton, patternSelect, sequenceInput, addRowButton, followToggle].forEach(activate);
+            const listen = (element, type, handler) => {
+                if (element && typeof element.addEventListener === 'function') element.addEventListener(type, handler);
+            };
+            const getPatternIndex = value => {
+                const index = Number(value);
+                return Number.isInteger(index) && index >= 0 && index < tracker.patterns.length ? index : 0;
+            };
+            const currentPattern = () => tracker.patterns[getPatternIndex(tracker.currentPatternIdx)];
+            const statusKey = status => [status?.epoch, status?.revision, status?.patternCount,
+                status?.playlistLength, status?.selectedPattern, status?.mode].join(':');
+            const send = async request => {
+                ++pendingWrites;
+                try {
+                    const reply = await rpc({ operation: 'tracker', ...request });
+                    if (reply?.ok) {
+                        if (reply.tracker) nativeKey = statusKey(reply.tracker);
+                    } else if (reply?.error) notify(reply.error);
+                    return reply;
+                } catch (error) {
+                    notify(error?.message ?? String(error));
+                    return null;
+                } finally { --pendingWrites; }
+            };
+            // Compact rows*20 payload stays inside the 32 KiB bridge envelope even
+            // for a fully populated 512-row pattern.
+            const patternPayload = pattern => {
+                const rows = Number(pattern?.rows) || 16;
+                const codes = { ON: 'N', OFF: 'F', MUT: 'M', UNM: 'U', LOP: 'L' };
+                let data = '';
+                for (let row = 0; row < rows; ++row)
+                    for (let column = 0; column < columns; ++column)
+                        data += codes[pattern?.data?.[`${row}_${column}`]] || '.';
+                return { rows, data };
+            };
+            const renderSequence = () => {
+                if (sequenceInput) sequenceInput.value = tracker.playlist
+                    .map(value => String(value || 0).padStart(2, '0')).join(', ');
+            };
+            const updatePatternSelect = () => {
+                if (!patternSelect) return;
+                if (typeof patternSelect.replaceChildren === 'function') patternSelect.replaceChildren();
+                else patternSelect.innerHTML = '';
+                for (let index = 0; index < tracker.patterns.length; ++index) {
+                    const option = document.createElement('option');
+                    option.value = String(index);
+                    option.textContent = String(index).padStart(2, '0');
+                    patternSelect.appendChild(option);
+                }
+                patternSelect.value = String(getPatternIndex(tracker.currentPatternIdx));
+            };
+            const updateControlUI = () => {
+                const mode = tracker.mode === 'pattern' ? 'pattern' : 'song';
+                const modeLabel = mode.toUpperCase();
+                const isPlaying = tracker.isPlaying;
+                const patternIndex = getPatternIndex(tracker.currentPatternIdx);
+                const rowCount = Math.max(1, Number(tracker.patterns[patternIndex]?.rows) || 16);
+                if (playButton) {
+                    playButton.textContent = isPlaying ? `STOP ${modeLabel}` : `[P]LAY ${modeLabel}`;
+                    playButton.setAttribute('aria-pressed', String(isPlaying));
+                    playButton.classList.toggle('is-running', isPlaying);
+                }
+                if (runState) {
+                    runState.dataset.state = isPlaying ? 'running' : 'stopped';
+                    const label = typeof runState.querySelector === 'function' ? runState.querySelector('strong') : null;
+                    if (label) label.textContent = isPlaying ? `RUNNING ${modeLabel}` : 'STOPPED';
+                }
+                if (modeState) modeState.textContent = `${modeLabel} MODE`;
+                if (songModeButton) songModeButton.setAttribute('aria-pressed', String(mode === 'song'));
+                if (patternModeButton) patternModeButton.setAttribute('aria-pressed', String(mode === 'pattern'));
+                if (patternInfo) patternInfo.textContent = `PAT ${String(patternIndex).padStart(2, '0')} · ${rowCount} ROWS`;
+                if (addRowButton) addRowButton.disabled = rowCount >= maxRows;
+            };
+            const draw = () => {
+                if (!canvas || !ctx) return;
+                const pattern = currentPattern();
+                const rowCount = Math.max(1, Number(pattern?.rows) || 16);
+                const totalColumns = columns;
+                const width = metrics.rowHeaderW + totalColumns * metrics.cellW;
+                const height = metrics.headerH + rowCount * metrics.cellH;
+                const dpr = (window && Number(window.devicePixelRatio)) || 1;
+                if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+                    canvas.width = width * dpr; canvas.height = height * dpr;
+                    if (canvas.style) { canvas.style.width = width + 'px'; canvas.style.height = height + 'px'; }
+                }
+                if (typeof ctx.resetTransform === 'function') ctx.resetTransform();
+                else if (typeof ctx.setTransform === 'function') ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.scale(dpr, dpr);
+                ctx.fillStyle = '#000'; ctx.fillRect(0, 0, width, height);
+                ctx.fillStyle = '#444'; ctx.fillRect(0, 0, width, metrics.headerH);
+                ctx.fillStyle = '#fff'; ctx.font = '9px "Courier New", monospace'; ctx.textAlign = 'center';
+                for (let column = 0; column < totalColumns; ++column)
+                    ctx.fillText(String(column + 1), metrics.rowHeaderW + column * metrics.cellW + metrics.cellW / 2, 13);
+                for (let row = 0; row < rowCount; ++row) {
+                    const y = metrics.headerH + row * metrics.cellH;
+                    const active = tracker.isPlaying && row === lastHighlightedRow
+                        && tracker.currentPatternIdx === highlightedPatternIdx;
+                    if (active) { ctx.fillStyle = '#222'; ctx.fillRect(0, y, width, metrics.cellH); }
+                    ctx.fillStyle = active ? '#0f0' : '#666';
+                    ctx.fillText(String(row), metrics.rowHeaderW / 2, y + 11);
+                    ctx.strokeStyle = '#222'; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+                    for (let column = 0; column < totalColumns; ++column) {
+                        const key = `${row}_${column}`;
+                        const value = pattern?.data?.[key] || '---';
+                        const x = metrics.rowHeaderW + column * metrics.cellW;
+                        if (value === 'ON') ctx.fillStyle = '#0f0';
+                        else if (value === 'OFF') ctx.fillStyle = '#f00';
+                        else if (value !== '---') ctx.fillStyle = '#ff0';
+                        else ctx.fillStyle = '#444';
+                        ctx.fillText(value, x + metrics.cellW / 2, y + 11);
+                        if (row === 0) {
+                            ctx.strokeStyle = '#222'; ctx.beginPath();
+                            ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
+                        }
+                    }
+                }
+            };
+            const renderGrid = () => { draw(); };
+            const highlightRow = row => {
+                lastHighlightedRow = row;
+                highlightedPatternIdx = getPatternIndex(tracker.currentPatternIdx);
+                renderGrid();
+            };
+            const pruneCells = data => {
+                const result = {};
+                for (const [key, value] of Object.entries(data || {})) {
+                    const match = /^(0|[1-9]\d*)_(0|[1-9]\d*)$/.exec(key);
+                    if (!match) continue;
+                    if (Number(match[2]) >= columns || typeof value !== 'string') continue;
+                    if (!['ON', 'OFF', 'MUT', 'UNM', 'LOP'].includes(value)) continue;
+                    result[key] = value;
+                }
+                return result;
+            };
+            const applySongReply = reply => {
+                if (!reply?.ok || !reply.song) return false;
+                const patterns = Array.isArray(reply.song.patterns) && reply.song.patterns.length
+                    ? reply.song.patterns.map(pattern => ({
+                        rows: Math.max(1, Math.min(maxRows, Number(pattern?.rows) || 16)),
+                        data: pruneCells(pattern?.data),
+                    })) : [{ rows: 16, data: {} }];
+                tracker.patterns = patterns;
+                const playlist = Array.isArray(reply.song.playlist)
+                    ? reply.song.playlist.map(Number).filter(index => Number.isInteger(index) && index >= 0 && index < patterns.length)
+                    : [];
+                tracker.playlist = playlist.length ? playlist : [0];
+                tracker.mode = reply.tracker?.mode === 'pattern' ? 'pattern' : 'song';
+                tracker.currentPatternIdx = getPatternIndex(reply.tracker?.selectedPattern);
+                tracker.currentRow = Number(reply.tracker?.row) || 0;
+                tracker.playlistIndex = Number(reply.tracker?.playlistIndex) || 0;
+                tracker.isPlaying = !!reply.tracker?.playing;
+                nativeKey = statusKey(reply.tracker);
+                reloadPending = false;
+                updateControlUI(); updatePatternSelect(); renderSequence(); renderGrid();
+                return true;
+            };
+            const applySong = () => {
+                if (loadingSong) return Promise.resolve(false);
+                if (applyingSong) return activeSongApply || Promise.resolve(false);
+                applyingSong = true;
+                const run = (async () => {
+                    try {
+                        if (applySongReply(await send({ action: 'get' }))) return true;
+                        // Failed/malformed status fetches are retried once before the
+                        // poll loop's next attempt; nativeKey advances only on a valid song.
+                        if (applySongReply(await send({ action: 'get' }))) return true;
+                        reloadPending = true;
+                        return false;
+                    } catch (error) {
+                        reloadPending = true;
+                        return false;
+                    } finally {
+                        applyingSong = false;
+                        if (activeSongApply === run) activeSongApply = null;
+                    }
+                })();
+                activeSongApply = run;
+                return run;
+            };
+            const fetchStatus = async epoch => {
+                if (epoch !== syncEpoch) return { cancelled: true };
+                let status = await send({ action: 'status' });
+                if (epoch !== syncEpoch) return { cancelled: true };
+                if (!status?.ok) {
+                    // Retry one transient status-fetch failure before reloading.
+                    status = await send({ action: 'status' });
+                    if (epoch !== syncEpoch) return { cancelled: true };
+                }
+                return { status };
+            };
+            const syncAllOnce = async epoch => {
+                if (epoch !== syncEpoch) return 'cancelled';
+                const patterns = Array.isArray(tracker.patterns) && tracker.patterns.length
+                    ? tracker.patterns : [{ rows: 16, data: {} }];
+                if (patterns.length > maxPatterns) {
+                    notify(`At most ${maxPatterns} tracker patterns are supported`);
+                    return 'failed';
+                }
+                for (let index = 0; index < patterns.length; ++index) {
+                    if (epoch !== syncEpoch) return 'cancelled';
+                    const reply = await send({ action: 'setPattern', index,
+                        ...patternPayload(patterns[index]) });
+                    if (epoch !== syncEpoch) return 'cancelled';
+                    if (!reply?.ok) return 'failed';
+                }
+                const firstStatus = await fetchStatus(epoch);
+                if (firstStatus.cancelled) return 'cancelled';
+                let status = firstStatus.status;
+                if (!status?.ok) return 'failed';
+                let count = Number(status?.tracker?.patternCount) || 0;
+                while (count > patterns.length) {
+                    if (epoch !== syncEpoch) return 'cancelled';
+                    const reply = await send({ action: 'deletePattern', index: patterns.length });
+                    if (epoch !== syncEpoch) return 'cancelled';
+                    if (!reply?.ok) return 'failed';
+                    const nextStatus = await fetchStatus(epoch);
+                    if (nextStatus.cancelled) return 'cancelled';
+                    status = nextStatus.status;
+                    if (!status?.ok) return 'failed';
+                    count = Number(status?.tracker?.patternCount) || 0;
+                }
+                if (epoch !== syncEpoch) return 'cancelled';
+                if (!(await send({ action: 'setPlaylist',
+                    playlist: Array.isArray(tracker.playlist) && tracker.playlist.length ? tracker.playlist : [0] }))?.ok)
+                    return epoch === syncEpoch ? 'failed' : 'cancelled';
+                if (epoch !== syncEpoch) return 'cancelled';
+                if (!(await send({ action: 'setMode', mode: tracker.mode === 'pattern' ? 'pattern' : 'song' }))?.ok)
+                    return epoch === syncEpoch ? 'failed' : 'cancelled';
+                if (epoch !== syncEpoch) return 'cancelled';
+                if (!(await send({ action: 'selectPattern', index: getPatternIndex(tracker.currentPatternIdx) }))?.ok)
+                    return epoch === syncEpoch ? 'failed' : 'cancelled';
+                return 'ok';
+            };
+            // Structural edits are serialized and coalesced so rapid add/clone/
+            // delete cannot interleave; a .trk load fences this epoch first.
+            const syncAll = () => new Promise(resolve => {
+                if (loadingSong) { resolve(false); return; }
+                const epoch = syncEpoch;
+                syncWaiters.push(resolve);
+                if (syncing) { syncDirty = true; return; }
+                syncing = true; syncDirty = false;
+                let finishSync = null;
+                activeSync = new Promise(done => { finishSync = done; });
+                (async () => {
+                    let ok = true, cancelled = false;
+                    try {
+                        do {
+                            syncDirty = false;
+                            const result = await syncAllOnce(epoch);
+                            if (result === 'cancelled' || epoch !== syncEpoch) { ok = false; cancelled = true; break; }
+                            if (result !== 'ok') { ok = false; break; }
+                        } while (syncDirty && epoch === syncEpoch);
+                        if (!ok && !cancelled && epoch === syncEpoch) await applySong();
+                    } catch (error) {
+                        ok = false;
+                        notify(error?.message ?? String(error));
+                        if (epoch === syncEpoch) await applySong();
+                    }
+                    syncing = false;
+                    const waiters = syncWaiters; syncWaiters = [];
+                    for (const done of waiters) { try { done(ok); } catch (error) { /* UI */ } }
+                    if (finishSync) finishSync();
+                    activeSync = null;
+                })();
+            });
+            // Serialize/fence any in-flight structural sync before a .trk load.
+            // The epoch bump stops pending syncAllOnce steps from touching the
+            // loaded song; waiting drains any already-dispatched request first.
+            const fenceSyncForLoad = async () => {
+                ++syncEpoch;
+                syncDirty = false;
+                if (activeSync) await activeSync;
+                if (activeSongApply) await activeSongApply;
+            };
+            const applyStatus = status => {
+                if (!status) return;
+                const key = statusKey(status);
+                if (!pendingWrites && !applyingSong && !syncing && !loadingSong
+                    && (reloadPending || key !== nativeKey) && !status.playing) {
+                    applySong();
+                }
+                const playing = !!status.playing;
+                const row = Math.max(0, Number(status.row) || 0);
+                const pattern = Math.max(0, Number(status.pattern) || 0);
+                const playlistIndex = Math.max(0, Number(status.playlistIndex) || 0);
+                const follow = followToggle?.checked;
+                const showPattern = playing && (status.mode === 'pattern' || follow);
+                const highlight = playing ? row : -1;
+                const changed = tracker.isPlaying !== playing || tracker.currentRow !== row
+                    || tracker.playlistIndex !== playlistIndex
+                    || lastHighlightedRow !== highlight
+                    || highlightedPatternIdx !== pattern
+                    || (showPattern && tracker.currentPatternIdx !== pattern);
+                tracker.isPlaying = playing;
+                tracker.currentRow = row;
+                tracker.playlistIndex = playlistIndex;
+                if (showPattern) tracker.currentPatternIdx = pattern;
+                lastHighlightedRow = highlight;
+                highlightedPatternIdx = pattern;
+                if (changed) { updateControlUI(); renderGrid(); }
+            };
+            const togglePlay = async () => {
+                if (tracker.isPlaying) {
+                    // Reference pause keeps the row/playlist cursor and loop audio.
+                    ++playRequest;
+                    const pending = send({ action: 'pause' });
+                    pausePending = pending.then(() => undefined, () => undefined);
+                    tracker.isPlaying = false;
+                    updateControlUI(); renderGrid();
+                    return;
+                }
+                if (!currentSnapshot()?.audioReady) { notify('Audio is not ready'); return; }
+                const request = ++playRequest;
+                if (!(await syncAll())) return;
+                await pausePending;
+                if (request !== playRequest) return;
+                // Omit row/playlistIndex: the native owner resumes its retained
+                // cursor deterministically even across a rapid pause/play toggle.
+                const reply = await send({ action: 'play',
+                    mode: tracker.mode === 'pattern' ? 'pattern' : 'song',
+                    pattern: getPatternIndex(tracker.currentPatternIdx) });
+                if (request !== playRequest) return;
+                if (reply?.ok) { tracker.isPlaying = true; updateControlUI(); renderGrid(); }
+            };
+            const stop = () => {
+                ++playRequest;
+                send({ action: 'stop' });
+                const current = currentSnapshot();
+                if (current?.audioReady) {
+                    rpc({ operation: 'loop', action: 'stopAll', track: 0, value: 0,
+                        generation: current.generation, expiresAt: Date.now() + 3000 }).catch(() => {});
+                    rpc({ operation: 'drone', action: 'stopAll', id: 0 }).catch(() => {});
+                }
+                tracker.isPlaying = false;
+                tracker.currentRow = 0;
+                tracker.playlistIndex = 0;
+                lastHighlightedRow = -1;
+                updateControlUI(); renderGrid();
+            };
+            const cellClick = async (row, column) => {
+                const pattern = currentPattern();
+                if (!pattern || !Number.isInteger(row) || !Number.isInteger(column)
+                    || row < 0 || column < 0 || column >= columns
+                    || row >= Math.max(1, Number(pattern.rows) || 16)) return;
+                if (!pattern.data || typeof pattern.data !== 'object') pattern.data = {};
+                const key = `${row}_${column}`;
+                const patternIndex = getPatternIndex(tracker.currentPatternIdx);
+                const hadPrevious = Object.prototype.hasOwnProperty.call(pattern.data, key);
+                const previous = hadPrevious ? pattern.data[key] : undefined;
+                const cycles = ['---', 'ON', 'OFF', 'MUT', 'UNM', 'LOP'];
+                let index = cycles.indexOf(pattern.data[key] || '---');
+                if (index < 0) index = 0;
+                const next = cycles[(index + 1) % cycles.length];
+                if (next === '---') delete pattern.data[key];
+                else pattern.data[key] = next;
+                renderGrid();
+                const reply = await send({ action: 'setCell', pattern: patternIndex,
+                    row, column, command: next });
+                if (!reply?.ok) {
+                    const current = Object.prototype.hasOwnProperty.call(pattern.data, key)
+                        ? pattern.data[key] : '---';
+                    if (current === next) {
+                        if (hadPrevious) pattern.data[key] = previous;
+                        else delete pattern.data[key];
+                        renderGrid();
+                    }
+                }
+            };
+            const appendPattern = pattern => {
+                if (tracker.patterns.length >= maxPatterns) {
+                    notify(`At most ${maxPatterns} tracker patterns are supported`);
+                    return;
+                }
+                tracker.patterns.push(pattern);
+                tracker.currentPatternIdx = tracker.patterns.length - 1;
+                updatePatternSelect(); updateControlUI(); renderGrid();
+                syncAll();
+            };
+            const selectPattern = async index => {
+                const previous = tracker.currentPatternIdx;
+                const next = getPatternIndex(index);
+                tracker.currentPatternIdx = next;
+                if (patternSelect) patternSelect.value = String(next);
+                updateControlUI(); renderGrid();
+                const reply = await send({ action: 'selectPattern', index: next });
+                if (!reply?.ok && tracker.currentPatternIdx === next) {
+                    tracker.currentPatternIdx = previous;
+                    if (patternSelect) patternSelect.value = String(getPatternIndex(previous));
+                    updateControlUI(); renderGrid();
+                }
+            };
+            const setMode = async mode => {
+                const previous = tracker.mode;
+                tracker.mode = mode === 'pattern' ? 'pattern' : 'song';
+                updateControlUI();
+                const reply = await send({ action: 'setMode', mode: tracker.mode });
+                if (!reply?.ok && tracker.mode === (mode === 'pattern' ? 'pattern' : 'song')) {
+                    tracker.mode = previous;
+                    updateControlUI();
+                }
+            };
+            const updateSequence = async value => {
+                const previousPlaylist = tracker.playlist.slice();
+                const previousIndex = tracker.playlistIndex;
+                const numbers = (String(value).match(/\d+/g) || [])
+                    .map(Number)
+                    .filter(index => Number.isInteger(index) && index >= 0 && index < tracker.patterns.length);
+                tracker.playlist = numbers.length ? numbers : [0];
+                tracker.playlistIndex %= tracker.playlist.length;
+                renderSequence();
+                const sentPlaylist = tracker.playlist.slice();
+                const reply = await send({ action: 'setPlaylist', playlist: sentPlaylist });
+                if (!reply?.ok && tracker.playlist.length === sentPlaylist.length
+                    && tracker.playlist.every((entry, i) => entry === sentPlaylist[i])) {
+                    tracker.playlist = previousPlaylist;
+                    tracker.playlistIndex = previousIndex;
+                    renderSequence();
+                }
+            };
+            const normalizePlaylist = values => {
+                const playlist = (Array.isArray(values) ? values : [])
+                    .map(value => Number(value))
+                    .filter(index => Number.isInteger(index) && index >= 0 && index < tracker.patterns.length);
+                return playlist.length ? playlist : [0];
+            };
+            const loadSong = async event => {
+                const file = event?.target?.files?.[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const data = JSON.parse(text);
+                    if (!data || typeof data !== 'object' || Array.isArray(data))
+                        throw new Error('Invalid song file');
+                    ++playRequest;
+                    loadingSong = true;
+                    try {
+                        // One validated native import: stop playback, reset/select
+                        // pattern zero, prune unsupported columns and publish once.
+                        // Fence/serialize in-flight structural sync first so stale
+                        // pattern/playlist/mode writes cannot overwrite it.
+                        await fenceSyncForLoad();
+                        const reply = await send({ action: 'load', song: data });
+                        if (!reply?.ok) return;
+                        if (applySongReply(reply)) {
+                            if (window && typeof window.alert === 'function') window.alert('Song loaded!');
+                        } else {
+                            reloadPending = true;
+                        }
+                    } finally {
+                        loadingSong = false;
+                    }
+                } catch (error) {
+                    notify(error?.message ?? 'Invalid song file');
+                } finally {
+                    try { event.target.value = ''; } catch (error) { /* file input */ }
+                }
+            };
+            const saveSong = () => {
+                if (!window || typeof window.Blob !== 'function' || !window.URL) {
+                    notify('Song export is unavailable');
+                    return;
+                }
+                const snapshot = currentSnapshot();
+                const data = {
+                    version: 'v0.76.16', type: 'ascii_tracker_song',
+                    playlist: tracker.playlist.slice(),
+                    patterns: tracker.patterns.map(pattern => ({
+                        rows: Number(pattern.rows) || 16, data: { ...(pattern.data || {}) },
+                    })),
+                    loopColumns: columns, droneColumns: 0,
+                    bpm: Number(snapshot?.syncBpm) || 120,
+                    timeSig: { num: Number(snapshot?.syncNum) || 4, den: Number(snapshot?.syncDen) || 4 },
+                };
+                const blob = new window.Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                const url = window.URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url; link.download = `song_${Date.now()}.trk`; link.click();
+                if (typeof window.setTimeout === 'function')
+                    window.setTimeout(() => window.URL.revokeObjectURL(url), 100);
+            };
+            listen(playButton, 'click', () => { togglePlay(); });
+            listen(stopButton, 'click', () => { stop(); });
+            listen(saveSongButton, 'click', () => { saveSong(); });
+            listen(loadSongButton, 'click', () => { if (loadSongFile && loadSongFile.click) loadSongFile.click(); });
+            listen(loadSongFile, 'change', event => { loadSong(event); });
+            listen(addPatternButton, 'click', () => {
+                appendPattern({ rows: 16, data: {} });
+            });
+            listen(clonePatternButton, 'click', () => {
+                const source = currentPattern();
+                if (!source) return;
+                appendPattern({ rows: Math.max(1, Number(source.rows) || 16),
+                    data: { ...(source.data || {}) } });
+            });
+            listen(deletePatternButton, 'click', () => {
+                if (tracker.patterns.length <= 1) return;
+                const deleted = getPatternIndex(tracker.currentPatternIdx);
+                tracker.patterns.splice(deleted, 1);
+                const replacement = Math.min(deleted, tracker.patterns.length - 1);
+                tracker.playlist = tracker.playlist.map(index => {
+                    if (index < deleted) return index;
+                    if (index > deleted) return index - 1;
+                    return replacement;
+                });
+                tracker.playlist = normalizePlaylist(tracker.playlist);
+                tracker.playlistIndex %= tracker.playlist.length;
+                tracker.currentPatternIdx = replacement;
+                updatePatternSelect(); renderSequence(); updateControlUI(); renderGrid();
+                syncAll();
+            });
+            listen(songModeButton, 'click', () => { setMode('song'); });
+            listen(patternModeButton, 'click', () => { setMode('pattern'); });
+            listen(patternSelect, 'change', () => { selectPattern(patternSelect.value); });
+            listen(sequenceInput, 'input', () => {
+                if (sequenceInput) sequenceInput.value = String(sequenceInput.value || '').replace(/[^0-9, ]/g, '');
+            });
+            listen(sequenceInput, 'change', () => { updateSequence(sequenceInput.value); });
+            listen(addRowButton, 'click', async () => {
+                const pattern = currentPattern();
+                if (!pattern || Number(pattern.rows) >= maxRows) return;
+                const patternIndex = getPatternIndex(tracker.currentPatternIdx);
+                const previousRows = Number(pattern.rows) || 0;
+                pattern.rows = previousRows + 1;
+                updateControlUI(); renderGrid();
+                const reply = await send({ action: 'setPattern', index: patternIndex,
+                    ...patternPayload(pattern) });
+                if (!reply?.ok && Number(pattern.rows) === previousRows + 1) {
+                    pattern.rows = previousRows;
+                    updateControlUI(); renderGrid();
+                }
+            });
+            listen(canvas, 'click', event => {
+                if (!canvas) return;
+                const rect = canvas.getBoundingClientRect();
+                const x = event.clientX - rect.left, y = event.clientY - rect.top;
+                if (y < metrics.headerH || x < metrics.rowHeaderW) return;
+                const row = Math.floor((y - metrics.headerH) / metrics.cellH);
+                const column = Math.floor((x - metrics.rowHeaderW) / metrics.cellW);
+                cellClick(row, column);
+            });
+            updatePatternSelect(); renderSequence(); updateControlUI(); renderGrid();
+            applySong();
+            return { applyStatus };
+        }
+        // TRACKER_UI_END
+        const trackerNative = createTrackerUi({
+            rpc, notify, document, window,
+            getSnapshot: () => snapshot
+        });
         async function poll() {
             try {
                 const snapshotFence=inputFxMutationSerial;
@@ -3733,6 +4330,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(snapshot && reply.generation!==snapshot.generation){scheduler.reset();stutter.cancel();keyboard.cancel();releaseCapturedPointers();rows.forEach(r=>{r.waveformId=0;r.wavePeaks=null;});}
                 if(reply.frame!==lastFrame || reply.generation!==snapshot?.generation){lastFrame=reply.frame;advancedAt=Date.now();}
                 snapshot=reply;inputFxSnapshotSerial=snapshotFence;
+                if(typeof trackerNative!=='undefined')trackerNative?.applyStatus(reply.tracker);
                 midi.render(reply.midi);
                 mergeNotice.observe(reply);
                 // Native navigation owns export cancellation; late frontend cleanup could cancel a new picker.

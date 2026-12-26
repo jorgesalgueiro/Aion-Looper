@@ -8,6 +8,8 @@
 #include <limits>
 #include <cmath>
 #include <string_view>
+#include <atomic>
+#include <thread>
 namespace {thread_local bool audioWatch=false;std::atomic<int> audioAllocations{0};void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}}
 void* operator new(std::size_t n){if(audioWatch)++audioAllocations;if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void operator delete(void* p) noexcept {if(audioWatch)++audioAllocations;std::free(p);}
@@ -122,6 +124,393 @@ void inputStripMidiTests(int block){
  check(static_cast<int>(state["midi"]["bindings"][180])==0&&std::abs(static_cast<double>(input(state)["fader"])-1.0)<1e-9,"cancelled INPUT fader learn is inert");
  std::cout<<"PASS: INPUT trim/fader/pan/mute/solo share MIDI learn/clear/cancel/reload and never steal transport or SUS at "<<block<<"\n";
 }
+void trackerProcessorTests(int block){
+ auto p=std::make_unique<AionProcessor>();
+ p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ const auto rpc=[&](const char* text){auto v=p->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+ const auto attempt=[&](const char* text){return p->request({juce::JSON::parse(text)});};
+ const auto snapshot=[&]{return rpc(R"({"operation":"snapshot"})");};
+ rpc(R"({"operation":"setParameter","id":"syncMode","value":0})");
+ rpc(R"({"operation":"setParameter","id":"syncBpm","value":999})");
+ rpc(R"({"operation":"setParameter","id":"syncNum","value":1})");
+ auto state=snapshot();
+ auto song=rpc(R"({"operation":"tracker","action":"get"})");
+ check(song["song"]["patterns"].size()==1&&song["song"]["playlist"].size()==1,"Default native tracker song");
+ check(static_cast<int>(state["tracker"]["patternCount"])==1&&!static_cast<bool>(state["tracker"]["playing"]),"Tracker snapshot starts stopped");
+ rpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":4,"data":{"0_0":"MUT","1_0":"UNM","2_0":"MUT","3_0":"UNM"}})");
+ rpc(R"({"operation":"tracker","action":"setPlaylist","playlist":[0,99]})");
+ rpc(R"({"operation":"tracker","action":"setMode","mode":"song"})");
+ rpc(R"({"operation":"tracker","action":"selectPattern","index":0})");
+ song=rpc(R"({"operation":"tracker","action":"get"})");
+ check(static_cast<int>(song["song"]["patterns"][0]["rows"])==4&&song["song"]["patterns"][0]["data"]["0_0"].toString()=="MUT","Tracker pattern edit persists");
+ check(song["song"]["playlist"].size()==1,"Tracker playlist normalization drops out-of-range entries");
+ rpc(R"({"operation":"tracker","action":"play","row":0,"playlistIndex":0})");
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ const auto allocationBase=audioAllocations.load();
+ int samples=0,muteFrame=-1,unmuteFrame=-1;
+ while(samples<1500){
+  audio.clear();audioWatch=true;p->processBlock(audio,midi);audioWatch=false;samples+=block;
+  state=snapshot();
+  const bool muted=static_cast<bool>(state["tracks"][0]["muted"]);
+  if(muted&&muteFrame<0)muteFrame=samples;
+  if(!muted&&muteFrame>=0&&unmuteFrame<0)unmuteFrame=samples;
+ }
+ const double rowSamples=std::max(0.1*8000.0,(60.0/999.0)*1.0*8000.0);
+ check(muteFrame>0&&muteFrame<=400+block,"Tracker MUT row applied on the native clock");
+ check(unmuteFrame>muteFrame&&unmuteFrame<=400+rowSamples+block,"Tracker UNM row applied on the next row");
+ check(static_cast<bool>(state["tracker"]["playing"])&&static_cast<int>(state["tracker"]["row"])>=1,"Tracker playback publishes row progress");
+ check(audioAllocations.load()==allocationBase,"Tracker callback performs zero new/delete");
+ rpc(R"({"operation":"tracker","action":"pause"})");
+ audio.clear();p->processBlock(audio,midi);state=snapshot();
+ check(!static_cast<bool>(state["tracker"]["playing"])&&static_cast<int>(state["tracker"]["row"])==2,
+   "Tracker pause stops scheduling at the next-row cursor");
+ rpc(R"({"operation":"tracker","action":"stop"})");
+ audio.clear();p->processBlock(audio,midi);state=snapshot();
+ check(!static_cast<bool>(state["tracker"]["playing"])&&static_cast<int>(state["tracker"]["row"])==0
+   &&static_cast<int>(state["tracker"]["playlistIndex"])==0,"Tracker STOP ends scheduling and resets position");
+ // Versioned state roundtrip preserves the song and older states stay valid.
+ juce::MemoryBlock saved;p->getStateInformation(saved);
+ auto q=std::make_unique<AionProcessor>();q->setPlayConfigDetails(2,2,8000,block);q->prepareToPlay(8000,block);
+ q->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ auto restored=q->request({juce::JSON::parse(R"({"operation":"tracker","action":"get"})")});
+ check(static_cast<int>(restored["song"]["patterns"][0]["rows"])==4&&restored["song"]["patterns"][0]["data"]["0_0"].toString()=="MUT"
+   &&restored["song"]["patterns"][0]["data"]["1_0"].toString()=="UNM","Tracker song survives versioned state save/load");
+ // Original .trk schema stays readable/writable through the shared operation.
+ auto exported=rpc(R"({"operation":"tracker","action":"save"})");
+ check(static_cast<int>(exported["song"]["loopColumns"])==20&&static_cast<int>(exported["song"]["droneColumns"])==0
+   &&exported["song"]["patterns"][0]["data"]["0_0"].toString()=="MUT","Tracker exports the original .trk schema");
+ rpc(R"({"operation":"tracker","action":"clonePattern","index":0})");
+ rpc(R"({"operation":"tracker","action":"setCell","pattern":1,"row":0,"column":0,"command":"OFF"})");
+ rpc(R"({"operation":"tracker","action":"clearCell","pattern":1,"row":0,"column":0})");
+ rpc(R"({"operation":"tracker","action":"setPlaylist","playlist":[0,1]})");
+ rpc(R"({"operation":"tracker","action":"deletePattern","index":0})");
+ song=rpc(R"({"operation":"tracker","action":"get"})");
+ check(static_cast<int>(song["tracker"]["patternCount"])==1&&song["song"]["playlist"].size()==2,"Tracker clone/clear/delete remaps the playlist");
+ // Malformed edits reject without changing the accepted song.
+ const auto revision=song["tracker"]["revision"];
+ check(!attempt(R"({"operation":"tracker","action":"setPattern","index":5})").getProperty("ok",false),"Tracker rejects a pattern gap");
+ check(!attempt(R"({"operation":"tracker","action":"setPattern","index":0,"rows":0})").getProperty("ok",false),"Tracker rejects zero rows");
+ check(!attempt(R"({"operation":"tracker","action":"setPattern","index":0,"data":{"0_x":"ON"}})").getProperty("ok",false),"Tracker rejects a malformed cell key");
+ check(!attempt(R"({"operation":"tracker","action":"setPattern","index":0,"data":"short"})").getProperty("ok",false),"Tracker rejects a malformed compact pattern");
+ check(!attempt(R"({"operation":"tracker","action":"setCell","pattern":0,"row":0,"column":20,"command":"ON"})").getProperty("ok",false),"Tracker rejects a column outside the loop bank");
+ check(!attempt(R"({"operation":"tracker","action":"setCell","pattern":0,"row":0,"column":0,"command":"XX"})").getProperty("ok",false),"Tracker rejects an unknown command");
+ song=rpc(R"({"operation":"tracker","action":"get"})");
+ check(song["tracker"]["revision"]==revision,"Rejected tracker edits leave the song revision unchanged");
+ rpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":512})");
+ check(!attempt(R"({"operation":"tracker","action":"addRow","index":0})").getProperty("ok",false),"Tracker rejects more than 512 rows");
+ // State reload stops an active tracker; stale rows must not resurrect after restore.
+ juce::MemoryBlock beforePlayback;p->getStateInformation(beforePlayback);
+ rpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0,"row":0,"playlistIndex":0})");
+ audio.clear();p->processBlock(audio,midi);state=snapshot();
+ check(static_cast<bool>(state["tracker"]["playing"]),"Tracker active before state reload");
+ p->setStateInformation(beforePlayback.getData(),static_cast<int>(beforePlayback.getSize()));
+ for(int n=0;n<8;++n){audio.clear();p->processBlock(audio,midi);state=snapshot();}
+ check(!static_cast<bool>(state["tracker"]["playing"])&&static_cast<int>(state["tracker"]["row"])==0
+   &&static_cast<int>(state["tracker"]["playlistIndex"])==0,"State reload cancels tracker playback without stale resurrection");
+ // Non-ASCII compact/state code units reject rather than truncating to ASCII.
+ rpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":1,"data":"...................."})");
+ {
+  auto beforeAscii=rpc(R"({"operation":"tracker","action":"get"})");
+  const auto beforeRevision=beforeAscii["tracker"]["revision"];
+  for(const juce::juce_wchar code:{juce::juce_wchar(0x014e),juce::juce_wchar(0x012e),juce::juce_wchar(0x0146),
+                                   juce::juce_wchar(0x014d),juce::juce_wchar(0x0155),juce::juce_wchar(0x014c)}){
+   auto request=juce::JSON::parse(R"({"operation":"tracker","action":"setPattern","index":0,"rows":1})");
+   request.getDynamicObject()->setProperty("data",
+       juce::String::charToString(code)+juce::String::repeatedString(".",19));
+   const auto reply=p->request({request});
+   check(!reply.getProperty("ok",false),"Non-ASCII compact pattern code unit rejects");
+  }
+  auto afterAscii=rpc(R"({"operation":"tracker","action":"get"})");
+  check(afterAscii["tracker"]["revision"]==beforeRevision
+        &&juce::JSON::toString(afterAscii["song"])==juce::JSON::toString(beforeAscii["song"]),
+        "Non-ASCII pattern rejection leaves the song unchanged");
+  rpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":1,"data":"N..................."})");
+  juce::MemoryBlock validState;p->getStateInformation(validState);
+  auto xml=juce::AudioProcessor::getXmlFromBinary(validState.getData(),static_cast<int>(validState.getSize()));
+  check(xml!=nullptr,"Tracker XML state present");
+  auto* trackerState=xml->getChildByName("TrackerState");
+  check(trackerState!=nullptr,"TrackerState node present");
+  auto* patternNode=trackerState->getChildByName("Pattern");
+  check(patternNode!=nullptr&&patternNode->getIntAttribute("rows")==1,"Tracker pattern state node present");
+  patternNode->setAttribute("data",juce::String::charToString(juce::juce_wchar(0x014e))
+      +juce::String::repeatedString(".",19));
+  juce::MemoryBlock malformed;juce::AudioProcessor::copyXmlToBinary(*xml,malformed);
+  p->setStateInformation(malformed.getData(),static_cast<int>(malformed.getSize()));
+  auto preserved=rpc(R"({"operation":"tracker","action":"get"})");
+  check(static_cast<int>(preserved["song"]["patterns"][0]["rows"])==1
+        &&preserved["song"]["patterns"][0]["data"]["0_0"].toString()=="ON",
+        "Malformed non-ASCII TrackerState rejects without rewriting the song");
+ }
+ // Play admission/publication atomicity on a full tracker start queue and
+ // durable dirty tracking for persisted mode/selection changes.
+ {
+  auto queueP=std::make_unique<AionProcessor>();
+  queueP->setPlayConfigDetails(2,2,8000,block);queueP->prepareToPlay(8000,block);
+  const auto qrpc=[&](const char* text){
+   auto v=queueP->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+  const auto qattempt=[&](const juce::var& request){return queueP->request({request});};
+  qrpc(R"({"operation":"setParameter","id":"syncMode","value":0})");
+  qrpc(R"({"operation":"setParameter","id":"syncBpm","value":999})");
+  qrpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":1,"data":"M..................."})");
+  qrpc(R"({"operation":"tracker","action":"addPattern"})");
+  qrpc(R"({"operation":"tracker","action":"setPattern","index":1,"rows":1,"data":"U..................."})");
+  qrpc(R"({"operation":"tracker","action":"setMode","mode":"pattern"})");
+  qrpc(R"({"operation":"tracker","action":"selectPattern","index":0})");
+  const auto beforeQueue=qrpc(R"({"operation":"tracker","action":"get"})");
+  const auto queuedRevision=beforeQueue["tracker"]["revision"];
+  for(int n=0;n<7;++n)qrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+  auto rejectedSelection=juce::JSON::parse(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":1})");
+  auto rejectedMode=juce::JSON::parse(R"({"operation":"tracker","action":"play","mode":"song"})");
+  check(!qattempt(rejectedSelection).getProperty("ok",false),"Full tracker start queue rejects changed selection");
+  check(!qattempt(rejectedMode).getProperty("ok",false),"Full tracker start queue rejects changed mode");
+  const auto afterReject=queueP->request({juce::JSON::parse(R"({"operation":"tracker","action":"get"})")});
+  check(afterReject["tracker"]["revision"]==queuedRevision
+        &&static_cast<int>(afterReject["tracker"]["selectedPattern"])==0
+        &&afterReject["tracker"]["mode"].toString()=="pattern"
+        &&juce::JSON::toString(afterReject["song"])==juce::JSON::toString(beforeQueue["song"]),
+        "Queue-full play rejection leaves persisted mode/selection and revision untouched");
+  // Drain queued same-snapshot starts and verify the rejected selection never appears.
+  juce::AudioBuffer<float> queueAudio(2,block);juce::MidiBuffer queueMidi;
+  for(int n=0;n<3;++n){
+   queueAudio.clear();queueP->processBlock(queueAudio,queueMidi);
+   auto view=queueP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+   check(static_cast<int>(view["tracker"]["selectedPattern"])==0&&view["tracker"]["mode"].toString()=="pattern",
+         "Rejected play never publishes a transient mode/selection snapshot");
+  }
+  qrpc(R"({"operation":"tracker","action":"stop"})");
+  queueAudio.clear();queueP->processBlock(queueAudio,queueMidi);
+  // Omitted/empty tracker action is the read-only status projection, never a
+  // durable edit for project revision or autosave dirtiness.
+  const auto editBeforeReadOnly=queueP->projectOpenEditRevisionForTest();
+  const auto omittedReadOnly=queueP->request({juce::JSON::parse(R"({"operation":"tracker"})")});
+  const auto emptyReadOnly=queueP->request({juce::JSON::parse(R"({"operation":"tracker","action":""})")});
+  check(omittedReadOnly.getProperty("ok",false)&&emptyReadOnly.getProperty("ok",false)
+        &&omittedReadOnly["tracker"].getDynamicObject()!=nullptr
+        &&emptyReadOnly["tracker"].getDynamicObject()!=nullptr,
+        "Omitted and empty tracker action return the status projection");
+  check(queueP->projectOpenEditRevisionForTest()==editBeforeReadOnly,
+        "Omitted and empty tracker action do not mark project revision dirty");
+  const auto editBeforeNoChange=queueP->projectOpenEditRevisionForTest();
+  qrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+  check(queueP->projectOpenEditRevisionForTest()==editBeforeNoChange,
+        "Play without persisted mode/selection change is not a durable edit");
+  qrpc(R"({"operation":"tracker","action":"stop"})");
+  queueAudio.clear();queueP->processBlock(queueAudio,queueMidi);
+  qrpc(R"({"operation":"tracker","action":"play","mode":"song","pattern":0})");
+  check(queueP->projectOpenEditRevisionForTest()==editBeforeNoChange+1,
+        "Play changing persisted mode marks project revision dirty");
+  qrpc(R"({"operation":"tracker","action":"stop"})");
+  queueAudio.clear();queueP->processBlock(queueAudio,queueMidi);
+  qrpc(R"({"operation":"tracker","action":"play","mode":"song","pattern":0})");
+  check(queueP->projectOpenEditRevisionForTest()==editBeforeNoChange+1,
+        "Repeated play with same persisted mode/selection is not durable");
+  qrpc(R"({"operation":"tracker","action":"stop"})");
+  queueAudio.clear();queueP->processBlock(queueAudio,queueMidi);
+  qrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":1})");
+  check(queueP->projectOpenEditRevisionForTest()==editBeforeNoChange+2,
+        "Play changing persisted pattern selection marks project revision dirty");
+ }
+ // Canonical native .trk import: validation/pruning, stop/reset/select and
+ // atomic rollback while playing.
+ {
+  auto loadP=std::make_unique<AionProcessor>();
+  loadP->setPlayConfigDetails(2,2,8000,block);loadP->prepareToPlay(8000,block);
+  const auto lrpc=[&](const char* text){
+   auto v=loadP->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+  const auto lattempt=[&](const char* text){return loadP->request({juce::JSON::parse(text)});};
+  lrpc(R"({"operation":"setParameter","id":"syncMode","value":0})");
+  lrpc(R"({"operation":"setParameter","id":"syncBpm","value":999})");
+  auto narrow=lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":4,"playlist":[0],"patterns":[{"rows":1,"data":{"0_0":"ON","0_3":"MUT","0_4":"UNM","0_19":"LOP","0_20":"OFF"}}]}})");
+  auto narrowData=narrow["song"]["patterns"][0]["data"];
+  check(static_cast<int>(narrow["song"]["loopColumns"])==20&&static_cast<int>(narrow["song"]["droneColumns"])==0
+        &&narrowData.getDynamicObject()->getProperties().size()==2
+        &&narrowData["0_0"].toString()=="ON"&&narrowData["0_3"].toString()=="MUT"
+        &&!narrowData.hasProperty("0_4")&&!narrowData.hasProperty("0_19")&&!narrowData.hasProperty("0_20"),
+        "Narrow .trk import prunes non-loop columns without shifting them onto loops");
+  check(static_cast<int>(narrow["tracker"]["selectedPattern"])==0&&static_cast<int>(narrow["tracker"]["row"])==0
+        &&static_cast<int>(narrow["tracker"]["playlistIndex"])==0&&!static_cast<bool>(narrow["tracker"]["playing"]),
+        "Native .trk import selects pattern zero and resets cursor");
+  auto wide=lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[1,0,9],"patterns":[{"rows":2,"data":{"0_0":"ON","1_19":"LOP","0_20":"MUT","1_25":"OFF"}},{"rows":1,"data":{"0_5":"UNM"}}]}})");
+  auto widePatterns=wide["song"]["patterns"];
+  auto wideFirst=widePatterns[0]["data"];
+  check(widePatterns.size()==2&&wideFirst.getDynamicObject()->getProperties().size()==2
+        &&wideFirst["0_0"].toString()=="ON"&&wideFirst["1_19"].toString()=="LOP"
+        &&!wideFirst.hasProperty("0_20")&&!wideFirst.hasProperty("1_25"),
+        "Wide .trk import keeps loop columns and drops columns >= 20");
+  check(wide["song"]["playlist"].size()==2&&static_cast<int>(wide["song"]["playlist"][0])==1
+        &&static_cast<int>(wide["song"]["playlist"][1])==0,
+        "Native .trk playlist normalization drops out-of-range entries");
+  // Load while playing stops playback, selects pattern zero and resets position.
+  auto playSong=lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":2,"data":{"0_0":"MUT","1_0":"UNM"}}]}})");
+  check(playSong.getProperty("ok",false),"Playable .trk loads");
+  lrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+  juce::AudioBuffer<float> loadAudio(2,block);juce::MidiBuffer loadMidi;
+  for(int n=0;n<4;++n){loadAudio.clear();loadP->processBlock(loadAudio,loadMidi);}
+  auto playingSnap=lrpc(R"({"operation":"snapshot"})");
+  check(static_cast<bool>(playingSnap["tracker"]["playing"]),"Tracker active before native load");
+  auto replaced=lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_1":"LOP"}}]}})");
+  check(!static_cast<bool>(replaced["tracker"]["playing"])&&static_cast<int>(replaced["tracker"]["selectedPattern"])==0
+        &&static_cast<int>(replaced["tracker"]["row"])==0&&static_cast<int>(replaced["tracker"]["playlistIndex"])==0,
+        "Load while playing stops playback and resets/selects deterministically");
+  loadAudio.clear();loadP->processBlock(loadAudio,loadMidi);
+  auto afterLoadSnap=lrpc(R"({"operation":"snapshot"})");
+  check(!static_cast<bool>(afterLoadSnap["tracker"]["playing"])
+        &&static_cast<int>(afterLoadSnap["tracker"]["patternCount"])==1,
+        "Native load stops active tracker without stale row execution");
+  // Load then immediately play before the queued loop stopAll drains: the
+  // internal stop preserves the newly admitted tracker playback.
+  lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_0":"ON"}}]}})");
+  lrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+  for(int n=0;n<3;++n){loadAudio.clear();loadP->processBlock(loadAudio,loadMidi);}
+  auto immediatePlay=lrpc(R"({"operation":"snapshot"})");
+  check(static_cast<bool>(immediatePlay["tracker"]["playing"]),
+        "Play admitted immediately after native load is not cancelled by queued loop stopAll");
+  lrpc(R"({"operation":"tracker","action":"stop"})");
+  loadAudio.clear();loadP->processBlock(loadAudio,loadMidi);
+  // Malformed mid-document load rejects before any live mutation or stop.
+  lrpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_0":"MUT"}}]}})");
+  lrpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+  for(int n=0;n<4;++n){loadAudio.clear();loadP->processBlock(loadAudio,loadMidi);}
+  auto beforeBad=lrpc(R"({"operation":"tracker","action":"get"})");
+  check(!lattempt(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_0":"ON"}},{"rows":1,"data":{"0_0":"BOGUS"}}]}})").getProperty("ok",false),
+        "Malformed later pattern rejects complete .trk import");
+
+  check(!lattempt(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","bpm":9,"patterns":[{"rows":1,"data":{}}]}})").getProperty("ok",false),
+        "Invalid .trk tempo rejects");
+  check(!lattempt(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","timeSig":{"num":0,"den":4},"patterns":[{"rows":1,"data":{}}]}})").getProperty("ok",false),
+        "Invalid .trk time signature rejects");
+  check(!lattempt(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","patterns":[{"rows":1,"data":{"1_0":"ON"}}]}})").getProperty("ok",false),
+        "Out-of-range .trk row rejects");
+  auto afterBad=lrpc(R"({"operation":"tracker","action":"get"})");
+  check(afterBad["tracker"]["revision"]==beforeBad["tracker"]["revision"]
+        &&juce::JSON::toString(afterBad["song"])==juce::JSON::toString(beforeBad["song"]),
+        "Malformed .trk load leaves song and revision unchanged");
+  auto stillPlaying=lrpc(R"({"operation":"snapshot"})");
+  check(static_cast<bool>(stillPlaying["tracker"]["playing"]),
+        "Malformed .trk load leaves active playback untouched");
+  lrpc(R"({"operation":"tracker","action":"stop"})");
+ }
+ // Native load must fence old tracker rows before the internal preserveTracker
+ // stopAll barrier can execute: an interleaved callback between barrier
+ // admission and the old stop must not run an old-song row after stopAll.
+ {
+  auto raceP=std::make_unique<AionProcessor>();
+  raceP->setPlayConfigDetails(2,2,8000,block);raceP->prepareToPlay(8000,block);
+  const auto raceRpc=[&](const char* text){
+   auto v=raceP->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+  raceRpc(R"({"operation":"setParameter","id":"syncMode","value":0})");
+  raceRpc(R"({"operation":"setParameter","id":"syncBpm","value":999})");
+  raceRpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":2,"data":{"0_0":"MUT","1_0":"UNM"}}]}})");
+  raceRpc(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0,"row":0,"playlistIndex":0})");
+  juce::AudioBuffer<float> raceAudio(2,block);juce::MidiBuffer raceMidi;
+  for(int total=0;total<384;total+=block){raceAudio.clear();raceP->processBlock(raceAudio,raceMidi);}
+  const auto beforeRace=raceRpc(R"({"operation":"snapshot"})");
+  check(static_cast<bool>(beforeRace["tracker"]["playing"])
+        &&!static_cast<bool>(beforeRace["tracks"][0]["muted"]),
+        "Tracker race fixture is playing before the old row deadline");
+  int raceCallbacks=0;
+  raceP->setTrackerLoadDispatchHookForTest([&]{
+   ++raceCallbacks;
+   raceAudio.clear();raceP->processBlock(raceAudio,raceMidi);
+  });
+  const auto raceLoad=raceP->request({juce::JSON::parse(
+      R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_1":"LOP"}}]}})")});
+  raceP->setTrackerLoadDispatchHookForTest({});
+  check(raceLoad.getProperty("ok",false)&&raceCallbacks==1,
+        "Tracker load interleaves one callback after internal stopAll admission");
+  const auto afterRace=raceRpc(R"({"operation":"snapshot"})");
+  check(!static_cast<bool>(afterRace["tracks"][0]["muted"])
+        &&!static_cast<bool>(afterRace["tracker"]["playing"]),
+        "Native tracker load cancels old rows before preserveTracker stopAll runs");
+ }
+ // Restore/content epoch: host restore with colliding revision/count/mode but
+ // different cells advances a monotonic status epoch; concurrent host-thread
+ // setStateInformation and message-thread play classification exercise the
+ // trackerSession lock deterministically.
+ {
+  auto epochP=std::make_unique<AionProcessor>();
+  epochP->setPlayConfigDetails(2,2,8000,block);epochP->prepareToPlay(8000,block);
+  const auto erpc=[&](const char* text){
+   auto v=epochP->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+  erpc(R"({"operation":"setParameter","id":"syncMode","value":0})");
+  erpc(R"({"operation":"tracker","action":"setPattern","index":0,"rows":2,"data":{"0_0":"MUT","1_0":"UNM"}})");
+  erpc(R"({"operation":"tracker","action":"addPattern"})");
+  erpc(R"({"operation":"tracker","action":"setPlaylist","playlist":[0,1]})");
+  erpc(R"({"operation":"tracker","action":"setMode","mode":"pattern"})");
+  erpc(R"({"operation":"tracker","action":"selectPattern","index":0})");
+  const auto songA=erpc(R"({"operation":"tracker","action":"get"})");
+  const auto revisionA=songA["tracker"]["revision"];
+  const auto epochA=static_cast<juce::int64>(songA["tracker"]["epoch"]);
+  check(static_cast<int>(songA["tracker"]["patternCount"])==2
+        &&static_cast<int>(songA["tracker"]["playlistLength"])==2
+        &&static_cast<int>(songA["tracker"]["selectedPattern"])==0
+        &&songA["tracker"]["mode"].toString()=="pattern","Tracker epoch fixture baseline");
+  juce::MemoryBlock stateA;epochP->getStateInformation(stateA);
+  auto xmlB=juce::AudioProcessor::getXmlFromBinary(stateA.getData(),static_cast<int>(stateA.getSize()));
+  check(xmlB!=nullptr,"Tracker epoch state XML present");
+  auto* trackerNode=xmlB->getChildByName("TrackerState");
+  check(trackerNode!=nullptr,"Tracker epoch state node present");
+  auto* firstPattern=trackerNode->getChildByName("Pattern");
+  check(firstPattern!=nullptr&&firstPattern->getStringAttribute("data").length()==40,
+        "Tracker epoch pattern node present");
+  auto dataB=firstPattern->getStringAttribute("data");
+  dataB=juce::String("F")+dataB.substring(1);
+  firstPattern->setAttribute("data",dataB);
+  juce::MemoryBlock stateB;juce::AudioProcessor::copyXmlToBinary(*xmlB,stateB);
+  epochP->setStateInformation(stateB.getData(),static_cast<int>(stateB.getSize()));
+  const auto afterB=erpc(R"({"operation":"tracker","action":"get"})");
+  check(afterB["tracker"]["revision"]==revisionA
+        &&static_cast<int>(afterB["tracker"]["patternCount"])==2
+        &&static_cast<int>(afterB["tracker"]["playlistLength"])==2
+        &&static_cast<int>(afterB["tracker"]["selectedPattern"])==0
+        &&afterB["tracker"]["mode"].toString()=="pattern"
+        &&static_cast<juce::int64>(afterB["tracker"]["epoch"])==epochA+1
+        &&afterB["song"]["patterns"][0]["data"]["0_0"].toString()=="OFF"
+        &&afterB["song"]["patterns"][0]["data"]["1_0"].toString()=="UNM",
+        "Host restore with colliding revision/count/mode advances content epoch and replaces cells");
+  epochP->setStateInformation(stateA.getData(),static_cast<int>(stateA.getSize()));
+  const auto restoredA=erpc(R"({"operation":"tracker","action":"get"})");
+  check(static_cast<juce::int64>(restoredA["tracker"]["epoch"])==epochA+2
+        &&restoredA["tracker"]["revision"]==revisionA
+        &&restoredA["song"]["patterns"][0]["data"]["0_0"].toString()=="MUT",
+        "Restore/content epoch is monotonic across repeated restore and song content returns");
+  const auto beforeLoadEpoch=static_cast<juce::int64>(restoredA["tracker"]["epoch"]);
+  const auto loadedEpoch=erpc(R"({"operation":"tracker","action":"load","song":{"type":"ascii_tracker_song","loopColumns":20,"playlist":[0],"patterns":[{"rows":1,"data":{"0_0":"ON"}}]}})");
+  check(static_cast<juce::int64>(loadedEpoch["tracker"]["epoch"])==beforeLoadEpoch+1,
+        "Native .trk load advances content epoch");
+  const auto clearedEpoch=erpc(R"({"operation":"tracker","action":"clear"})");
+  check(static_cast<juce::int64>(clearedEpoch["tracker"]["epoch"])==beforeLoadEpoch+2,
+        "Clear advances content epoch");
+  for(unsigned round=0;round<2;++round){
+   std::atomic<bool> go{false},hostDone{false};
+   std::atomic<unsigned> hostRestores{0};
+   std::thread host([&]{
+    while(!go.load(std::memory_order_acquire))std::this_thread::yield();
+    for(unsigned n=0;n<24;++n){
+     epochP->setStateInformation((n%2)?stateA.getData():stateB.getData(),
+         static_cast<int>((n%2)?stateA.getSize():stateB.getSize()));
+     hostRestores.fetch_add(1,std::memory_order_release);
+     std::this_thread::yield();
+    }
+    hostDone.store(true,std::memory_order_release);
+   });
+   go.store(true,std::memory_order_release);
+   unsigned requests=0;
+   while(!hostDone.load(std::memory_order_acquire)||requests<64){
+    auto reply=epochP->request({juce::JSON::parse((requests%2)==0
+      ? R"({"operation":"tracker","action":"play","mode":"song","pattern":0})"
+      : R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})")});
+    check(reply.getProperty("ok",false)||reply["error"].toString().contains("queue is full"),
+          "Concurrent tracker play either accepted or rejected only for full queue");
+    if(++requests>20000){check(false,"Concurrent tracker restore/request loop did not finish");}
+   }
+   host.join();
+   check(hostRestores.load()==24&&requests>=64,
+         "Concurrent host restores and tracker requests both ran");
+  }
+ }
+ std::cout<<"PASS: native tracker transport, pause/stop position, sync rows, state reload, playlist normalization, bounded edits, ASCII validation, queue-full atomicity, durable play dirty tracking, canonical .trk import, restore/content epoch, host-thread concurrency and versioned state at "<<block<<"\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  const bool cleanupOnly=argc==2&&std::string_view(argv[1])=="--cleanup-only";
@@ -136,6 +525,7 @@ int main(int argc,char** argv){
  if(cleanupOnly||sourcesOnly||timersOnly){meterCleanupTimerTests(audioWatch,audioAllocations,timersOnly?2:sourcesOnly?1:0);check(audioAllocations.load()==0,"Cleanup callbacks must perform zero new/delete");return 0;}
  for(int block:{64,128}){
   inputStripMidiTests(block);
+  trackerProcessorTests(block);
   AionProcessor* preparing=nullptr;unsigned prepareReads=0;
   const auto snapshot=[](AionProcessor& processor){return processor.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
   auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},[&]{

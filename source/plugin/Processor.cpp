@@ -1671,6 +1671,7 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     syncDen=parameters.getRawParameterValue("syncDen");countIn=parameters.getRawParameterValue("countInVisual");countInAudio=parameters.getRawParameterValue("countInAudio");
     arpTiming=readArpTiming();
     publishDroneSettings(); // Default ten-drone inventory is immediately coherent.
+    trackerSession.song.ensureDefaults(); // One empty 16-row pattern and playlist [0].
 }
 AionProcessor::~AionProcessor(){
     // Quiesce message callbacks before touching the chooser or its lifetime
@@ -4902,6 +4903,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
     SamplerSession restoredSamplers;
     if(!readSamplers(state,restoredSamplers)){reason="Project state has an invalid sampler bank";return false;}
+    TrackerSession restoredTracker;
+    if(!readTracker(state,restoredTracker)){reason="Project state has an invalid tracker song";return false;}
     // APVTS parameter values are real required state, not an XML tag check: every
     // PARAM node must name one existing parameter exactly once and carry a
     // finite denormalized value inside that parameter's immutable range. Check
@@ -4955,7 +4958,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
             ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="DroneState"
-            ||type=="SamplerState"){
+            ||type=="SamplerState"||type=="TrackerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -4999,6 +5002,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->inputFxLibrary=inputFxLibrary;
         staged->drone=restoredDrones;
         staged->sampler=restoredSamplers;
+        staged->tracker=restoredTracker;
         staged->intent=restoredIntent;
         // Compile the Arp originals into the exact render bank the prepared
         // storage owner will build. This is detached arithmetic only.
@@ -5336,6 +5340,10 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     // session. Its writer/capture settles through the ordinary service path and
     // the previous recovery archive remains byte-identical on cancellation.
     yieldProjectAutosaveForForeground();
+    // Opening a project is a session boundary: fence any active or queued
+    // tracker playback before pinning/reading the session so old rows cannot
+    // race the read or mutate the incoming project.
+    engine.stopTracker();
     // D2b33: pin the exact session once. A GUI chooser captured its own witness
     // before launching the picker, so any edit during the picker rejects here
     // instead of silently replacing a newer session. Admission then captures the
@@ -5528,9 +5536,12 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenRecovery=false;
 }
 bool AionProcessor::dispatchLoopBarrier(aion::LoopAction action,std::uint32_t track,
-                                        std::uint32_t requestId,std::uint32_t generation,float value){
+                                        std::uint32_t requestId,std::uint32_t generation,float value,
+                                        bool preserveTracker){
     if(projectOpenBarrierDispatchHook)projectOpenBarrierDispatchHook();
-    if(!engine.enqueueLoop({action,track,requestId,generation,0,static_cast<double>(value)}))
+    aion::LoopCommand command{action,track,requestId,generation,0,static_cast<double>(value)};
+    command.preserveTracker=preserveTracker;
+    if(!engine.enqueueLoop(command))
         return false;
     lastOrdinaryRequest=requestId;
     if(action==aion::LoopAction::stopAll){
@@ -5787,6 +5798,14 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         samplerSession=std::move(staged.sampler);
         publishSamplerControls();
         restoreSamplerFx(samplerChainRevision);
+        engine.stopTracker();
+        // Swap ownership instead of move-assigning: the old tracker buffers are
+        // released with the staged state later, keeping this post-commit
+        // adoption boundary free of heap deletions as well as allocations.
+        const auto nextTrackerEpoch=trackerSession.contentEpoch+1;
+        std::swap(trackerSession,staged.tracker);
+        trackerSession.contentEpoch=nextTrackerEpoch;
+        (void)publishTrackers();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -6081,6 +6100,11 @@ void AionProcessor::serviceProjectOpen(){
             return;
         }
         effects.afx=aion::afx::snapshotOf(projectOpenStaged->afx.specs,projectOpenStaged->afx.count,1);
+        // A tracker play admitted during preparation (unchanged mode/selection
+        // is non-durable) is fenced here before the audio install boundary so
+        // old-song rows can never start or mutate newly installed project clips
+        // before message adoption.
+        engine.stopTracker();
         projectOpenInstalledResult={};
         if(!engine.requestProjectOpen(job->request,job->generation,job->sampleRate,
                 job->cancellation,projectOpenPins,std::move(job->openTracks),&effects,
@@ -7150,6 +7174,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveGriz(state);
     saveDrones(state);
     saveSamplers(state);
+    {std::lock_guard guard(midiSettingsMutex);saveTracker(state);}
     // Never inherit a previously loaded intent through the APVTS tree: only the
     // currently active, still-valid request may publish one.
     state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
@@ -7186,6 +7211,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!readDrones(state,restoredDrones))return;
         SamplerSession restoredSamplers;
         if(!readSamplers(state,restoredSamplers))return;
+        TrackerSession restoredTracker;
+        if(!readTracker(state,restoredTracker))return;
         {
             std::lock_guard guard(midiSettingsMutex);
             // Reject before any live mutation when either bounded queue is full
@@ -7210,6 +7237,11 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
             samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();restoreSamplerFx(samplerChainRevision);
+            engine.stopTracker();
+            const auto nextTrackerEpoch=trackerSession.contentEpoch+1;
+            trackerSession=std::move(restoredTracker);
+            trackerSession.contentEpoch=nextTrackerEpoch;
+            (void)publishTrackers();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -7295,17 +7327,46 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="signalChain")return action=="get"||action=="presets";
     if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList"||action=="export";
     if(operation=="sampler")return action=="get"||action=="status";
+    if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status"||action=="save";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
 }
-bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action){
+namespace { bool droneInteger(const juce::var&,double&); }
+bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action,const juce::var& request){
     if(projectOpenReadOnlyRequest(operation,action))return false;
     // Learn arming, performance-mode override and explicit learn cancellation are
     // transient ownership, not saved MIDI mappings. The existing adoption retires
     // them deliberately; treating them as durable edits would break that contract.
     if(operation=="midiConfig")
         return action!="learn"&&action!="mode"&&action!="sus"&&action!="cancelLearn"&&action!="save";
+    if(operation=="tracker"){
+        if(action=="stop"||action=="pause")return false;
+        if(action!="play")return true;
+        // Play is runtime transport unless it changes the persisted mode/pattern
+        // selection stored in TrackerState. In that case it is a durable edit.
+        // Hosts may call setStateInformation from another thread, so the session
+        // read must use the same recursive mutex as restore/save/handlers.
+        std::lock_guard trackerGuard(midiSettingsMutex);
+        bool nextSongMode=trackerSession.songMode;
+        const auto mode=request.getProperty("mode",{});
+        if(mode.isString()){
+            const auto text=mode.toString();
+            if(text=="song")nextSongMode=true;
+            else if(text=="pattern")nextSongMode=false;
+            else return false; // Invalid mode rejects in the handler.
+        }else if(mode.isBool())nextSongMode=static_cast<bool>(mode);
+        else if(!mode.isVoid())return false;
+        unsigned nextSelected=trackerSession.selectedPattern;
+        const auto pattern=request.getProperty("pattern",{});
+        if(!pattern.isVoid()){
+            double number=0;
+            if(!droneInteger(pattern,number)||number<0
+                ||number>static_cast<double>(aion::trackerMaxPatterns-1))return false;
+            nextSelected=static_cast<unsigned>(number);
+        }
+        return nextSongMode!=trackerSession.songMode||nextSelected!=trackerSession.selectedPattern;
+    }
     return true;
 }
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
@@ -7366,7 +7427,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 owner.noteProjectAutosaveDirty();
             }
         }
-    } projectOpenEditNote{*this,*result,projectOpenRevisionEditRequest(operation,requestAction)};
+    } projectOpenEditNote{*this,*result,projectOpenRevisionEditRequest(operation,requestAction,request)};
     // Cancel owns the boundary before ordinary service can read/import a
     // completed picker selection. Validate the envelope/session first so an
     // invalid request cannot retire a live dialog. This is an explicit user
@@ -7430,6 +7491,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("inputAvailable",inputAvailable(*this));
         droneSnapshot(*result);
         samplerSnapshot(*result);
+        {std::lock_guard guard(midiSettingsMutex);result->setProperty("tracker",trackerStatusValue(latest.tracker));}
         const bool metroOn=metroEnabled->load()>=0.5f;
         const float metroLevel=metroVolume->load();
         result->setProperty("metronomeEnabled",metroOn);
@@ -8818,6 +8880,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid stutter track");
         if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))return fail("Audio generation changed");
         engine.cancelStutter(static_cast<unsigned>(static_cast<int>(id)));result->setProperty("ok",true);
+    } else if(operation=="tracker"){
+        std::lock_guard guard(midiSettingsMutex);
+        if(!trackerRequest(request,*result,latest.tracker))return reply;
+        result->setProperty("ok",true);
     } else if (operation == "loop") {
         // Keep validated admission and clear intent atomic to stopped host
         // prepare. This is the existing non-audio recursive owner mutex.
@@ -10181,6 +10247,662 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     result.setProperty("error","Unknown drone action");return false;
 }
 
+static bool trackerUnsignedValue(const juce::var& value,unsigned maximum,unsigned& out) {
+    double number=0;
+    if(!droneInteger(value,number)||number<0||number>static_cast<double>(maximum))return false;
+    out=static_cast<unsigned>(number);return true;
+}
+static bool trackerCellKey(const juce::String& key,unsigned& row,unsigned& column) {
+    const int split=key.indexOfChar('_');
+    if(split<=0||key.indexOfChar('_',split+1)>=0)return false;
+    const auto parse=[](const juce::String& text,unsigned& value) {
+        if(text.isEmpty()||(text.length()>1&&text[0]=='0'))return false;
+        unsigned long long number=0;
+        for(const auto character:text){
+            if(character<'0'||character>'9')return false;
+            number=number*10+static_cast<unsigned>(character-'0');
+            if(number>0xffffu)return false;
+        }
+        value=static_cast<unsigned>(number);return true;
+    };
+    return parse(key.substring(0,split),row)&&parse(key.substring(split+1),column);
+}
+static bool trackerParseCommandString(const juce::String& text,aion::TrackerCommand& command) noexcept {
+    if(text=="---"){command=aion::TrackerCommand::none;return true;}
+    if(text=="ON"){command=aion::TrackerCommand::on;return true;}
+    if(text=="OFF"){command=aion::TrackerCommand::off;return true;}
+    if(text=="MUT"){command=aion::TrackerCommand::mut;return true;}
+    if(text=="UNM"){command=aion::TrackerCommand::unm;return true;}
+    if(text=="LOP"){command=aion::TrackerCommand::lop;return true;}
+    return false;
+}
+static bool trackerParseAsciiCode(juce::juce_wchar code,aion::TrackerCommand& command) noexcept {
+    // Full UTF-16/code-unit validation before narrowing: a high code unit such
+    // as U+014E must not truncate to ASCII 'N' and become a valid ON cell.
+    if(code<0||static_cast<unsigned long long>(code)>0x7full)return false;
+    return aion::parseTrackerCommandCode(static_cast<char>(code),command);
+}
+static bool trackerNumericInteger(const juce::var& value,double& out) noexcept {
+    if(!(value.isInt()||value.isInt64()||value.isDouble()))return false;
+    out=static_cast<double>(value);
+    return std::isfinite(out)&&out==std::floor(out)&&std::abs(out)<=9007199254740991.0;
+}
+static bool trackerParsePatternData(const juce::var& data,aion::TrackerPattern& pattern,juce::String& error) {
+    if(data.isVoid())return true;
+    if(data.isString()){
+        const auto text=data.toString();
+        if(text.length()!=static_cast<int>(pattern.rows)*static_cast<int>(aion::trackerLoopColumns)){
+            error="Tracker pattern data length does not match its rows";return false;
+        }
+        for(unsigned row=0;row<pattern.rows;++row)
+            for(unsigned column=0;column<aion::trackerLoopColumns;++column){
+                aion::TrackerCommand command{};
+                if(!trackerParseAsciiCode(text[static_cast<int>(row*aion::trackerLoopColumns+column)],command)){
+                    error="Tracker pattern data has an unknown cell";return false;
+                }
+                if(!pattern.set(row,column,command)){error="Tracker pattern cell is out of range";return false;}
+            }
+        return true;
+    }
+    if(!data.isObject()){error="Expected tracker pattern data";return false;}
+    for(const auto& property:data.getDynamicObject()->getProperties()){
+        unsigned row=0,column=0;
+        if(!trackerCellKey(property.name.toString(),row,column)||row>=pattern.rows
+            ||column>=aion::trackerLoopColumns){
+            error="Tracker pattern cell key is invalid";return false;
+        }
+        aion::TrackerCommand command{};
+        if(!property.value.isString()||!trackerParseCommandString(property.value.toString(),command)){
+            error="Tracker pattern command is unknown";return false;
+        }
+        if(!pattern.set(row,column,command)){error="Tracker pattern cell is out of range";return false;}
+    }
+    return true;
+}
+static bool trackerLoadCellKey(const juce::String& key,unsigned& row,unsigned long long& column) noexcept {
+    const int split=key.indexOfChar('_');
+    if(split<=0||key.indexOfChar('_',split+1)>=0)return false;
+    const auto parse=[](const juce::String& text,unsigned long long maximum,unsigned long long& value) noexcept {
+        if(text.isEmpty()||(text.length()>1&&text[0]=='0'))return false;
+        unsigned long long number=0;
+        for(const auto character:text){
+            if(character<'0'||character>'9')return false;
+            const auto digit=static_cast<unsigned long long>(character-'0');
+            if(number>(maximum-digit)/10)return false;
+            number=number*10+digit;
+        }
+        value=number;return true;
+    };
+    unsigned long long rowNumber=0,savedColumn=0;
+    if(!parse(key.substring(0,split),0xffffu,rowNumber))return false;
+    if(!parse(key.substring(split+1),9007199254740991ull,savedColumn))return false;
+    row=static_cast<unsigned>(rowNumber);
+    column=savedColumn;
+    return true;
+}
+// Validate one original .trk JSON document and build the complete replacement
+// tracker session. Unsupported drone/sampler columns are validated as cells but
+// dropped: reference remapLoopColumns shifts columns >= saved loopColumns above
+// the 20 native loop columns, and columns >= 20 are never loop targets.
+static bool trackerParseLoadSong(const juce::var& document,bool currentSongMode,
+                                 AionProcessor::TrackerSession& out,juce::String& error) {
+    out=AionProcessor::TrackerSession{};
+    out.songMode=currentSongMode;
+    if(!document.isObject()){error="Expected tracker song document";return false;}
+    const auto* root=document.getDynamicObject();
+    if(root==nullptr){error="Expected tracker song document";return false;}
+    if(root->hasProperty("type")){
+        const auto type=root->getProperty("type");
+        if(!type.isString()||type.toString()!="ascii_tracker_song"){error="Invalid tracker song type";return false;}
+    }
+    if(root->hasProperty("bpm")){
+        const auto bpm=root->getProperty("bpm");
+        double value=0;
+        if(!(bpm.isInt()||bpm.isInt64()||bpm.isDouble())){error="Invalid song tempo";return false;}
+        value=static_cast<double>(bpm);
+        if(!std::isfinite(value)||value<10.0||value>999.0){error="Invalid song tempo";return false;}
+    }
+    if(root->hasProperty("timeSig")){
+        const auto signature=root->getProperty("timeSig");
+        if(!signature.isObject()){error="Invalid song time signature";return false;}
+        const auto* fields=signature.getDynamicObject();
+        double num=0,den=0;
+        if(fields==nullptr||!trackerNumericInteger(fields->getProperty("num"),num)
+            ||!trackerNumericInteger(fields->getProperty("den"),den)
+            ||num<1.0||num>2147483647.0||den<1.0||den>2147483647.0){
+            error="Invalid song time signature";return false;
+        }
+    }
+    double savedLoops=static_cast<double>(aion::trackerLoopColumns);
+    if(root->hasProperty("loopColumns")){
+        double value=0;
+        if(trackerNumericInteger(root->getProperty("loopColumns"),value)&&value>=1.0)
+            savedLoops=value;
+    }
+    const auto keptColumns=static_cast<unsigned>(std::clamp(savedLoops,1.0,
+        static_cast<double>(aion::trackerLoopColumns)));
+    const auto patternsValue=root->getProperty("patterns");
+    if(!patternsValue.isArray()){error="Invalid song patterns";return false;}
+    const auto* patterns=patternsValue.getArray();
+    if(patterns==nullptr||patterns->isEmpty()||patterns->size()>static_cast<int>(aion::trackerMaxPatterns)){
+        error="Invalid song patterns";return false;
+    }
+    for(const auto& patternValue:*patterns){
+        if(!patternValue.isObject()){error="Invalid song pattern";return false;}
+        const auto* node=patternValue.getDynamicObject();
+        if(node==nullptr){error="Invalid song pattern";return false;}
+        double rowsValue=0;
+        if(!trackerNumericInteger(node->getProperty("rows"),rowsValue)||rowsValue<1.0
+            ||rowsValue>static_cast<double>(aion::trackerMaxRows)){
+            error="Pattern rows must be between 1 and 512";return false;
+        }
+        const auto dataValue=node->getProperty("data");
+        if(!dataValue.isObject()){error="Invalid song pattern data";return false;}
+        const auto* data=dataValue.getDynamicObject();
+        if(data==nullptr){error="Invalid song pattern data";return false;}
+        const auto rows=static_cast<unsigned>(rowsValue);
+        aion::TrackerPattern pattern;
+        pattern.resize(static_cast<std::uint16_t>(rows));
+        for(const auto& property:data->getProperties()){
+            unsigned row=0;unsigned long long column=0;
+            if(!trackerLoadCellKey(property.name.toString(),row,column)||row>=rows){
+                error="Invalid song pattern cell";return false;
+            }
+            aion::TrackerCommand command{};
+            if(!property.value.isString()||!trackerParseCommandString(property.value.toString(),command)){
+                error="Invalid song pattern cell";return false;
+            }
+            if(column<keptColumns&&!pattern.set(row,static_cast<unsigned>(column),command)){
+                error="Invalid song pattern cell";return false;
+            }
+        }
+        out.song.patterns.push_back(std::move(pattern));
+    }
+    if(root->hasProperty("playlist")){
+        const auto playlistValue=root->getProperty("playlist");
+        if(playlistValue.isArray()){
+            if(const auto* entries=playlistValue.getArray())for(const auto& entry:*entries){
+                double value=0;
+                if(!trackerNumericInteger(entry,value)||value<0.0
+                    ||value>=static_cast<double>(out.song.patterns.size()))continue;
+                out.song.playlist.push_back(static_cast<std::uint16_t>(value));
+                if(out.song.playlist.size()>aion::trackerMaxPlaylist){
+                    error="Tracker playlist is too long";return false;
+                }
+            }
+        }
+    }
+    if(out.song.playlist.empty())out.song.playlist.push_back(0);
+    if(root->hasProperty("mode")){
+        const auto mode=root->getProperty("mode");
+        if(mode.isString()){
+            const auto text=mode.toString();
+            if(text=="song")out.songMode=true;
+            else if(text=="pattern")out.songMode=false;
+            else {error="Expected tracker mode song or pattern";return false;}
+        }else if(mode.isBool())out.songMode=static_cast<bool>(mode);
+        else {error="Expected tracker mode song or pattern";return false;}
+    }
+    if(!out.song.valid()){error="Invalid song patterns";return false;}
+    out.selectedPattern=0;
+    return true;
+}
+bool AionProcessor::publishTrackers() {
+    trackerSession.song.ensureDefaults();
+    trackerSession.selectedPattern=std::min<unsigned>(trackerSession.selectedPattern,
+        static_cast<unsigned>(trackerSession.song.patterns.size()-1));
+    return engine.publishTrackerSong(trackerSession.song,trackerSession.songMode,
+        trackerSession.selectedPattern,trackerSession.revision);
+}
+juce::var AionProcessor::trackerStatusValue(const aion::TrackerView& view) const {
+    auto* object=new juce::DynamicObject();
+    object->setProperty("playing",view.playing);
+    // While stopped the editing selection is authoritative; the audio view only
+    // describes the last played mode and may belong to a previous session.
+    object->setProperty("mode",(view.playing?view.mode==0:trackerSession.songMode)?"song":"pattern");
+    object->setProperty("pattern",static_cast<int>(view.pattern));
+    object->setProperty("row",static_cast<int>(view.row));
+    object->setProperty("rows",static_cast<int>(view.rows));
+    object->setProperty("playlistIndex",static_cast<int>(view.playlistIndex));
+    object->setProperty("audioRevision",static_cast<juce::int64>(view.revision));
+    object->setProperty("revision",static_cast<juce::int64>(trackerSession.revision));
+    object->setProperty("epoch",static_cast<juce::int64>(trackerSession.contentEpoch));
+    object->setProperty("songMode",trackerSession.songMode);
+    object->setProperty("selectedPattern",static_cast<int>(trackerSession.selectedPattern));
+    object->setProperty("patternCount",static_cast<int>(trackerSession.song.patterns.size()));
+    object->setProperty("playlistLength",static_cast<int>(trackerSession.song.playlist.size()));
+    return juce::var(object);
+}
+juce::var AionProcessor::trackerSongValue() const {
+    auto* root=new juce::DynamicObject();
+    root->setProperty("version",1);
+    root->setProperty("type","ascii_tracker_song");
+    root->setProperty("loopColumns",static_cast<int>(aion::trackerLoopColumns));
+    root->setProperty("droneColumns",0);
+    root->setProperty("bpm",latest.sync.settings.bpm);
+    auto* signature=new juce::DynamicObject();
+    signature->setProperty("num",static_cast<int>(latest.sync.settings.numerator));
+    signature->setProperty("den",static_cast<int>(latest.sync.settings.denominator));
+    root->setProperty("timeSig",juce::var(signature));
+    juce::Array<juce::var> playlist;
+    for(const auto index:trackerSession.song.playlist)playlist.add(static_cast<int>(index));
+    root->setProperty("playlist",playlist);
+    juce::Array<juce::var> patterns;
+    for(const auto& pattern:trackerSession.song.patterns){
+        auto* node=new juce::DynamicObject();
+        node->setProperty("rows",static_cast<int>(pattern.rows));
+        auto* data=new juce::DynamicObject();
+        for(unsigned row=0;row<pattern.rows;++row)
+            for(unsigned column=0;column<aion::trackerLoopColumns;++column){
+                const auto command=pattern.at(row,column);
+                if(command!=aion::TrackerCommand::none)
+                    data->setProperty(juce::String(row)+"_"+juce::String(column),aion::trackerCommandName(command));
+            }
+        node->setProperty("data",juce::var(data));
+        patterns.add(juce::var(node));
+    }
+    root->setProperty("patterns",patterns);
+    return juce::var(root);
+}
+bool AionProcessor::trackerRequest(const juce::var& request,juce::DynamicObject& result,
+                                   const aion::TrackerView& view) {
+    const auto action=request.getProperty("action",{}).toString();
+    if(action.isEmpty()||action=="get"||action=="status"){
+        result.setProperty("tracker",trackerStatusValue(view));
+        if(action=="get")result.setProperty("song",trackerSongValue());
+        return true;
+    }
+    if(action=="play"){
+        bool nextSongMode=trackerSession.songMode;
+        const auto mode=request.getProperty("mode",{});
+        if(!mode.isVoid()){
+            if(mode.isString()){
+                const auto text=mode.toString();
+                if(text=="song")nextSongMode=true;
+                else if(text=="pattern")nextSongMode=false;
+                else {result.setProperty("error","Expected tracker mode song or pattern");return false;}
+            }else if(mode.isBool())nextSongMode=static_cast<bool>(mode);
+            else {result.setProperty("error","Expected tracker mode song or pattern");return false;}
+        }
+        unsigned nextSelected=trackerSession.selectedPattern;
+        unsigned number=0;
+        if(request.getProperty("pattern",{}).isVoid()==false){
+            if(!trackerUnsignedValue(request.getProperty("pattern",{}),aion::trackerMaxPatterns-1,number)
+                ||number>=trackerSession.song.patterns.size()){
+                result.setProperty("error","Invalid tracker pattern");return false;
+            }
+            nextSelected=number;
+        }
+        const bool hasRow=!request.getProperty("row",{}).isVoid();
+        unsigned startRow=0;
+        if(hasRow&&!trackerUnsignedValue(request.getProperty("row",{}),aion::trackerMaxRows-1,startRow)){
+            result.setProperty("error","Invalid tracker row");return false;
+        }
+        const bool hasPlaylist=!request.getProperty("playlistIndex",{}).isVoid();
+        unsigned startPlaylist=0;
+        if(hasPlaylist&&!trackerUnsignedValue(request.getProperty("playlistIndex",{}),aion::trackerMaxPlaylist-1,startPlaylist)){
+            result.setProperty("error","Invalid tracker playlist position");return false;
+        }
+        if(engine.generation()==0){result.setProperty("error","Audio is not prepared");return false;}
+        const bool changed=nextSongMode!=trackerSession.songMode||nextSelected!=trackerSession.selectedPattern;
+        const auto nextRevision=trackerSession.revision+(changed?1u:0u);
+        // Queue admission and snapshot publication are one transaction: a
+        // queue-full/song-too-large rejection leaves persisted mode/selection
+        // and the live snapshot untouched.
+        const auto admitted=engine.startTrackerSong(trackerSession.song,nextSongMode,nextSelected,
+            nextRevision,nextSelected,startRow,startPlaylist,!hasRow,!hasPlaylist);
+        if(admitted!=aion::Engine::TrackerStartResult::accepted){
+            result.setProperty("error",admitted==aion::Engine::TrackerStartResult::queueFull
+                ?"Tracker transport queue is full":"Tracker song is too large");
+            return false;
+        }
+        trackerSession.songMode=nextSongMode;
+        trackerSession.selectedPattern=nextSelected;
+        trackerSession.revision=nextRevision;
+        result.setProperty("started",true);
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="stop"){
+        engine.stopTracker();
+        result.setProperty("stopped",true);
+        return true;
+    }
+    if(action=="pause"){
+        engine.pauseTracker();
+        result.setProperty("paused",true);
+        return true;
+    }
+    if(action=="clear"){
+        engine.stopTracker();
+        trackerSession.song=aion::TrackerSong{};
+        trackerSession.song.ensureDefaults();
+        trackerSession.songMode=true;
+        trackerSession.selectedPattern=0;
+        ++trackerSession.revision;
+        ++trackerSession.contentEpoch;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="setPattern"){
+        unsigned index=0;
+        if(!trackerUnsignedValue(request.getProperty("index",{}),aion::trackerMaxPatterns-1,index)){
+            result.setProperty("error","Invalid tracker pattern index");return false;
+        }
+        if(index>trackerSession.song.patterns.size()){
+            result.setProperty("error","Tracker patterns must be contiguous");return false;
+        }
+        aion::TrackerPattern pattern;
+        unsigned rowCount=16;
+        if(!request.getProperty("rows",{}).isVoid()
+            &&(!trackerUnsignedValue(request.getProperty("rows",{}),aion::trackerMaxRows,rowCount)||rowCount<1)){
+            result.setProperty("error","Pattern rows must be between 1 and 512");return false;
+        }
+        pattern.resize(static_cast<std::uint16_t>(rowCount));
+        juce::String reason;
+        if(!trackerParsePatternData(request.getProperty("data",{}),pattern,reason)){
+            result.setProperty("error",reason);return false;
+        }
+        if(index==trackerSession.song.patterns.size())trackerSession.song.patterns.push_back(pattern);
+        else trackerSession.song.patterns[index]=pattern;
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="addPattern"){
+        if(trackerSession.song.patterns.size()>=aion::trackerMaxPatterns){
+            result.setProperty("error","At most 64 tracker patterns are supported");return false;
+        }
+        aion::TrackerPattern pattern;pattern.resize(16);
+        trackerSession.song.patterns.push_back(pattern);
+        trackerSession.selectedPattern=static_cast<unsigned>(trackerSession.song.patterns.size()-1);
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="deletePattern"){
+        if(trackerSession.song.patterns.size()<=1){
+            result.setProperty("error","At least one tracker pattern is required");return false;
+        }
+        unsigned index=0;
+        if(!trackerUnsignedValue(request.getProperty("index",{}),aion::trackerMaxPatterns-1,index)
+            ||index>=trackerSession.song.patterns.size()){
+            result.setProperty("error","Invalid tracker pattern index");return false;
+        }
+        trackerSession.song.patterns.erase(trackerSession.song.patterns.begin()+index);
+        const auto replacement=std::min<unsigned>(index,static_cast<unsigned>(trackerSession.song.patterns.size()-1));
+        for(auto& entry:trackerSession.song.playlist){
+            if(entry<index)continue;
+            if(entry>index)--entry;else entry=static_cast<std::uint16_t>(replacement);
+        }
+        trackerSession.song.ensureDefaults();
+        trackerSession.selectedPattern=replacement;
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="clonePattern"){
+        if(trackerSession.song.patterns.size()>=aion::trackerMaxPatterns){
+            result.setProperty("error","At most 64 tracker patterns are supported");return false;
+        }
+        unsigned index=0;
+        if(!trackerUnsignedValue(request.getProperty("index",{}),aion::trackerMaxPatterns-1,index)
+            ||index>=trackerSession.song.patterns.size()){
+            result.setProperty("error","Invalid tracker pattern index");return false;
+        }
+        trackerSession.song.patterns.push_back(trackerSession.song.patterns[index]);
+        trackerSession.selectedPattern=static_cast<unsigned>(trackerSession.song.patterns.size()-1);
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="addRow"){
+        unsigned index=0;
+        if(!trackerUnsignedValue(request.getProperty("index",{}),aion::trackerMaxPatterns-1,index)
+            ||index>=trackerSession.song.patterns.size()){
+            result.setProperty("error","Invalid tracker pattern index");return false;
+        }
+        auto& pattern=trackerSession.song.patterns[index];
+        if(pattern.rows>=aion::trackerMaxRows){
+            result.setProperty("error","Maximum 512 rows per pattern");return false;
+        }
+        aion::TrackerPattern grown;grown.resize(static_cast<std::uint16_t>(pattern.rows+1));
+        for(unsigned row=0;row<pattern.rows;++row)
+            for(unsigned column=0;column<aion::trackerLoopColumns;++column)
+                (void)grown.set(row,column,pattern.at(row,column));
+        pattern=std::move(grown);
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="setPlaylist"){
+        const auto value=request.getProperty("playlist",{});
+        if(!value.isArray()){result.setProperty("error","Expected tracker playlist");return false;}
+        std::vector<std::uint16_t> next;
+        const auto* entries=value.getArray();
+        if(entries==nullptr){result.setProperty("error","Expected tracker playlist");return false;}
+        for(const auto& entry:*entries){
+            double number=0;
+            if(!droneInteger(entry,number))continue; // Original normalize filters nonnumbers.
+            if(number<0||number>=static_cast<double>(trackerSession.song.patterns.size()))continue;
+            next.push_back(static_cast<std::uint16_t>(number));
+            if(next.size()>aion::trackerMaxPlaylist){result.setProperty("error","Tracker playlist is too long");return false;}
+        }
+        if(next.empty())next.push_back(0);
+        trackerSession.song.playlist=std::move(next);
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="setMode"){
+        const auto value=request.getProperty("mode",{});
+        if(value.isString()){
+            const auto text=value.toString();
+            if(text=="song")trackerSession.songMode=true;
+            else if(text=="pattern")trackerSession.songMode=false;
+            else {result.setProperty("error","Expected tracker mode song or pattern");return false;}
+        }else if(value.isBool())trackerSession.songMode=static_cast<bool>(value);
+        else {result.setProperty("error","Expected tracker mode song or pattern");return false;}
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="selectPattern"){
+        unsigned index=0;
+        if(!trackerUnsignedValue(request.getProperty("index",{}),aion::trackerMaxPatterns-1,index)
+            ||index>=trackerSession.song.patterns.size()){
+            result.setProperty("error","Invalid tracker pattern index");return false;
+        }
+        trackerSession.selectedPattern=index;
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="setCell"||action=="clearCell"){
+        unsigned patternIndex=0,row=0,column=0;
+        if(!trackerUnsignedValue(request.getProperty("pattern",{}),aion::trackerMaxPatterns-1,patternIndex)
+            ||patternIndex>=trackerSession.song.patterns.size()
+            ||!trackerUnsignedValue(request.getProperty("row",{}),aion::trackerMaxRows-1,row)
+            ||!trackerUnsignedValue(request.getProperty("column",{}),aion::trackerLoopColumns-1,column)){
+            result.setProperty("error","Invalid tracker cell");return false;
+        }
+        auto& pattern=trackerSession.song.patterns[patternIndex];
+        if(row>=pattern.rows){result.setProperty("error","Invalid tracker cell row");return false;}
+        aion::TrackerCommand command=aion::TrackerCommand::none;
+        if(action=="setCell"){
+            const auto value=request.getProperty("command",{});
+            if(!value.isString()||!trackerParseCommandString(value.toString(),command)){
+                result.setProperty("error","Unknown tracker command");return false;
+            }
+        }
+        (void)pattern.set(row,column,command);
+        ++trackerSession.revision;
+        if(!publishTrackers()){result.setProperty("error","Tracker song is too large");return false;}
+        result.setProperty("tracker",trackerStatusValue(view));
+        return true;
+    }
+    if(action=="load"){
+        if(projectOpenAvailable(projectOpenState)){
+            result.setProperty("error","Project open is active; wait and retry");return false;
+        }
+        TrackerSession next;
+        juce::String reason;
+        if(!trackerParseLoadSong(request.getProperty("song",{}),trackerSession.songMode,next,reason)){
+            result.setProperty("error",reason);return false;
+        }
+        next.revision=trackerSession.revision+1;
+        next.contentEpoch=trackerSession.contentEpoch+1;
+        next.selectedPattern=0;
+        if(!engine.stageTrackerSong(next.song,next.songMode,0,next.revision)){
+            result.setProperty("error","Tracker song is too large");return false;
+        }
+        const bool prepared=engine.generation()!=0;
+        if(prepared&&!engine.canEnqueueLoop()){
+            result.setProperty("error","Audio command queue is full");return false;
+        }
+        // The whole document validated and staged before any live mutation.
+        // Fence old tracker rows BEFORE the internal preserveTracker stopAll
+        // barrier enters the audio FIFO: an interleaved callback must never
+        // execute an old-song row after stopAll in the same or next callback.
+        engine.stopTracker();
+        if(prepared){
+            const auto requestId=nextRequest+1;
+            if(!dispatchLoopBarrier(aion::LoopAction::stopAll,0,requestId,engine.generation(),0.0f,true)){
+                result.setProperty("error","Audio command queue is full");return false;
+            }
+            lastOrdinaryRequest=nextRequest=requestId;
+        }
+        if(trackerLoadDispatchHook)trackerLoadDispatchHook();
+        // Stop loops/drones, reset/select pattern zero, publish once.
+        trackerSession=std::move(next);
+        engine.publishStagedTrackerSong();
+        for(unsigned id=0;id<droneSession.count;++id){
+            droneSession.drones[id].render.playing=false;
+            ++droneSession.drones[id].render.stopEpoch;
+        }
+        publishDroneSettings();
+        aion::TrackerView resetView{};
+        resetView.pattern=0;resetView.row=0;resetView.playlistIndex=0;
+        resetView.rows=trackerSession.song.patterns.empty()?0:trackerSession.song.patterns[0].rows;
+        resetView.revision=trackerSession.revision;
+        result.setProperty("tracker",trackerStatusValue(resetView));
+        result.setProperty("song",trackerSongValue());
+        return true;
+    }
+    if(action=="save"){
+        result.setProperty("song",trackerSongValue());
+        return true;
+    }
+    result.setProperty("error","Unknown tracker action");
+    return false;
+}
+void AionProcessor::saveTracker(juce::ValueTree& state) {
+    trackerSession.song.ensureDefaults();
+    state.removeChild(state.getChildWithName("TrackerState"),nullptr);
+    juce::ValueTree root("TrackerState");
+    root.setProperty("version",1,nullptr);
+    root.setProperty("mode",trackerSession.songMode?0:1,nullptr);
+    root.setProperty("pattern",static_cast<int>(trackerSession.selectedPattern),nullptr);
+    root.setProperty("revision",static_cast<juce::int64>(trackerSession.revision),nullptr);
+    juce::String playlist;
+    for(std::size_t i=0;i<trackerSession.song.playlist.size();++i){
+        if(i)playlist+=",";
+        playlist+=juce::String(static_cast<int>(trackerSession.song.playlist[i]));
+    }
+    juce::ValueTree sequence("Playlist");
+    sequence.setProperty("data",playlist,nullptr);
+    root.appendChild(sequence,nullptr);
+    for(std::size_t index=0;index<trackerSession.song.patterns.size();++index){
+        const auto& pattern=trackerSession.song.patterns[index];
+        juce::ValueTree node("Pattern");
+        node.setProperty("id",static_cast<int>(index),nullptr);
+        node.setProperty("rows",static_cast<int>(pattern.rows),nullptr);
+        juce::String data;
+        data.preallocateBytes(static_cast<std::size_t>(pattern.rows)*aion::trackerLoopColumns);
+        for(unsigned row=0;row<pattern.rows;++row)
+            for(unsigned column=0;column<aion::trackerLoopColumns;++column)
+                data+=aion::trackerCommandCode(pattern.at(row,column));
+        node.setProperty("data",data,nullptr);
+        root.appendChild(node,nullptr);
+    }
+    state.appendChild(root,nullptr);
+}
+bool AionProcessor::readTracker(const juce::ValueTree& state,TrackerSession& restored) {
+    restored=TrackerSession{};
+    restored.song.ensureDefaults();
+    unsigned sections=0;
+    for(const auto& child:state)if(child.hasType("TrackerState"))++sections;
+    if(sections>1)return false;
+    const auto root=state.getChildWithName("TrackerState");
+    if(!root.isValid())return true; // Older session: empty tracker.
+    double version=0;
+    if(!droneInteger(root.getProperty("version"),version)||version!=1)return false;
+    double mode=0,pattern=0,revision=0;
+    if(!droneInteger(root.getProperty("mode"),mode)||(mode!=0&&mode!=1))return false;
+    if(!droneInteger(root.getProperty("pattern"),pattern)||pattern<0||pattern>static_cast<double>(aion::trackerMaxPatterns-1))return false;
+    if(!droneInteger(root.getProperty("revision"),revision)||revision<0||revision>4294967295.0)return false;
+    TrackerSession next;
+    next.songMode=mode==0;
+    next.revision=static_cast<std::uint32_t>(revision);
+    unsigned patternNodes=0,playlistNodes=0;
+    for(const auto& child:root){
+        if(child.hasType("Pattern")){
+            ++patternNodes;
+            if(patternNodes>aion::trackerMaxPatterns)return false;
+            double id=0,rows=0;
+            if(!droneInteger(child.getProperty("id"),id)||id<0||id!=static_cast<double>(patternNodes-1))return false;
+            if(!droneInteger(child.getProperty("rows"),rows)||rows<1||rows>static_cast<double>(aion::trackerMaxRows))return false;
+            const auto data=child.getProperty("data");
+            if(!data.isString())return false;
+            const auto text=data.toString();
+            if(text.length()!=static_cast<int>(rows)*static_cast<int>(aion::trackerLoopColumns))return false;
+            aion::TrackerPattern rowData;
+            rowData.resize(static_cast<std::uint16_t>(rows));
+            for(unsigned row=0;row<rowData.rows;++row)
+                for(unsigned column=0;column<aion::trackerLoopColumns;++column){
+                    aion::TrackerCommand command{};
+                    if(!trackerParseAsciiCode(text[static_cast<int>(row*aion::trackerLoopColumns+column)],command))return false;
+                    if(!rowData.set(row,column,command))return false;
+                }
+            next.song.patterns.push_back(std::move(rowData));
+        }else if(child.hasType("Playlist")){
+            if(++playlistNodes>1||child.getNumChildren()!=0)return false;
+            const auto data=child.getProperty("data");
+            if(!data.isString()||data.toString().length()>4096)return false;
+            const auto text=data.toString().trim();
+            next.song.playlist.clear();
+            if(text.isNotEmpty()){
+                int start=0;
+                while(start<=text.length()){
+                    const int comma=text.indexOfChar(start,',');
+                    const auto part=(comma<0?text.substring(start):text.substring(start,comma)).trim();
+                    if(part.isEmpty()||part.length()>5)return false;
+                    for(const auto character:part)if(character<'0'||character>'9')return false;
+                    const int index=part.getIntValue();
+                    if(index<0||index>65535)return false;
+                    next.song.playlist.push_back(static_cast<std::uint16_t>(index));
+                    if(next.song.playlist.size()>aion::trackerMaxPlaylist)return false;
+                    if(comma<0)break;
+                    start=comma+1;
+                }
+            }
+        }else return false;
+    }
+    if(next.song.patterns.empty()||next.song.playlist.empty())return false;
+    next.selectedPattern=static_cast<unsigned>(pattern)<next.song.patterns.size()?static_cast<unsigned>(pattern):0;
+    for(const auto index:next.song.playlist)if(index>=next.song.patterns.size())return false;
+    restored=std::move(next);
+    return true;
+}
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
