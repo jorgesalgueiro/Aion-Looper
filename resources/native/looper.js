@@ -9,6 +9,8 @@
         let markerKey='';window.addEventListener('resize',()=>markerKey='');
         const rows = [], liveRows = [], liveMixerRows = [], input = document.getElementById('inputTracksContainer');
         let liveMasterRow=null,liveInputRow=null;
+        const liveDroneRows=new Map(),liveSamplerRows=new Map(),liveDroneStrips=new Map(),liveSamplerStrips=new Map();
+        let liveMixerBuilt=false,liveMixerInventoryKey='';
         // The only new area is native input configuration, inside the original INPUT MIXER.
         input.innerHTML = `<div class="mixer-row input-track-row" style="display:block">
             <div class="mixer-label">INPUT 0</div>
@@ -1757,12 +1759,145 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,load:loadButton,mergeSource,mergeGo,mult,reverse,undo,redo,canvas,vu:row.querySelector(`#loop-ascii-vu-${i}`)});wrapper.append(row);container.append(wrapper);
             }
         }
+        function liveDroneId(d){return Number.isInteger(d?.id)?d.id:0;}
+        function liveSamplerId(s,index){return Number.isInteger(s?.id)?s.id:index;}
+        function liveMixerInventorySignature(s){
+            const drones=(Array.isArray(s?.drones)?s.drones:[]).map(d=>liveDroneId(d));
+            const samplers=(Array.isArray(s?.samplers)?s.samplers:[]).map((sampler,index)=>liveSamplerId(sampler,index));
+            return `${drones.join(',')}|${samplers.join(',')}`;
+        }
+        function bindLiveDroneStrip(id){
+            const volume=document.getElementById(`live_mm_slider_d_${id}`);
+            if(!volume)return null;
+            const strip=volume.closest('.live-mixer-fader').parentElement;
+            const label=document.getElementById(`live_mm_d_v_${id}`);
+            const mute=document.getElementById(`live_mm_mute_d_${id}`);
+            const solo=document.getElementById(`live_mm_solo_d_${id}`);
+            const meter=document.getElementById(`live_mm_vu_d_${id}`);
+            // Native drone Level supports 0..2; the copied reference strip caps
+            // its slider at 1.0. Keep native values representable in LIVE.
+            volume.max='2';
+            const edit=new window.AionMidiSliderEdit(volume);
+            volume.addEventListener('input',e=>{
+                const value=Number(e.target.value);
+                if(label)label.textContent=value.toFixed(2);
+                droneUi.setVolume(id,value);
+            });
+            strip.addEventListener('wheel',e=>{
+                e.preventDefault();if(!enabled())return;
+                const value=Math.max(0,Math.min(2,Number(volume.value)+(e.deltaY<0?0.05:-0.05)));
+                volume.value=value;if(label)label.textContent=value.toFixed(2);
+                droneUi.setVolume(id,value);
+            });
+            if(mute){
+                mute.setAttribute('aria-label',`Drone ${id+1} mute`);
+                mute.addEventListener('click',()=>droneUi.toggleMute(id));
+            }
+            if(solo){
+                solo.disabled=true;
+                solo.setAttribute('aria-disabled','true');
+                solo.setAttribute('aria-pressed','false');
+                solo.title='Drone solo is not available in the native build';
+                solo.setAttribute('aria-label',`Drone ${id+1} solo unavailable`);
+            }
+            if(meter){
+                meter.setAttribute('aria-disabled','true');
+                meter.title='Drone output metering is not available in the native build';
+                meter.setAttribute('aria-label',`Drone ${id+1} output level is not available in the native build`);
+            }
+            const entry={id,strip,volume,edit,label,mute,solo,meter};
+            liveDroneStrips.set(id,entry);
+            return entry;
+        }
+        function bindLiveSamplerStrip(id){
+            const volume=document.getElementById(`live_mm_slider_s_${id}`);
+            if(!volume)return null;
+            const strip=volume.closest('.live-mixer-fader').parentElement;
+            const label=document.getElementById(`live_mm_s_v_${id}`);
+            const mute=document.getElementById(`live_mm_mute_s_${id}`);
+            const solo=document.getElementById(`live_mm_solo_s_${id}`);
+            const meter=document.getElementById(`live_mm_vu_s_${id}`);
+            const edit=new window.AionMidiSliderEdit(volume);
+            volume.addEventListener('input',e=>{
+                const value=Number(e.target.value);
+                if(label)label.textContent=value.toFixed(2);
+                samplerUi.setVolume(id,value);
+            });
+            strip.addEventListener('wheel',e=>{
+                e.preventDefault();if(!enabled())return;
+                const value=Math.max(0,Math.min(2,Number(volume.value)+(e.deltaY<0?0.05:-0.05)));
+                volume.value=value;if(label)label.textContent=value.toFixed(2);
+                samplerUi.setVolume(id,value);
+            });
+            if(mute){
+                mute.setAttribute('aria-label',`Sampler ${id+1} mute`);
+                mute.addEventListener('click',()=>samplerUi.toggleMute(id));
+            }
+            if(solo){
+                solo.setAttribute('aria-label',`Sampler ${id+1} solo`);
+                solo.addEventListener('click',()=>samplerUi.toggleSolo(id));
+            }
+            if(meter){
+                meter.setAttribute('aria-disabled','true');
+                meter.title='Sampler output metering is not available in the native build';
+                meter.setAttribute('aria-label',`Sampler ${id+1} output level is not available in the native build`);
+            }
+            const entry={id,strip,volume,edit,label,mute,solo,meter};
+            liveSamplerStrips.set(id,entry);
+            return entry;
+        }
+        function syncLiveMixerInventory(s){
+            const key=liveMixerInventorySignature(s);
+            if(key===liveMixerInventoryKey)return;
+            const container=document.getElementById('live-mastermix-container');
+            const consoleElement=container?.querySelector('.live-mixer-console');
+            if(!consoleElement)return;
+            const template=document.createElement('div');
+            template.innerHTML=window.AionLiveMixerMarkup(s);
+            stripHandlers(template);
+            const templateConsole=template.querySelector('.live-mixer-console');
+            const fresh=[],freshByKey=new Map();
+            for(const node of [...(templateConsole?.children||[])]){
+                const slider=node.querySelector?.('input[type=range][id^="live_mm_slider_d_"],input[type=range][id^="live_mm_slider_s_"]');
+                if(!slider)continue;
+                const match=/^live_mm_slider_([ds])_(\d+)$/.exec(slider.id||'');
+                if(!match)continue;
+                const item={key:`${match[1]}:${match[2]}`,kind:match[1],id:Number(match[2]),node};
+                fresh.push(item);freshByKey.set(item.key,item);
+            }
+            for(const [id,entry] of [...liveDroneStrips]){
+                if(!freshByKey.has(`d:${id}`)){entry.edit?.destroy?.();entry.strip.remove();liveDroneStrips.delete(id);}
+            }
+            for(const [id,entry] of [...liveSamplerStrips]){
+                if(!freshByKey.has(`s:${id}`)){entry.edit?.destroy?.();entry.strip.remove();liveSamplerStrips.delete(id);}
+            }
+            const anchor=(liveMixerRows.length?liveMixerRows[liveMixerRows.length-1].strip:null)
+                ||liveInputRow?.strip||liveMasterRow?.strip||null;
+            const parent=anchor?.parentElement||consoleElement;
+            let previous=anchor;
+            for(const item of fresh){
+                let entry=item.kind==='d'?liveDroneStrips.get(item.id):liveSamplerStrips.get(item.id);
+                if(!entry){
+                    const node=item.node;
+                    parent.insertBefore(node,previous?previous.nextSibling:parent.firstChild);
+                    entry=item.kind==='d'?bindLiveDroneStrip(item.id):bindLiveSamplerStrip(item.id);
+                    if(!entry)continue;
+                }else{
+                    const expected=previous?previous.nextElementSibling:parent.firstElementChild;
+                    if(entry.strip.parentElement!==parent||entry.strip!==expected)
+                        parent.insertBefore(entry.strip,previous?previous.nextSibling:parent.firstChild);
+                }
+                previous=entry.strip;
+            }
+            liveMixerInventoryKey=key;
+        }
         function createLiveMixer(s) {
             const container=document.getElementById('live-mastermix-container');
             // Original master + InputId 0 strips use the existing masterGain
-            // parameter and InputMixer router commands; drones/samplers remain
-            // excluded until their native engines and routes exist.
-            if(liveMixerRows.length)return;
+            // parameter and InputMixer router commands; drones/samplers share
+            // their accepted native source requests and truthful unavailable fields.
+            if(liveMixerBuilt||!container)return;
+            liveMixerBuilt=true;
             container.innerHTML=window.AionLiveMixerMarkup(s);stripHandlers(container);
             const bind=(element,type,handler)=>{element.addEventListener(type,handler);return element;};
             const masterVolume=document.getElementById('live_mm_slider_master_vol');
@@ -1825,9 +1960,153 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 meter.title='RMS / held sample peak · dBFS (stereo loop output after gain/pan, before MASTER)';
                 liveMixerRows.push({strip,volume,edit,mute,solo,meter,label:strip.querySelector('label'),value:document.getElementById(`live_mm_l_v_${i}`)});
             }
+            for(const d of (Array.isArray(s?.drones)?s.drones:[]))bindLiveDroneStrip(liveDroneId(d));
+            for(const [index,sampler] of (Array.isArray(s?.samplers)?s.samplers:[]).entries())
+                bindLiveSamplerStrip(liveSamplerId(sampler,index));
+            liveMixerInventoryKey=liveMixerInventorySignature(s);
+        }
+        function createLiveDroneCard(d){
+            const holder=document.createElement('div');
+            holder.innerHTML=window.AionLiveDroneMarkup(d);
+            const root=holder.firstElementChild,id=liveDroneId(d);
+            const header=root.querySelector('.loop-header');
+            header.addEventListener('click',event=>{
+                if(event.target?.closest?.('input,select,button,textarea,a,label,canvas'))return;
+                droneUi.togglePlay(id);
+            });
+            return {id,root,header,strong:root.querySelector('strong'),name:root.querySelector('.loop-header span:not(.live-state-text)'),state:root.querySelector('.live-state-text')};
+        }
+        function syncLiveDroneCards(s){
+            const container=document.getElementById('live-drones-container');
+            if(!container)return;
+            const list=Array.isArray(s?.drones)?s.drones:[];
+            const ids=new Set(list.map(d=>liveDroneId(d)));
+            for(const [id,entry] of [...liveDroneRows]){
+                if(!ids.has(id)){entry.root.remove();liveDroneRows.delete(id);}
+            }
+            let previous=null;
+            for(const d of list){
+                const id=liveDroneId(d);
+                let entry=liveDroneRows.get(id);
+                if(!entry){entry=createLiveDroneCard(d);liveDroneRows.set(id,entry);}
+                const expected=previous?previous.nextElementSibling:container.firstElementChild;
+                if(entry.root.parentElement!==container||entry.root!==expected)
+                    container.insertBefore(entry.root,previous?previous.nextSibling:container.firstChild);
+                previous=entry.root;
+            }
+        }
+        function refreshLiveDrones(s){
+            for(const d of (Array.isArray(s?.drones)?s.drones:[])){
+                const entry=liveDroneRows.get(liveDroneId(d));if(!entry)continue;
+                const info=window.AionLiveDroneState(d);
+                entry.root.style.borderColor=info.color;
+                entry.root.dataset.state=info.stateKey;
+                entry.header.style.borderBottomColor=info.color;
+                entry.state.textContent=info.label;
+                entry.state.style.color=info.color;
+                entry.strong.style.color=info.color;
+                entry.name.style.color=info.color;
+                entry.name.textContent=d.name||`Drone ${liveDroneId(d)+1}`;
+                droneUi.renderLinks(d,entry.root);
+            }
+        }
+        function createLiveSamplerCard(sampler,index){
+            const holder=document.createElement('div');
+            holder.innerHTML=window.AionLiveSamplerMarkup(sampler,index);
+            const root=holder.firstElementChild,id=liveSamplerId(sampler,index);
+            const header=root.querySelector('.loop-header');
+            header.addEventListener('click',event=>{
+                if(event.target?.closest?.('input,select,button,textarea,a,label,canvas'))return;
+                samplerUi.togglePlay(id);
+            });
+            return {id,root,header,strong:root.querySelector('strong'),name:root.querySelector('.loop-header span:not(.live-state-text)'),state:root.querySelector('.live-state-text')};
+        }
+        function syncLiveSamplerCards(s){
+            const container=document.getElementById('live-samplers-container');
+            if(!container)return;
+            const list=Array.isArray(s?.samplers)?s.samplers:[];
+            const ids=new Set(list.map((sampler,index)=>liveSamplerId(sampler,index)));
+            for(const [id,entry] of [...liveSamplerRows]){
+                if(!ids.has(id)){entry.root.remove();liveSamplerRows.delete(id);}
+            }
+            let previous=null;
+            for(const [index,sampler] of list.entries()){
+                const id=liveSamplerId(sampler,index);
+                let entry=liveSamplerRows.get(id);
+                if(!entry){entry=createLiveSamplerCard(sampler,index);liveSamplerRows.set(id,entry);}
+                const expected=previous?previous.nextElementSibling:container.firstElementChild;
+                if(entry.root.parentElement!==container||entry.root!==expected)
+                    container.insertBefore(entry.root,previous?previous.nextSibling:container.firstChild);
+                previous=entry.root;
+            }
+        }
+        function refreshLiveSamplers(s){
+            for(const [index,sampler] of (Array.isArray(s?.samplers)?s.samplers:[]).entries()){
+                const id=liveSamplerId(sampler,index),entry=liveSamplerRows.get(id);if(!entry)continue;
+                const meta=window.AionSamplerMeta(sampler);
+                const stateName=typeof sampler?.state==='string'?sampler.state:meta.state;
+                entry.root.dataset.state=stateName;
+                entry.root.style.borderColor=meta.color;
+                entry.header.style.borderBottomColor=meta.color;
+                entry.state.textContent=`[${meta.label}]`;
+                entry.state.style.color=meta.color;
+                entry.strong.style.color=meta.color;
+                entry.name.style.color=meta.color;
+                entry.name.textContent=sampler.name||`Sampler ${id+1}`;
+            }
+        }
+        function refreshLiveDroneStrips(s,active){
+            for(const d of (Array.isArray(s?.drones)?s.drones:[])){
+                const id=liveDroneId(d),entry=liveDroneStrips.get(id);if(!entry)continue;
+                const volume=Number.isFinite(Number(d?.params?.volume))?Number(d.params.volume):0;
+                const held=entry.edit&&(entry.edit.pointers.size||entry.edit.keys.size||document.activeElement===entry.volume);
+                entry.edit?.update(volume,false);
+                if(entry.label)entry.label.textContent=(held?Number(entry.volume.value):volume).toFixed(2);
+                entry.volume.max='2';
+                entry.volume.disabled=!active;
+                if(entry.mute){
+                    entry.mute.disabled=!active;
+                    entry.mute.style.background=d.muted?'#f00':'#222';
+                    entry.mute.style.color=d.muted?'#000':'#fff';
+                    entry.mute.setAttribute('aria-pressed',String(!!d.muted));
+                }
+                if(entry.solo){
+                    entry.solo.disabled=true;
+                    entry.solo.setAttribute('aria-pressed','false');
+                    entry.solo.style.background='#222';entry.solo.style.color='#fff';
+                }
+            }
+        }
+        function refreshLiveSamplerStrips(s,active){
+            const byId=new Map((Array.isArray(s?.samplers)?s.samplers:[]).map((sampler,index)=>[liveSamplerId(sampler,index),sampler]));
+            for(const [id,entry] of liveSamplerStrips){
+                const sampler=byId.get(id);if(!sampler)continue;
+                const volume=Number.isFinite(Number(sampler.volume))?Number(sampler.volume):0;
+                const held=entry.edit&&(entry.edit.pointers.size||entry.edit.keys.size||document.activeElement===entry.volume);
+                entry.edit?.update(volume,false);
+                if(entry.label)entry.label.textContent=(held?Number(entry.volume.value):volume).toFixed(2);
+                const color=sampler.hasClip?'#08f':'#444';
+                if(entry.label)entry.label.style.color=color;
+                entry.strip.style.borderTopColor=color;
+                entry.volume.disabled=!active;
+                if(entry.mute){
+                    entry.mute.disabled=!active;
+                    entry.mute.style.background=sampler.muted?'#f00':'#222';
+                    entry.mute.style.color=sampler.muted?'#000':'#fff';
+                    entry.mute.setAttribute('aria-pressed',String(!!sampler.muted));
+                }
+                if(entry.solo){
+                    entry.solo.disabled=!active;
+                    entry.solo.style.background=sampler.solo?'#ff0':'#222';
+                    entry.solo.style.color=sampler.solo?'#000':'#fff';
+                    entry.solo.setAttribute('aria-pressed',String(!!sampler.solo));
+                }
+            }
         }
         function createLiveRows(s) {
             createLiveMixer(s);
+            syncLiveDroneCards(s);
+            syncLiveSamplerCards(s);
             const container=document.getElementById('live-loops-container');liveRows.length=0;
             // Blank-name original markup avoids interpreting session names as HTML;
             // the original updater's text value is applied before the next paint.
@@ -2058,6 +2337,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 r.solo.style.background=t.solo?'#ff0':'#222';r.solo.style.color=t.solo?'#000':'#fff';r.solo.setAttribute('aria-pressed',String(t.solo));
                 window.AionRenderLoopMeter(r.meter,window.AionLoopMeter(t));
             });
+            syncLiveMixerInventory(snapshot);
+            syncLiveDroneCards(snapshot);
+            syncLiveSamplerCards(snapshot);
+            refreshLiveDrones(snapshot);
+            refreshLiveSamplers(snapshot);
+            refreshLiveDroneStrips(snapshot,active);
+            refreshLiveSamplerStrips(snapshot,active);
             window.AionLivePanelState(snapshot);
             document.getElementById('odModeIndicator').style.display=mode==='overdub'?'':'none';
             document.getElementById('subModeIndicator').style.display=mode==='substitute'?'':'none';
@@ -2209,7 +2495,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // DRONE_UI_MODEL_END
         function createDroneUi() {
             const container = document.getElementById('drone-instances-container');
-            if (!container) return { refresh() {} };
             const model = createDroneUiModel();
             const entries = [];
             let builtCount = -1;
@@ -2219,6 +2504,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const send = request => rpc({ operation: 'drone', ...request })
                 .then(reply => { if (!reply.ok) throw Error(reply.error || 'Drone command failed'); return reply; })
                 .catch(e => notify(e.message));
+            const togglePlay = id => send({ action: 'toggle', id });
+            const setVolume = (id, value) => send({ action: 'param', id, key: 'volume', value });
+            const toggleMute = id => {
+                const d = current(id);
+                return d ? send({ action: 'mute', id, value: !d.muted })
+                    : Promise.resolve({ ok: false, error: 'Unknown drone' });
+            };
             // Drone targets provision the SAME regular panels as loop/input FX.
             const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFKZG'.includes(meta.letter))
                 .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
@@ -2251,7 +2543,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     })
                     .catch(e=>{const failure=String(e?.message??e);notify(failure);return {ok:false,error:failure};});
             };
-            const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
+            const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map(), fxReturnRoots = new Map();
             let droneSynthPresetTail=Promise.resolve();
             const paramRevisions = new Map();
             let userPresetRevisionState = {generation: null, revision: null};
@@ -2709,7 +3001,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         }
                         scope.panels.set(letter,panel);changed=true;
                     }
-                    window.AionFxNavigation?.addReturn(panel.module,()=>entries.find(entry=>entry.id===d.id)?.root,`Return to ${d.name||`Drone ${d.id+1}`}`);
+                    window.AionFxNavigation?.addReturn(panel.module,()=>fxReturnRoots.get(d.id)||entries.find(entry=>entry.id===d.id)?.root,`Return to ${d.name||`Drone ${d.id+1}`}`);
                 }
                 const renderedOrder=letters.join('');
                 if(changed||scope.renderedOrder!==renderedOrder){
@@ -2720,8 +3012,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(scope.empty.hidden!==(scope.panels.size>0))scope.empty.hidden=scope.panels.size>0;
                 return scope;
             };
-            const openDroneFx=(id,letter)=>{
+            const openDroneFx=(id,letter,originRoot)=>{
                 const d=current(id);if(!d)return;
+                const root=originRoot||entries.find(entry=>entry.id===id)?.root;
+                if(root)fxReturnRoots.set(id,root);
                 const scope=renderDroneFx(d);if(!equalizer.selectScope(`drone-${id}`))return;
                 window.AionFxNavigation.reveal(scope.panels.get(letter)?.module||scope.mount);
             };
@@ -2750,7 +3044,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.toggle;
                         link.style.cssText='color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
                         link.dataset.droneFxLink=letter;link.title=`Open ${meta.name} controls for ${name}`;
-                        link.addEventListener('click',()=>openDroneFx(d.id,letter));
+                        link.addEventListener('click',()=>openDroneFx(d.id,letter,root));
                         holder.append(toggle,link);links.append(holder);
                     }
                 }
@@ -2870,7 +3164,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const bindCard = (d, root) => {
                 const id = d.id;
                 const header = root.querySelector('[data-drone-header]');
-                const activate = () => send({ action: 'toggle', id });
+                const activate = () => togglePlay(id);
                 // The reference header gesture is the start/stop action. Nested
                 // name/preset/step/FX controls keep their own ownership.
                 header.addEventListener('click', event => {
@@ -2886,7 +3180,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 name.addEventListener('keydown', event => { if (event.key === 'Enter') name.blur(); event.stopPropagation(); });
                 name.addEventListener('change', () => send({ action: 'name', id, value: name.value }));
                 root.querySelector('[data-drone-fx-link]').addEventListener('click', () => {
-                    openDroneFx(id);
+                    openDroneFx(id, undefined, root);
                 });
                 root.querySelectorAll('[data-drone-param]').forEach(input => {
                     input.addEventListener('input', () => {
@@ -3037,11 +3331,14 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, preset, steps, drag, stepCount: d.stepsCount };
             };
             const rebuild = list => {
-                container.innerHTML = ''; entries.length = 0;
-                for (const d of list) {
-                    const holder = document.createElement('div'); holder.innerHTML = cardHtml(d);
-                    const root = holder.firstElementChild; container.appendChild(root);
-                    entries.push(bindCard(d, root));
+                entries.length = 0;
+                if(container){
+                    container.innerHTML = '';
+                    for (const d of list) {
+                        const holder = document.createElement('div'); holder.innerHTML = cardHtml(d);
+                        const root = holder.firstElementChild; container.appendChild(root);
+                        entries.push(bindCard(d, root));
+                    }
                 }
                 builtCount = list.length;
             };
@@ -3049,8 +3346,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const list = snapshot?.drones; if (!list) return;
                 for(const [id,scope]of fxScopes)if(!list.some(d=>d.id===id)){
                     for(const panel of scope.panels.values())panel.destroy?.();
-                    scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);equalizer.unregisterScope(`drone-${id}`);
+                    scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);fxReturnRoots.delete(id);equalizer.unregisterScope(`drone-${id}`);
                 }
+                if (!container) return;
                 if (list.length !== builtCount) rebuild(list);
                 const userPresetRevision=snapshot?.droneUserPresetRevision;
                 if(typeof userPresetRevision==='number'&&Number.isSafeInteger(userPresetRevision)&&userPresetRevision>=0)
@@ -3107,7 +3405,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     }
                 });
             };
-            return { refresh };
+            return { refresh, request:send, togglePlay, setVolume, toggleMute, renderLinks:renderDroneLinks, openFx:openDroneFx };
         }
         const droneUi = createDroneUi();
         // Reference sampler pads (resources/ui/Modules/loopTracks.js markup)
@@ -3115,7 +3413,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // every action is the shared 'sampler' request the CLI also uses.
         function createSamplerUi() {
             const container = document.getElementById('samplers-content');
-            if (!container) return { refresh: () => {} };
             const pads = [];
             const notices = new Map();
             const NOTICE_MS = 4000;
@@ -3147,6 +3444,26 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     return reply;
                 } catch (e) { notify(e.message); return null; }
             };
+            // One shared sampler command owner for the main pads, LIVE cards and
+            // LIVE mixer strips. No second state model or optimistic copy exists.
+            const togglePlay = id => {
+                const sampler = snapshot?.samplers?.[id];
+                if (!sampler?.hasClip) return null;
+                return request({ action: 'toggle', id });
+            };
+            const commands = {
+                request,
+                togglePlay,
+                setVolume: (id, value) => request({ action: 'volume', id, value }),
+                setParameter: (id, parameter, value) => request({ action: parameter, id, value }),
+                toggleMute: id => request({ action: 'mute', id }),
+                toggleSolo: id => request({ action: 'solo', id }),
+                toggleLoop: id => request({ action: 'loop', id }),
+                reverse: id => request({ action: 'reverse', id }),
+                normalize: id => request({ action: 'normalize', id }),
+                choose: id => request({ action: 'choose', id })
+            };
+            if (!container) return { ...commands, refresh: () => {} };
             // Native sampler regular FX chain: revisit the shared regular panels
             // through an isolated per-sampler target adapter. No browser DSP,
             // no sampler-only widget catalog and no cross-target state sharing.
@@ -3723,7 +4040,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     renderSamplerFx(id);
                 });
             };
-            return { refresh };
+            return { ...commands, refresh };
         }
         // Native tracker transport. The preserved tracker module keeps its
         // grid, editing, copy/clear and .trk dialogs; native owns row deadlines

@@ -470,9 +470,14 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    masterMeterLabel:el('live_mm_vu_master').getAttribute('aria-label'),
    inputMeterDisabled:el('live_mm_vu_in_0').getAttribute('aria-disabled'),
    handlers:[...document.querySelectorAll('#live-mastermix-container *')].flatMap(e=>[...e.attributes].filter(a=>/^on/i.test(a.name))).length,
-   drones:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_d_]').length,
-   samplers:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_s_]').length};})()`);
-  assert(live.present&&live.masterMeterDisabled===null&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===0&&live.samplers===0,JSON.stringify(live));
+   drones:document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_d_]').length,
+   samplers:document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_s_]').length,
+   droneMetersUnavailable:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_vu_d_]')].every(e=>e.getAttribute('aria-disabled')==='true'),
+   samplerMetersUnavailable:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_vu_s_]')].every(e=>e.getAttribute('aria-disabled')==='true'),
+   droneSolosDisabled:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_solo_d_]')].every(e=>e.disabled&&e.title.includes('not available')),
+   liveDrones:document.querySelectorAll('#live-drones-container > .synth-instance-wrapper').length,
+   liveSamplers:document.querySelectorAll('#live-samplers-container > .synth-instance-wrapper').length};})()`);
+  assert(live.present&&live.masterMeterDisabled===null&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===beforeLive.drones.length&&live.samplers===beforeLive.samplers.length&&live.liveDrones===beforeLive.drones.length&&live.liveSamplers===beforeLive.samplers.length&&live.droneMetersUnavailable&&live.samplerMetersUnavailable&&live.droneSolosDisabled,JSON.stringify(live));
   assert(live.masterMeterRole==='meter'&&typeof live.masterMeterText==='string'&&/^(CLIP|.* dBFS)$/.test(live.masterMeterText),'LIVE master meter is active with a live native reading: '+JSON.stringify({role:live.masterMeterRole,text:live.masterMeterText}));
   assert(live.masterMeterTitle.includes('pre-limiter')&&live.masterMeterTitle.includes('M-tap')&&live.masterMeterTitle.includes('performed'),'LIVE master meter describes the pre-limiter performed-mix reading: '+live.masterMeterTitle);
   assert.equal(live.masterMeterLabel,'Master pre-limiter performed mix level','LIVE master meter exposes its performed-mix aria-label');

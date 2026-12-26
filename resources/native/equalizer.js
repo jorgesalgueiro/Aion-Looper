@@ -250,13 +250,15 @@
             const existing=header.querySelector?.('[data-fx-return]')
                 ||Array.from(header.children||[]).find(child=>child.dataset?.fxReturn);
             if(existing){
+                existing._aionReturnSource=source;
                 const currentLabel=typeof existing.getAttribute==='function'?existing.getAttribute('aria-label'):existing['aria-label'];
                 if(currentLabel!==label)existing.setAttribute?.('aria-label',label);
                 return;
             }
             const back=document.createElement('button');back.type='button';back.className='small';back.dataset.fxReturn='true';
             back.textContent='BACK TO TRACK';back.setAttribute('aria-label',label);
-            back.addEventListener('click',event=>{event.stopPropagation();this.reveal(source());});header.append(back);
+            back._aionReturnSource=source;
+            back.addEventListener('click',event=>{event.stopPropagation();this.reveal(back._aionReturnSource?.());});header.append(back);
         }
     };
     window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{

@@ -1186,8 +1186,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   "liveInputRow.volume.disabled=!active","liveInputRow.mute.disabled=!active"
  ])assert(controller.includes(needle),'Production LIVE master/input integration '+needle);
  assert(!controller.includes('Master RMS/held-peak metering is unavailable in the LIVE strip'),'LIVE master meter no longer uses the unavailable placeholder');
- assert(!controller.includes("meter.setAttribute('aria-disabled','true')"),'No LIVE meter is marked aria-disabled as a placeholder');
- assert(!controller.includes("container.querySelector('.live-mixer-console').firstElementChild.remove()"),'Master strip is retained in the LIVE console');
+ const masterInput=controller.slice(controller.indexOf('        function createLiveMixer('), controller.indexOf('        function createLiveDroneCard('));
+ const unavailableStrips=controller.slice(controller.indexOf('        function bindLiveDroneStrip('), controller.indexOf('        function syncLiveMixerInventory('));
+ assert(!masterInput.includes("setAttribute('aria-disabled','true')"),'Master/Input LIVE meters stay active, not placeholders');
+ assert((masterInput.match(/meter\.removeAttribute\('aria-disabled'\)/g)||[]).length===3,'Master/Input/Loop LIVE creation removes placeholder state');
+ assert(controller.includes("liveMasterRow.meter.removeAttribute('aria-disabled')"),'LIVE master refresh keeps removing placeholder state');
+ assert(unavailableStrips.includes('Drone output metering is not available in the native build')&&unavailableStrips.includes('Sampler output metering is not available in the native build'),'Unsupported drone/sampler LIVE meters stay truthfully unavailable');
+ assert(!controller.includes('container.querySelector(\'.live-mixer-console\').firstElementChild.remove()'),'Master strip is retained in the LIVE console');
  console.log('PASS: original LIVE master + InputId 0 strip markup '+cases+' complete cases; existing masterGain/InputMixer command routing retained');
 }
 

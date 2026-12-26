@@ -1,8 +1,11 @@
 // Markup methods and effect colours copied from the preserved GPL-2.0 reference.
 // See resources/ui/LICENSE. Only presentation code executes in this adapter.
 (() => {
-    const state = {loops: [], samplers: [], customEffects: {}, fxPresets: {}, globalPresets: {}, soloState: {active: false}, globalOverdubMode: false, globalSubstituteMode: false};
+    const state = {loops: [], samplers: [], customEffects: {}, fxPresets: {}, globalPresets: {}, soloState: {active: false}, globalOverdubMode: false, globalSubstituteMode: false, keyMapping: {kbd: {}}};
     const SamplerManager = {escapeHTML: value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch]))};
+    // Presentation-only projection of native drones for the copied original
+    // LIVE mixer/panel renderers. No browser audio engine or DroneSynth exists.
+    const DroneSynth = {instances: [], soloInstanceId: -1};
     const I18n = {t: key => key.replace(/^TIP_/, '').replaceAll('_', ' ')};
 const effectColors = {
     reverb: 'lightblue',
@@ -412,14 +415,79 @@ const effectColors = {
         const input=snapshot.mixer?.inputs?.find(strip=>strip.inputId===0);
         const fader=Number(input?.fader??1),master=Number(snapshot.masterGain??0);
         state.inputs=input?[{id:0,name:'INPUT 0',volume:Number.isFinite(fader)?fader:1,monitor:!input.mute}]:[];
-        state.samplers=[];state.masterMixVolume=Number.isFinite(master)?master:0;
+        const drones=Array.isArray(snapshot.drones)?snapshot.drones:[];
+        DroneSynth.instances=drones.map(d=>({
+            id:Number.isInteger(d?.id)?d.id:0,
+            params:{volume:Number.isFinite(Number(d?.params?.volume))?Number(d.params.volume):0},
+            muted:!!d?.muted
+        }));
+        DroneSynth.soloInstanceId=-1;
+        state.keyMapping={kbd:{}};
+        const samplers=Array.isArray(snapshot.samplers)?snapshot.samplers:[];
+        state.samplers=samplers.map((s,idx)=>({
+            ...(s||{}),
+            id:Number.isInteger(s?.id)?s.id:idx,
+            volume:Number.isFinite(Number(s?.volume))?Number(s.volume):0,
+            muted:!!s?.muted,
+            buffer:!!s?.hasClip
+        }));
+        SamplerManager.soloId=Number.isInteger(snapshot.soloId)
+            ?snapshot.soloId
+            :samplers.findIndex(s=>s&&s.solo);
+        state.masterMixVolume=Number.isFinite(master)?master:0;
         state.loops=snapshot.tracks.map((t,id)=>({...t,id,audioBuffer:t.length>0}));
         state.soloState={active:snapshot.tracks.some(t=>t.solo),loopId:snapshot.tracks.findIndex(t=>t.solo)};
         const container={};MasterMixManager.renderLive(container);return container.innerHTML;
     };
+    const liveDroneState=(value,isRecording)=>{
+        const raw=typeof value==='string'?value:'';
+        const known=['stopped','armed','playing','stopping'].includes(raw);
+        const stateKey=isRecording?'recording':(known?raw:'empty');
+        const color=raw==='playing'?'#0f0':isRecording?'#f00':raw==='armed'?'#ff0':raw==='stopping'?'#ffaa00':raw==='stopped'?'#0ff':'#444';
+        const label=raw?raw.toUpperCase():'UNKNOWN';
+        return {state:known?raw:'',stateKey,label,color};
+    };
+    window.AionLiveDroneState=drone=>liveDroneState(drone?.state,!!drone?.isRecording);
+    window.AionLiveDroneMarkup=drone=>{
+        const escape=SamplerManager.escapeHTML;
+        const id=Number.isInteger(drone?.id)?drone.id:0;
+        const info=liveDroneState(drone?.state,!!drone?.isRecording),key=String(id+1);
+        const name=String(drone?.name||`Drone ${key}`);
+        return `<div class="synth-instance-wrapper" data-state="${info.stateKey}" id="live-drone-inst-${id}" style="border: 1px solid ${info.color}; margin-bottom: 5px; height: 120px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;">
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;">
+                <div class="loop-header" style="display:flex; justify-content:space-between; align-items:center; padding: 8px; min-height: 44px; background: rgba(0,20,20,0.6); border-bottom: 1px dashed ${info.color}; cursor: pointer;">
+                    <div style="display:flex; align-items:center; gap: 8px; overflow: hidden; flex: 1;">
+                        <strong style="color:${info.color}; font-size:12px; pointer-events:none;">[D${key}]</strong>
+                        <span style="color: ${info.color}; font-size: 11px; font-family: 'Courier New', monospace; pointer-events:none;">${escape(name)}</span>
+                    </div>
+                    <span class="live-state-text" style="color: ${info.color}; font-size: 10px; font-weight:bold; pointer-events:none;">${info.label}</span>
+                </div>
+                <div style="padding: 4px; display: flex; justify-content: flex-start; flex-direction: column; min-height: 24px;">
+                    <div id="live-drone-fx-toggles_${id}" data-drone-fx-links role="group" aria-label="Drone ${key} effects" style="display:flex; flex-wrap:wrap; gap:5px; margin-top:2px;"></div>
+                </div>
+            </div>
+        </div>`;
+    };
     window.AionLoopEffectsMarkup=(track,prefix)=>UIManager.generateEffectsControlsHTML({effects:{},signalChain:'QCATFODBVKZGH'},track,prefix);
     window.AionLiveLoopMarkup=snapshot=>snapshot.tracks.map((t,i)=>UIManager.generateLiveLoopHTML({...t,name:'',effects:{reverse:!!t.reverse},signalChain:t.signalChain??'QCATFODBVKZG'},i));
-    window.AionLivePanelState=snapshot=>{state.loops=snapshot.tracks;UIManager.updateLivePerformanceState();};
+    window.AionLivePanelState=snapshot=>{
+        const tracks=Array.isArray(snapshot?.tracks)?snapshot.tracks:[];
+        const samplers=Array.isArray(snapshot?.samplers)?snapshot.samplers:[];
+        const drones=Array.isArray(snapshot?.drones)?snapshot.drones:[];
+        state.loops=tracks;
+        state.samplers=samplers.map(s=>({...(s||{}),state:s?.state??(s?.hasClip?'stopped':'empty')}));
+        state.masterRecording=!!snapshot?.masterRecording||!!snapshot?.masterRecordActive||snapshot?.masterRecordState==='starting'||snapshot?.masterRecordState==='recording'||snapshot?.masterRecordState==='stopping';
+        DroneSynth.instances=drones.map(d=>({...(d||{}),isRecording:!!d?.isRecording}));
+        DroneSynth.soloInstanceId=-1;
+        const hadObject=Object.prototype.hasOwnProperty.call(window,'DroneSynth');
+        const previous=window.DroneSynth;
+        window.DroneSynth=DroneSynth;
+        try{UIManager.updateLivePerformanceState();}
+        finally{
+            if(hadObject)window.DroneSynth=previous;
+            else{try{delete window.DroneSynth;}catch{window.DroneSynth=undefined;}}
+        }
+    };
     // Preserved reference sampler pad markup (resources/ui/Modules/loopTracks.js
     // SamplerManager.renderUI) with native data-attribute handlers. Only the
     // already-rendered reference controls are reproduced: same IDs, classes,
@@ -483,6 +551,26 @@ const effectColors = {
             </div>
         </article>`;
     }).join('');
+    window.AionLiveSamplerMarkup=(sampler,index=0)=>{
+        const id=Number.isInteger(sampler?.id)?sampler.id:index;
+        const meta=window.AionSamplerMeta(sampler);
+        const stateName=typeof sampler?.state==='string'?sampler.state:meta.state;
+        const name=String(sampler?.name||`Sampler ${id+1}`);
+        const escape=SamplerManager.escapeHTML;
+        return `<div class="synth-instance-wrapper" data-state="${escape(stateName)}" id="live-sampler-inst-${id}" style="border: 1px solid ${meta.color}; margin-bottom: 5px; height: 120px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;">
+            <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;">
+                <div class="loop-header" style="display:flex; justify-content:space-between; align-items:center; padding: 8px; min-height: 44px; background: rgba(0,20,20,0.6); border-bottom: 1px dashed ${meta.color}; cursor: pointer;">
+                    <div style="display:flex; align-items:center; gap: 8px; overflow: hidden; flex: 1;">
+                        <strong style="color:${meta.color}; font-size:12px; pointer-events:none;">[S${id+1}]</strong>
+                        <span style="color: ${meta.color}; font-size: 11px; font-family: 'Courier New', monospace; pointer-events:none;">${escape(name)}</span>
+                    </div>
+                    <span class="live-state-text" style="color: ${meta.color}; font-size: 10px; font-weight:bold; pointer-events:none;">[${escape(meta.label)}]</span>
+                </div>
+                <div style="padding: 4px; display: flex; justify-content: flex-start; flex-direction: column; min-height: 24px;">
+                </div>
+            </div>
+        </div>`;
+    };
     window.AionSamplerKeys = samplerKeys;
     window.AionSyncMarkup = snapshot => {
         state.syncEnabled=snapshot.syncMode!==0;state.bars=snapshot.syncBars;state.timeSig={num:snapshot.syncNum};

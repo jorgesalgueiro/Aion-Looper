@@ -21843,3 +21843,61 @@ FOCUSED EVIDENCE (all exit 0; logs under build/agent-automation/tracker-integrat
 - linux-gate2-20261226T115338072104Z-296c7539.log (isolated Linux 64/128; run-manifest build/agent-automation/runs/linux-gate-6011d226fccf43bf9ece667eb760a0df/run-manifest.json)
 
 REMAINING: deterministic coordinator validation, fresh independent integration review, guarded commit/push. Config has no tracker-specific validation profile; tracker flags --tracker/--midi-only/--cli-only are outside mapped profiles and should be credited. Listening/device/DAW/musical-quality checks unverified.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate the separately reviewed native LIVE view candidate onto accepted tracker+sampler main
+SOURCE CHECKPOINT: main 986781426b42ea9f654b20818835e31b7576e6eb after guarded tracker push plus preserved protected owner changes; reconciled working tree candidate (no commit/push of this stage)
+
+ACTIVE ASSIGNMENT: Stage 2 of the owner-authorized sequential integration: after this tracker candidate is independently accepted and guarded pushed, reconcile ONLY the separately reviewed Live task delta from isolated candidate build/parallel-live-view-source (review report build/agent-automation/parallel-live-view/audit-1798277383190480200/audit-report.json sha256 fc1afbde5385127664430ea20581d6d43677b7f5f2b0fa6263bf5d1191f6c7c8, source identity 5f315b964c6e71f7e5127396e4fe949d710f8e0d1325fa277d0969cc5e8e9500; stale isolated base 6013f17) onto the accepted tracker+sampler main. Preserve all accepted tracker playback/UI, sampler FX chain/state, drone/input/loop/master-record/export behavior and protected owner changes; resolve conflicts without wholesale-merging the stale base or unrelated rewrite. Original UI and controls stay preserved; keep repaired quoted/duplicate names, unknown states and BACK TO TRACK/scope navigation. Do not add new UI or policy, do not repeat tracker implementation, and stop at a complete candidate handoff for deterministic validation and fresh independent integration review; no worker commit/push.
+ACCEPTANCE CHECKLIST:
+- Reconcile only the reviewed Live delta onto current main after tracker push, preserving tracker, sampler/FX, drone, input, loop, master-record, export and protected owner changes with exact conflict resolutions.
+- Real Standalone WebView2 trusted pointer/keyboard validation on the reconciled build: LIVE drone/sampler cards, header clicks, strip volume drag/wheel/focus, mute/solo, unsupported drone solo/meter, FX link/Effects Controls named drone scope navigation, BACK TO TRACK vs main rack card and stable focused controls across polls.
+- Native 64/128 observed PCM/routing/state checks confirm loaded-sampler audible playback and LIVE volume/mute/solo reach the real native engine and drone LIVE controls/state reflect the native drone bank with no invented sound/meter/solo support, plus FxNavigationTests and frontend regressions.
+- Tracker playback/cursor/UI, queue-full/state restore fences, project-open/state roundtrip, CLI and shared GUI/CLI/state path remain intact after reconciliation at 64/128.
+- Run the mapped validation profile and isolated Linux 64/128 project contracts on the exact reconciled source; retain logs and report unrun/listening/device/DAW limits honestly.
+- Stop at a complete candidate handoff with exact source/report hashes and no worker commit/push; fresh independent integration review is required before guarded publish.TASK TYPE: implementation (candidate handoff)
+FEATURE IDENTITY: Reconciled reviewed native LIVE view delta onto accepted tracker+sampler main (stage 2 integration)
+SOURCE CHECKPOINT: main a0bebee9af44c457c2ab3529e752ad899b096aea (a0bebee) plus reconciled working-tree changes; no worker commit/push; protected owner changes untouched.
+
+OUTCOME: Candidate complete. Applied only the reviewed LIVE delta (equalizer/loop-view/looper and three UI tests) onto main; all main tracker, sampler FX, drone presets/export, input/loop/master-record/export code preserved.
+CONFLICT RESOLUTIONS: kept main drone export/synth-preset code plus fxReturnRoots; kept main sampler FX block plus shared sampler commands; placed sampler commands before the sampler FX block with null-container fallback so both LIVE adapters and SamplerFxUi source slice work; no wholesale stale-base merge.
+CHANGED FILES (sha256):
+abe91461ef089db961df74ec70c4d50549b9b3a6c594f371c785560d3e92fc3b resources/native/equalizer.js
+32c6c8dc63a09cbbcdc9564770498d3b3ae7e88b53869a475d191eaa0b54270e resources/native/loop-view.js
+29b9e6d302fe77ce9e4566a9382ea819ca9535407411c0873f6744fe241d892a resources/native/looper.js
+ca31188caac077584a468336b4b76b2b9b115f1f6fdfdb79a4adff9ef7c3ae09 tests/FrontendTests.cjs
+5819d95fd5ea794a307c827d7a1b438a9d201adf12f29c80e294c7d85969d452 tests/MouseWorkflow.cjs
+8d89d0b1703dd52fc1e1701a604096e53f5a6bcdc65d87623ffa4c592511cae5 tests/NativeUiSmoke.cjs
+a348bd6833ceb13513777e36e18960ff8817ff25f747c87ddbf1788ab4a58a04 tests/LiveDronesSamplersSourceTests.cjs (new, identical to isolated)
+Review report sha256 fc1afbde5385127664430ea20581d6d43677b7f5f2b0fa6263bf5d1191f6c7c8 verified unchanged.
+
+WORKER EVIDENCE (run_logged, exitCode 0):
+build/agent-automation/runs/live-reconcile/frontend2-20261226T125555113995Z-27a92bd7.log
+livedrone2-20261226T125601065728Z-d272c768.log
+fxnav2-20261226T125601476311Z-af4441fc.log
+samplerfx2-20261226T125554711612Z-ed0baa9f.log
+masterui-20261226T125609020081Z-0a2b9f90.log
+taptempo-20261226T125609433775Z-0521df02.log
+No conflict markers; node --check and git diff --check clean. InputFxLayoutUi/ProjectSaveUi exploratory runs lacked a native WebView2 page (logs retained, not passes).
+
+REMAINING FOR COORDINATOR: mapped validation profiles (native-ui-smoke/sampler-ui/full-preset etc.) and real WebView2/NativeUiSmoke/MouseWorkflow plus native 64/128 observed PCM/routing/state and isolated Linux contracts were NOT run by this worker; FxNavigationTests and LiveDronesSamplersSourceTests are not mapped in config profiles (both run directly passing above). Fresh independent integration review required before guarded publish.
+TASK TYPE: verification
+FEATURE IDENTITY: Real WebView2/native LIVE drone and sampler card/strip interaction and audible routing evidence on integrated main a0bebee
+VERIFICATION BASIS: integration-gate - validation-331ced608960491fb5bbf9352d66f618.json passed source/frontend checks and actual WebView2 LIVE inventory smoke, but the reviewed LIVE delta's new user interactions (LIVE drone card header toggle, drone strip volume/mute, loaded sampler LIVE card play/stop, sampler strip volume/mute/solo, drone FX chain-link navigation and BACK return to LIVE versus rack) and native 64/128 audible PCM/routing/state through those LIVE controls were not exercised. The changed MouseWorkflow LIVE assertions at tests/MouseWorkflow.cjs:1599-1606 were not run because validation invoked -SamplerOnly, and prior audit pending gates remain open.
+
+ACTIVE ASSIGNMENT: On the current integrated Windows Standalone build, obtain and retain focused real WebView2/native 64/128 evidence for the LIVE drone/sampler controls without product edits, and confirm no regression in existing LIVE loop/master/input controls.
+
+ACCEPTANCE CHECKLIST:
+- Run actual real-pointer WebView2 checks on the LIVE tab covering drone card header play/stop, drone strip volume/mute, loaded sampler card play/stop, sampler strip volume/mute/solo, and unsupported drone solo/meter truthfulness with nonempty snapshots.
+- Verify a LIVE drone FX chain link opens the exact named effect panel and BACK returns to the originating LIVE drone card and to the rack card when opened from the rack.
+- Retain native 64/128 observed nonzero PCM, command/state/identity and no-stale-handler evidence for LIVE-originated drone and loaded-sampler controls at 64 and 128 samples.
+- Run the full existing MouseWorkflow LIVE assertions at tests/MouseWorkflow.cjs:1599-1606 (not only -SamplerOnly) and retain logs.
+- Run applicable Linux build/JS checks or record exact unavailability without claiming Linux acceptance.
+- Update the validation receipt with exact logs and no drift, then request fresh independent audit.TASK TYPE: verification
+AUTHOR/DATE: DeepSeek worker 2026-12-26
+SOURCE CHECKPOINT: main a0bebee9af44c457c2ab3529e752ad899b096aea unchanged worktree; no product/test edits by worker; validation receipt sha256 183b8c82d760a69d610af5b6e324c59474c7bafad124f9aa112e3d7bc57b0315 unchanged/no drift.
+ACTIVE ASSIGNMENT: candidate verification evidence complete for fresh independent audit; no commit/push.
+
+OUTCOME: PASS focused real-WebView2/aion_mouse_host LIVE evidence at 64/128: drone header play/stop, strip volume drag/max2/wheel/focus/mute, loaded sampler header play/stop, strip volume/mute/solo, unsupported drone solo/meter truthfulness with nonempty inventories, exact drone FX panel titles and BACK to LIVE/rack origins, existing LIVE master/input control+PCM regression; native PCM/routing/clip identity/single-request handlers verified. Full unmodified MouseWorkflow hits pre-existing stale line-1100 masterGain=0 assertion (default 0.5 from 6ec3e58; raw fail logs retained); separate masterGain=0 precondition then unmodified full MouseWorkflow passes 64/128 including LIVE 1599-1606. Linux WSL JS checks pass; native linux_gate unavailable (untracked tests/LiveDronesSamplersSourceTests.cjs unstaged); no Linux native acceptance claimed.
+
+EVIDENCE: build/agent-automation/verification-live-drones-samplers/verification-report.json and logs/evidence beside it.
+REMAINING: deterministic revalidation/no-drift check and fresh independent audit; synthetic host only (no listening/device claim).
