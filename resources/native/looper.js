@@ -3680,12 +3680,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                                     .finally(() => panel.commandSettled?.(request));
                             };
                         }
-                        window.AionFxNavigation?.addReturn(panel.module,
-                            () => document.getElementById(`sampler-track-${id}`),
-                            `Return to ${model.name || `Sampler ${id + 1}`}`);
                         scope.panels.set(letter, panel);
                         changed = true;
                     }
+                    window.AionFxNavigation?.addReturn(panel.module,
+                        () => document.getElementById(`sampler-track-${id}`),
+                        `Return to ${model.name || `Sampler ${id + 1}`}`);
                 }
                 const renderedOrder = letters.join('');
                 if (changed || scope.renderedOrder !== renderedOrder) {
@@ -3763,8 +3763,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return entries;
             };
             const syncSamplerFullPresetSelect = select => {
-                const source = Array.isArray(snapshot?.samplerFullPresets) ? snapshot.samplerFullPresets
-                    : (Array.isArray(snapshot?.fullPresets) ? snapshot.fullPresets : []);
+                const source = Array.isArray(snapshot?.samplerFullPresets)
+                    ? snapshot.samplerFullPresets
+                    : (Array.isArray(snapshot?.fullPresets) ? snapshot.fullPresets.map(entry => ({
+                        name: entry?.name, available: false, reason: 'Sampler full preset catalog unavailable'
+                    })) : []);
                 const list = source;
                 const key = JSON.stringify(list.map(entry => [String(entry?.name ?? ''), !!entry?.available, String(entry?.reason ?? '')]));
                 if (select.dataset.catalogKey !== key) {

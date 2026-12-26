@@ -21919,3 +21919,31 @@ OUTCOME: tests/MouseWorkflow.cjs asserts fresh MASTER 0.5, then sets/verifies MA
 EVIDENCE: Full MouseWorkflow.cjs PASS at 64/128 via TestMouseWorkflow.ps1 -CoreOnly: build/agent-automation/dev-logs/mouse-master-default-repair/mouse-core-64-20261226T135200121028Z-a03800c0.log and mouse-core-128-20261226T135721998739Z-8ad4088b.log. Direct node PASS: LiveDronesSamplersSourceTests, FxNavigationTests, FrontendTests; syntax/diff checks clean; select_plan selects both new steps.
 
 REMAINING: coordinator validation + fresh audit. Full main MouseWorkflow is still unmapped in validationGate (only SamplerOnly mapped); direct 64/128 logs retained.
+TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular track FX chain with Reverse and shared loop controls
+SOURCE CHECKPOINT: main 14b6301ae64d7aea5038116f51b2c0c7fa6a88e3 + accepted mouse MASTER precondition repair
+ACTIVE ASSIGNMENT: Implement the owner-approved sampler regular effects chain. Reuse the regular loop-track UX and native effect kernels for sampler targets: ordered chain-letter field, colored effect hyperlinks/checkboxes with membership, FX button, CHAIN PRESET, FULL/global presets, named per-sampler Effects Controls tabs and back-to-source navigation. Include regular chain Reverse while keeping destructive sample Reverse separate. Reuse shared GUI/CLI/state owners, stable IDs and saved compatibility. Integrate pre/post-FX sampler stem taps with EXP ALL and preserve timing, transport and existing input/loop/drone/sampler PCM. Deliver coherent slices with honest supported-effect reporting and no unrelated UI redesign or new DSP graph.
+ACCEPTANCE CHECKLIST:
+- Sampler chain letters define order and membership and colored links navigate to the correct sampler effect panel with working back navigation.
+- Regular effects including non-destructive chain Reverse process sampler stereo audio through shared native kernels with sampler targets and presets isolated from loops, inputs and drones.
+- GUI and CLI use the same validated native command/state path and chain/full presets roundtrip while legacy projects load safely and invalid requests reject atomically.
+- DRY and WET sampler stems tap before and after the actual FX chain and preserve aligned master capture, cancellation and atomic EXP ALL export.
+- Retain bounded audio-thread work and zero callback allocation/free and run focused affected Windows/Linux 64/128 state, GUI/CLI and export regressions with fresh independent audio/state/concurrency review before guarded push.TASK TYPE: implementation
+FEATURE IDENTITY: Sampler regular track FX chain with Reverse and shared loop controls
+SOURCE CHECKPOINT: main 7b9553beafb95c8bb675cdd539731213f73ff391 + working candidate
+
+ACTIVE ASSIGNMENT: COMPLETED candidate handoff. The sampler regular FX chain, non-destructive chain Reverse, isolated presets, saved State v2 and EXP ALL pre/post-FX DRY/WET stems were already present in accepted main commit 07338d9; current HEAD retains them and existing SamplerFxUi/LiveDronesSamplersSource/FxNavigation checks pass. This slice closes two remaining acceptance gaps in that implementation.
+
+OUTCOME:
+- Existing named sampler FX panels now refresh AionFxNavigation return source/label on every render, so renaming a sampler updates the back-navigation label on already-created panels (same pattern as drone panels).
+- Sampler FULL PRESET selector now fails closed when snapshot.samplerFullPresets is absent: it no longer borrows loop fullPresets availability and presents fake enabled sampler presets; options are unavailable with explicit reason.
+
+CHANGED FILES: resources/native/looper.js, tests/SamplerFxUi.cjs. Protected/owner paths untouched.
+
+EVIDENCE:
+- Pre-fix failure retained: build/agent-automation/dev-logs/sampler-fx-check/sampler-fx-ui-pre-20261226T142434222597Z-782d5bc3.log (legacy catalog assertion failed).
+- Intermediate test-fixture update log retained: sampler-fx-ui-post-20261226T142444551877Z-a6939363.log (fixture needed explicit samplerFullPresets).
+- Post-fix PASS: sampler-fx-ui-post2-20261226T142510608431Z-5fc49c9b.log; node-syntax-20261226T142449819224Z-8f4e82d8.log; frontend-20261226T142516776401Z-21b49e52.log; live-source-20261226T142444539911Z-483da61d.log; fx-nav-20261226T142444808097Z-79a3c2ae.log (all under build/agent-automation/dev-logs/sampler-fx-check/).
+- git diff --check clean on changed files.
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator mapped profiles for looper.js/test (frontend-logic, native-ui-syntax, native-ui-smoke, live-view-source, sampler-ui mouse 64/128, sampler-fx-ui, full-preset UI 64/128/standalone, source-whitespace) plus fresh independent audio/state/concurrency/UI review before guarded push. No device/listening/OS-dialog claims.

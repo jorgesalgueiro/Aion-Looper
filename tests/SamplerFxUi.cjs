@@ -55,6 +55,7 @@ const vm=require('node:vm');
   enabled:()=>true,error:'',equalizer:{lastLabel:'',selected:'',registerScope(key,label){this.lastLabel=label;},selectScope(key){this.selected=key;return true;}},
   snapshot:{generation:3,audioReady:true,
    fullPresets:[{name:'Init / Clean',available:true},{name:'Needs Arp',available:false,reason:'Arp unavailable'}],
+   samplerFullPresets:[{name:'Init / Clean',available:true},{name:'Needs Arp',available:false,reason:'Arp unavailable'}],
    chainPresets:[{kind:'factory',name:'Master Glue',order:'QCG'},{kind:'factory',name:'Full With Arp',order:'AKQ'},{kind:'user',id:4,name:'Saved Sampler',order:'QDB'}],
    samplerCount:10,
    samplers:Array.from({length:10},(_,id)=>({id,name:`Sampler ${id+1}`,signalChain:'QCDB',chainRevision:revision,chain:structuredClone(chain)}))},
@@ -148,6 +149,15 @@ const vm=require('node:vm');
  // Full-preset selector marks unavailable entries without dispatching them.
  const fullSelect=make();fx.syncSamplerFullPresetSelect(fullSelect);
  assert.equal(fullSelect.children.length,3);assert.equal(fullSelect.children[1].disabled,false);assert.equal(fullSelect.children[2].disabled,true);
+ // A snapshot without the sampler catalog must fail closed instead of borrowing
+ // the loop-only full preset availability.
+ const samplerFullCatalog=context.snapshot.samplerFullPresets;
+ delete context.snapshot.samplerFullPresets;
+ const legacyFull=make();fx.syncSamplerFullPresetSelect(legacyFull);
+ assert.equal(legacyFull.children.length,3);
+ assert.equal(legacyFull.children.slice(1).every(option=>option.disabled),true);
+ assert.equal(legacyFull.children[1].title,'Sampler full preset catalog unavailable');
+ context.snapshot.samplerFullPresets=samplerFullCatalog;
  // Named sampler scope renders shared regular panels in chain order and provides back navigation.
  const scope=fx.renderSamplerFx(0);
  assert.equal(context.equalizer.selected,'');
@@ -165,6 +175,10 @@ const vm=require('node:vm');
  linkContainer.children[1].children[1].listeners.click({stopPropagation(){}});
  assert.equal(context.equalizer.selected,'sampler-0');
  assert.equal(panels[0].module.revealed,true);
+ // Renaming the sampler updates the existing named panels' return navigation.
+ context.snapshot.samplers[0].name='DJ Lead';
+ fx.renderSamplerFx(0);
+ assert.equal(panels[3].module.header.returnLabel,'Return to DJ Lead');
  context.snapshot.samplers[0].signalChain='QAVC';
  fx.renderSamplerFxLinks(0,linkRoot,context.snapshot.samplers[0]);
  assert.deepEqual(linkContainer.children.map(holder=>holder.children[0].dataset.samplerFx),['reverse','Q','A','V','C']);
