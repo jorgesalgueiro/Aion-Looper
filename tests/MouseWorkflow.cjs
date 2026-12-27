@@ -1607,7 +1607,7 @@ let socket;
     assert.equal(await evaluate(`document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_d_]').length`),liveInventory.drones.length,'Native LIVE drone strips match snapshot inventory');
     assert.equal(await evaluate(`document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_s_]').length`),liveInventory.samplers.length,'Native LIVE sampler strips match snapshot inventory');
     assert(await evaluate(`[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_vu_d_],#live-mastermix-container [id^=live_mm_vu_s_]')].every(e=>e.getAttribute('aria-disabled')==='true')`),'Drone/sampler LIVE meters stay truthfully unavailable');
-    assert(await evaluate(`[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_solo_d_]')].every(e=>e.disabled&&e.title.includes('not available'))`),'Unsupported drone solo stays truthfully disabled');
+    assert(await evaluate(`[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_solo_d_]')].every(e=>!e.disabled&&e.getAttribute('aria-pressed')==='false')`),'Drone solo controls enable with audio readiness and reflect accepted solo state');
     assert(await evaluate(`!document.querySelector('#live-mastermix-container [oninput],#live-mastermix-container [onclick],#live-mastermix-container [onwheel]')`),'Native event handlers only');
     await click('#live_mm_slider_l_0');
     const liveKey=async(key,code,keyCode)=>{await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:keyCode});await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:keyCode});};

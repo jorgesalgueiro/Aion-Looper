@@ -532,10 +532,11 @@ exact take frame range, hard cut and complete transactional overwrite/failure/
 rollback/cleanup set. Drone stems reuse the existing native per-drone audio bus
 taps: DRY is the pre-FX drone bus and WET is its post-FX output. Unlike loop
 stems, the existing native drone synth applies its volume, pan and mute controls
-on that bus before the FX chain and has no separate post-FX fader/pan/mute/solo;
-therefore both stems inherit the existing pre-FX volume/pan and a muted active
-drone writes aligned silence, preserving unchanged live drone playback and
-sample-exact drone export behavior.
+on that bus before the FX chain and has no separate post-FX fader/pan/mute;
+exclusive drone solo uses the same native bus gain and silences excluded drones;
+therefore both stems inherit the existing pre-FX volume/pan and a muted or
+solo-excluded active drone writes aligned silence, preserving unchanged live
+drone playback and sample-exact drone export behavior.
 
 Active committed native sampler tracks (`playing` transport intent and an
 immutable committed clip at admission; stopped/empty samplers excluded) also get
@@ -585,6 +586,27 @@ cannot write; expired or generation-mismatched requests are rejected at
 admission. Export never mutates live synth/note/chain/transport state and adds
 no audio-callback allocation or file I/O. Device/listening and OS-dialog button
 behavior remain separate checks.
+
+### Native drone solo
+
+```sh
+python tools/aion.py drone solo 0
+```
+
+The existing drone rack SOLO control and LIVE mixer `live_mm_solo_d_<id>`
+button dispatch the same shared `drone`/`solo` request (`id`, `generation`,
+`expiresAt`, optional boolean `value`; omitted toggles). Only one drone is
+soloed at a time: repeating the same drone clears it and selecting another
+drone transfers the solo. A muted drone stays silent even when soloed, while
+other drones are silenced; the soloed drone keeps its sequence/voice
+processing. A loop solo silences every drone, starting a loop solo clears an
+accepted drone solo, and starting/transferring a drone solo stops any loop solo
+and silences loops. The transient solo id is reported as snapshot
+`droneSoloId`, per-drone `solo`, and drone-get fields; it is not saved and
+project/host restoration clears it. Commands require current prepared audio
+and reject stale generation/expiry, invalid ids/types, or unprepared audio
+without mutating state. Runtime live controls remain the reference drone rack
+and LIVE mixer controls (no new widget or DSP path).
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the

@@ -487,7 +487,7 @@
   const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted.startsWith('ready')||wanted==='preparing'||wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66');
   const render=(row,snapshot,view)=>{
    const {catalog,key}=view;
-   if(row.catalogKey!==key){
+   if(!row.interacting&&row.catalogKey!==key){
     const previous=row.control.value;while(row.control.options.length>1)row.control.remove(1);
     for(const entry of catalog){const option=document.createElement('option');option.value=entry.value;option.textContent=entry.label;
      option.disabled=entry.disabled;option.title=entry.title;row.control.append(option);}
@@ -498,8 +498,10 @@
     model.finish(model.current(row.track),state,snapshot);
    // The select is a committed-choice control, not a free-text draft: a refused
    // or superseded gesture must not leave its name displayed while the admitted
-   // request owns the target. Navigation inside the native popup is independent.
-   row.control.value=model.selectValue(row.track,snapshot);
+   // request owns the target. While the control owns focus (including keyboard
+   // navigation inside an open native popup before change commits), polling must
+   // not rewrite its value and disturb the highlighted option.
+   if(!row.interacting)row.control.value=model.selectValue(row.track,snapshot);
    const currentLabel=model.label(row.track,snapshot);
    // Historical vs current: a proven ready completion stays truthful even when
    // the target was cleared/reconfigured afterwards, but it must say so instead of
@@ -553,10 +555,21 @@
     status.setAttribute('role','status');status.setAttribute('aria-live','polite');
     status.style.cssText='font-size:10px;margin-left:4px;white-space:nowrap';
     control.insertAdjacentElement('afterend',status);
+    const entry={row,control,status,track,catalogKey:'',interacting:false};
     control.addEventListener('click',event=>{event.stopPropagation();select(track);});
     control.addEventListener('keydown',event=>event.stopPropagation());
-    control.addEventListener('change',event=>{event.stopPropagation();if(control.value)apply(track,control.value);else model.clear(track);});
-    rows.push({row,control,status,track,catalogKey:''});
+    control.addEventListener('focus',()=>{entry.interacting=true;});
+    control.addEventListener('pointerdown',()=>{entry.interacting=true;});
+    control.addEventListener('blur',()=>{entry.interacting=false;});
+    control.addEventListener('change',event=>{
+     event.stopPropagation();
+     if(control.value)apply(track,control.value);else model.clear(track);
+     entry.interacting=false;
+     // A committed change that was refused/cleared restores the model value
+     // immediately even while the select keeps focus after the gesture.
+     if(document.activeElement===control)control.value=model.selectValue(track,current());
+    });
+    rows.push(entry);
     const snapshot=current();
     if(snapshot)render(rows.at(-1),snapshot,model.catalogView(snapshot));
    },

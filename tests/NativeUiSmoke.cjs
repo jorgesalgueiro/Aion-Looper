@@ -10,13 +10,32 @@ const nativeFixtureEnvelope = `((message)=>{if(typeof message.result==='string'&
 let debugSocket;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
- let target;
- for(let n=0;n<80;++n){try{const list=await(await fetch('http://127.0.0.1:9234/json')).json();target=list.find(t=>t.type==='page'&&t.url.includes('juce.backend'));if(target)break;}catch{}await delay(250);}
- assert(target,'Native WebView2 page not found');
+ const startup={exceptions:[],navigations:[],consoleErrors:[],lastError:null,target:null,targetList:null,page:null};
+ let target;const targetDeadline=Date.now()+120000;
+ while(Date.now()<targetDeadline&&!target){
+  try{
+   const list=await(await fetch('http://127.0.0.1:9234/json')).json();
+   startup.targetList=list.map(t=>({type:t.type,url:t.url}));
+   target=list.find(t=>t.type==='page'&&t.url.includes('juce.backend'))||list.find(t=>t.type==='page');
+  }catch{}
+  if(!target)await delay(250);
+ }
+ startup.target=target?{url:target.url,title:target.title}:null;
+ assert(target,'Native WebView2 page not found within 120s: '+JSON.stringify(startup));
  const ws=debugSocket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
  let seq=0;const requests=new Map();const dialogQueue=[];let lastDialog=null;
  ws.addEventListener('message',event=>{
   const reply=JSON.parse(event.data);
+  if(reply.method==='Runtime.exceptionThrown'){
+   const d=reply.params.exceptionDetails;
+   if(startup.exceptions.length<20)startup.exceptions.push({text:d?.text,exception:d?.exception?.description,url:d?.url,line:d?.lineNumber,column:d?.columnNumber});
+  }else if(reply.method==='Runtime.consoleAPICalled'&&['error','warning','assert'].includes(reply.params.type)){
+   if(startup.consoleErrors.length<20)startup.consoleErrors.push(reply.params.args?.map(a=>a.value??a.description??a.type));
+  }else if(reply.method==='Page.frameNavigated'&&!reply.params.frame.parentId){
+   if(startup.navigations.length<40)startup.navigations.push(reply.params.frame.url);
+  }else if(reply.method==='Page.loadEventFired'){
+   if(startup.navigations.length<40)startup.navigations.push('load');
+  }
   if(reply.method==='Page.javascriptDialogOpening'){
    const handler=dialogQueue.shift();
    if(handler){
@@ -32,9 +51,28 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await call('Page.enable');
  await call('Runtime.enable');
  await call('Emulation.setFocusEmulationEnabled',{enabled:true});
- let info;
- for(let n=0;n<60;++n){info=await evaluate(`({cards:document.querySelectorAll('#loopContainer > div').length,status:document.getElementById('native-status')?.textContent,native:typeof window.AionNative?.request})`);if(info.cards===20)break;await delay(150);}
- assert.equal(info.cards,20,JSON.stringify(info));assert.equal(info.native,'function');
+ // Readiness is the actual application document: the page target may exist
+ // and report the resource-root URL before navigation commits, and a heavily
+ // loaded host can delay that commit. Wait for the real completed document and
+ // its native bootstrap markers rather than a fixed short card poll, while
+ // still failing with URL/readyState/script/navigation/exception diagnostics.
+ const probeState=async()=>{
+  const r=await call('Runtime.evaluate',{expression:`(()=>{const lc=document.getElementById('loopContainer');return {href:location.href,readyState:document.readyState,title:document.title,cards:document.querySelectorAll('#loopContainer > div').length,status:document.getElementById('native-status')?.textContent??null,hasStatus:!!document.getElementById('native-status'),native:typeof window.AionNative?.request,juce:typeof window.__JUCE__,backend:typeof window.__JUCE__?.backend};})()`,awaitPromise:true,returnByValue:true});
+  if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));
+  return r.result.value;
+ };
+ let info,probe=null;const readinessDeadline=Date.now()+120000;
+ while(Date.now()<readinessDeadline){
+  try{probe=await probeState();}catch(error){startup.lastError=String(error?.message??error);await delay(100);continue;}
+  startup.page=probe;
+  if(probe.href.startsWith('https://juce.backend/')&&probe.readyState==='complete'&&probe.cards===20&&probe.native==='function'){
+   info={cards:probe.cards,status:probe.status,native:probe.native};break;
+  }
+  await delay(100);
+ }
+ if(!info)info=probe?{cards:probe.cards,status:probe.status,native:probe.native}:{cards:0,status:undefined,native:'undefined'};
+ assert.equal(info.cards,20,JSON.stringify({info,startup}));
+ assert.equal(info.native,'function',JSON.stringify({info,startup}));
  if(process.env.AION_CLI_PYTHON&&process.env.AION_CLI_DIR){
   const {execFileSync}=require('node:child_process');
   const cli=(...args)=>JSON.parse(execFileSync(process.env.AION_CLI_PYTHON,
@@ -474,13 +512,25 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    samplers:document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_s_]').length,
    droneMetersUnavailable:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_vu_d_]')].every(e=>e.getAttribute('aria-disabled')==='true'),
    samplerMetersUnavailable:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_vu_s_]')].every(e=>e.getAttribute('aria-disabled')==='true'),
-   droneSolosDisabled:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_solo_d_]')].every(e=>e.disabled&&e.title.includes('not available')),
+   droneSolosEnabled:[...document.querySelectorAll('#live-mastermix-container [id^=live_mm_solo_d_]')].every(e=>e.disabled===${!beforeLive.audioReady}&&e.getAttribute('aria-pressed')==='false'),
+   droneSoloControls:[...document.querySelectorAll('#drone-instances-container [data-drone-solo]')].every(e=>e.disabled===${!beforeLive.audioReady}&&e.getAttribute('aria-pressed')==='false'),
    liveDrones:document.querySelectorAll('#live-drones-container > .synth-instance-wrapper').length,
    liveSamplers:document.querySelectorAll('#live-samplers-container > .synth-instance-wrapper').length};})()`);
-  assert(live.present&&live.masterMeterDisabled===null&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===beforeLive.drones.length&&live.samplers===beforeLive.samplers.length&&live.liveDrones===beforeLive.drones.length&&live.liveSamplers===beforeLive.samplers.length&&live.droneMetersUnavailable&&live.samplerMetersUnavailable&&live.droneSolosDisabled,JSON.stringify(live));
+  assert(live.present&&live.masterMeterDisabled===null&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===beforeLive.drones.length&&live.samplers===beforeLive.samplers.length&&live.liveDrones===beforeLive.drones.length&&live.liveSamplers===beforeLive.samplers.length&&live.droneMetersUnavailable&&live.samplerMetersUnavailable&&live.droneSolosEnabled&&live.droneSoloControls,JSON.stringify(live));
   assert(live.masterMeterRole==='meter'&&typeof live.masterMeterText==='string'&&/^(CLIP|.* dBFS)$/.test(live.masterMeterText),'LIVE master meter is active with a live native reading: '+JSON.stringify({role:live.masterMeterRole,text:live.masterMeterText}));
   assert(live.masterMeterTitle.includes('pre-limiter')&&live.masterMeterTitle.includes('M-tap')&&live.masterMeterTitle.includes('performed'),'LIVE master meter describes the pre-limiter performed-mix reading: '+live.masterMeterTitle);
   assert.equal(live.masterMeterLabel,'Master pre-limiter performed mix level','LIVE master meter exposes its performed-mix aria-label');
+   if(beforeLive.audioReady){
+    assert(await evaluate(`!document.getElementById('live_mm_solo_d_0').disabled`),'LIVE drone solo is enabled with audio readiness');
+    await evaluate(`document.getElementById('live_mm_solo_d_0').click()`);
+    let liveDroneSoloOn=null;
+    for(let n=0;n<80;++n){liveDroneSoloOn=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {id:s.droneSoloId,solo:s.drones[0].solo,live:document.getElementById('live_mm_solo_d_0').getAttribute('aria-pressed'),rack:document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]')?.getAttribute('aria-pressed')};})()`);if(liveDroneSoloOn.id===0&&liveDroneSoloOn.solo&&liveDroneSoloOn.live==='true'&&liveDroneSoloOn.rack==='true')break;await delay(50);}
+    assert(liveDroneSoloOn.id===0&&liveDroneSoloOn.solo&&liveDroneSoloOn.live==='true'&&liveDroneSoloOn.rack==='true','LIVE drone S dispatches shared solo and mirrors aria-pressed in both controls');
+    await evaluate(`document.getElementById('live_mm_solo_d_0').click()`);
+    let liveDroneSoloOff=null;
+    for(let n=0;n<80;++n){liveDroneSoloOff=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {id:s.droneSoloId,solo:s.drones[0].solo,live:document.getElementById('live_mm_solo_d_0').getAttribute('aria-pressed'),rack:document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]')?.getAttribute('aria-pressed')};})()`);if(liveDroneSoloOff.id===-1&&!liveDroneSoloOff.solo&&liveDroneSoloOff.live==='false'&&liveDroneSoloOff.rack==='false')break;await delay(50);}
+    assert(liveDroneSoloOff.id===-1&&!liveDroneSoloOff.solo&&liveDroneSoloOff.live==='false'&&liveDroneSoloOff.rack==='false','LIVE drone S repeat releases solo in both controls');
+   }
   if(snapshot.audioReady){
    assert(!live.masterDisabled&&!live.inputDisabled,'LIVE master/input strips are active with audio');
    const originalMaster=Number(beforeLive.masterGain);
@@ -769,6 +819,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    let stage='stopped';
    for(let n=0;n<80;++n){stage=await droneStage();if(stage==='playing'||stage==='armed')break;await delay(50);}
    assert(stage==='playing'||stage==='armed','drone header starts the native bank');
+   if(snapshot.audioReady){
+    const droneSoloBefore=await evaluate(`(()=>{const b=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]');return b?{disabled:b.disabled,pressed:b.getAttribute('aria-pressed'),text:b.textContent}:null;})()`);
+    assert(droneSoloBefore&&!droneSoloBefore.disabled&&droneSoloBefore.pressed==='false'&&droneSoloBefore.text==='SOLO','drone card SOLO is enabled with audio readiness and reflects accepted state');
+    await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]').click()`);
+    let rackSoloOn=null;
+    for(let n=0;n<80;++n){rackSoloOn=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const b=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]');return {id:s.droneSoloId,solo:s.drones[0].solo,pressed:b?.getAttribute('aria-pressed')};})()`);if(rackSoloOn.id===0&&rackSoloOn.solo&&rackSoloOn.pressed==='true')break;await delay(50);}
+    assert(rackSoloOn.id===0&&rackSoloOn.solo&&rackSoloOn.pressed==='true','drone card SOLO dispatches the shared native solo command and reflects aria-pressed');
+    await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]').click()`);
+    let rackSoloOff=null;
+    for(let n=0;n<80;++n){rackSoloOff=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const b=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-solo]');return {id:s.droneSoloId,solo:s.drones[0].solo,pressed:b?.getAttribute('aria-pressed')};})()`);if(rackSoloOff.id===-1&&!rackSoloOff.solo&&rackSoloOff.pressed==='false')break;await delay(50);}
+    assert(rackSoloOff.id===-1&&!rackSoloOff.solo&&rackSoloOff.pressed==='false','repeat drone card SOLO toggles off and clears aria-pressed');
+   }
    await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]').click()`);
    let stopped=false;
    for(let n=0;n<160;++n){stage=await droneStage();if(stage==='stopped'){stopped=true;break;}await delay(50);}

@@ -111,7 +111,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     for(auto& track:tracks)track=Track{};
     freeCount=totalBlocks;residentBlocks=0;undoSize=redoSize=0;
     for(std::uint32_t i=0;i<totalBlocks;++i)freeBlocks[i]=static_cast<std::uint16_t>(i);
-    fadeLength=std::min(fadeFrames,1920u);poolFull=false;soloTrack=-1;
+    fadeLength=std::min(fadeFrames,1920u);poolFull=false;soloTrack=-1;droneSolo=false;
     rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000;
     for(auto& track:tracks)track.meter.prepare(rate);
     prepareAfxKernels();
@@ -2657,7 +2657,8 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime,
         }
         out=equalized;
         const bool excluded=soloTrack>=0&&soloTrack!=static_cast<int>(&t-tracks.data());
-        const float desired=v.muted||excluded?0:v.volume;
+        const bool silenced=v.muted||excluded||droneSolo;
+        const float desired=silenced?0:v.volume;
         const float step=fadeLength?1.0f/static_cast<float>(fadeLength*4):2;
         t.gain+=std::clamp(desired-t.gain,-step,step);
         const float routeTarget=t.info.zigZ.enabled?1.f:0.f;const float routeStep=1.f/float(std::max(1u,fadeLength));

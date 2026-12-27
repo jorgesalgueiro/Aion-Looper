@@ -125,6 +125,12 @@ public:
     LoopBank& operator=(const LoopBank&) = delete;
     void prepare(std::uint32_t frames = defaultFrames, std::uint32_t fadeFrames = 240, double sampleRate = 48000);
     bool finalizationPending() const noexcept { return jobState.load(std::memory_order_acquire) != 0; }
+    // Native drone solo and loop-solo interaction (reference
+    // DroneSynth.toggleSolo / SoloManager): activating a drone solo stops loop
+    // solo and silences every loop; active loop solo silences every drone.
+    void clearSolo() noexcept { soloTrack = -1; }
+    bool soloActive() const noexcept { return soloTrack >= 0; }
+    void setDroneSolo(bool active) noexcept { droneSolo = active; }
     bool apply(LoopAction, std::uint32_t track, float value = 0) noexcept;
     bool setEqualizer(std::uint32_t,const EqSettings&,std::uint32_t mask,std::uint32_t request,
                       std::uint64_t clearEpoch,bool checkEpoch=true) noexcept;
@@ -1070,5 +1076,6 @@ private:
     bool poolFull = false, autoPlay = true;
     bool compressorHandoffForTest = true;
     int soloTrack = -1;
+    bool droneSolo = false;
 };
 }

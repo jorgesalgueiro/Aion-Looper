@@ -20,6 +20,10 @@ assert cli('dusk', '20', 'reset')['applied']
 assert cli('dusk', '20', 'get')['dusk']['enabled']
 assert cli('dusk', '20', 'toggle')['applied']
 assert not cli('dusk', '20', 'get')['dusk']['enabled']
+if cli('status').get('audioReady'):
+    assert cli('drone', 'solo', '0')['droneSoloId'] == 0
+    assert cli('drone', 'get', '0')['drone']['solo'] is True
+    assert cli('drone', 'solo', '0')['droneSoloId'] == -1
 if export_dir is not None:
     reply = cli('drone', 'export', '0', 'CliDrone.wav')
     assert reply['ok'], reply

@@ -163,6 +163,9 @@ module.exports=(async()=>{
  assert(text.includes('syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);'),'drone refresh populates the shared catalog');
  assert(text.includes('data-drone-export')&&!text.includes("unavailable('WAV'"),'drone card enables only the existing WAV control for dry/wet export');
  assert(text.includes("root.querySelector('[data-drone-export]').addEventListener('click'")&&text.includes('requestDroneExport(id);'),'drone card WAV control dispatches through the shared native export request');
+  assert(text.includes('id="droneSoloBtn_${d.id}"')&&text.includes('data-drone-solo="${d.id}"')&&text.includes('aria-pressed="false">SOLO</button>'),'drone card reuses the existing SOLO button control and label');
+  assert(text.includes("root.querySelector('[data-drone-solo]')")&&text.includes('toggleSolo(id);'),'drone card SOLO binds to the shared native drone solo command');
+  assert(text.includes("action: 'solo'")&&text.includes('generation: snapshot.generation'),'native drone solo request carries the command generation fence');
  const makeOption=tag=>({tag,children:[],dataset:{},style:{},listeners:{},textContent:'',value:'',title:'',disabled:false,
   append(...nodes){for(const node of nodes){this.children.push(node);node.parent=this;}},
   replaceChildren(...nodes){this.children=[];for(const node of nodes){this.children.push(node);node.parent=this;}},

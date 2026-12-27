@@ -1794,11 +1794,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 mute.addEventListener('click',()=>droneUi.toggleMute(id));
             }
             if(solo){
-                solo.disabled=true;
-                solo.setAttribute('aria-disabled','true');
-                solo.setAttribute('aria-pressed','false');
-                solo.title='Drone solo is not available in the native build';
-                solo.setAttribute('aria-label',`Drone ${id+1} solo unavailable`);
+                solo.disabled=!enabled();
+                solo.setAttribute('aria-label',`Drone ${id+1} solo`);
+                solo.addEventListener('click',()=>droneUi.toggleSolo(id));
             }
             if(meter){
                 meter.setAttribute('aria-disabled','true');
@@ -2071,9 +2069,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     entry.mute.setAttribute('aria-pressed',String(!!d.muted));
                 }
                 if(entry.solo){
-                    entry.solo.disabled=true;
-                    entry.solo.setAttribute('aria-pressed','false');
-                    entry.solo.style.background='#222';entry.solo.style.color='#fff';
+                    entry.solo.disabled=!active;
+                    entry.solo.style.background=d.solo?'#ff0':'#222';
+                    entry.solo.style.color=d.solo?'#000':'#fff';
+                    entry.solo.setAttribute('aria-pressed',String(!!d.solo));
                 }
             }
         }
@@ -2510,6 +2509,16 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const d = current(id);
                 return d ? send({ action: 'mute', id, value: !d.muted })
                     : Promise.resolve({ ok: false, error: 'Unknown drone' });
+            };
+            const toggleSolo = id => {
+                const d = current(id);
+                if(!d)return Promise.resolve({ ok: false, error: 'Unknown drone' });
+                if(!enabled()||!Number.isSafeInteger(snapshot?.generation)||snapshot.generation<=0){
+                    const failure='Audio is not ready to solo drone';
+                    notify(failure);
+                    return Promise.resolve({ ok: false, error: failure });
+                }
+                return send({ action: 'solo', id, generation: snapshot.generation, expiresAt: Date.now() + 3000 });
             };
             // Drone targets provision the SAME regular panels as loop/input FX.
             const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFKZG'.includes(meta.letter))
@@ -3099,7 +3108,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                             <select data-drone-copy style="width:50px;height:20px;font-size:9px;background:#000;color:#ff0;border:1px solid #333;margin-left:2px;" aria-label="Complete copy from another drone"><option value="">&#8592; GET</option>${copyOptions}</select>
                             ${unavailable('MIDI', 'MIDI learn', 'style="width:35px;height:20px;margin-left:5px;"')}
                             ${unavailable('REC', 'Drone recording', 'style="width:35px;height:20px;"')}
-                            ${unavailable('SOLO', 'Drone solo', 'style="width:45px;height:20px;padding:0;line-height:1;"')}
+                            <button type="button" id="droneSoloBtn_${d.id}" class="std-btn small" data-drone-solo="${d.id}" style="width:45px;height:20px;padding:0;line-height:1;" title="Solo drone ${d.id+1}" aria-label="Drone ${d.id+1} solo" aria-pressed="false">SOLO</button>
                             <label class="drone-header-rate" for="droneRate_${d.id}">RATE:
                                 <select id="droneRate_${d.id}" data-drone-select="rate" aria-label="Drone Rate">${rateOptions.map(([r, label]) => `<option value="${r}" ${Number(p.rate) === r ? 'selected' : ''}>${label}</option>`).join('')}</select>
                             </label>
@@ -3201,6 +3210,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 root.querySelector('[data-drone-generate]').addEventListener('click', () => send({ action: 'generate', id, rhythm: root.querySelector('[data-drone-rhythm]').value }));
                 root.querySelector('[data-drone-evolve]').addEventListener('click', () => send({ action: 'evolve', id }));
                 root.querySelector('[data-drone-clear]').addEventListener('click', () => send({ action: 'clear', id }));
+                const solo = root.querySelector('[data-drone-solo]');
+                if (solo) solo.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); toggleSolo(id); });
                 root.querySelector('[data-drone-copy]').addEventListener('change', event => {
                     const source = Number(event.target.value);
                     if (Number.isInteger(source)) send(model.copyRequest(source, id));
@@ -3328,7 +3339,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
                     else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
                 });
-                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, preset, steps, drag, stepCount: d.stepsCount };
+                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, preset, steps, drag, stepCount: d.stepsCount, solo: root.querySelector('[data-drone-solo]') };
             };
             const rebuild = list => {
                 entries.length = 0;
@@ -3386,6 +3397,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         else control.value = p[key];
                     });
                     if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
+                    if (entry.solo) {
+                        const soloed = !!d.solo;
+                        entry.solo.disabled = !enabled();
+                        entry.solo.classList.toggle('btn-yellow', soloed);
+                        entry.solo.setAttribute('aria-pressed', String(soloed));
+                    }
                     syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);
                     syncDroneSynthPresetOptions(entry.preset, synthPresetCatalog, d.synthPreset, synthPresetCatalogKey);
                     renderDroneFx(d);renderDroneLinks(d,entry.root);
@@ -3405,7 +3422,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     }
                 });
             };
-            return { refresh, request:send, togglePlay, setVolume, toggleMute, renderLinks:renderDroneLinks, openFx:openDroneFx };
+            return { refresh, request:send, togglePlay, setVolume, toggleMute, toggleSolo, renderLinks:renderDroneLinks, openFx:openDroneFx };
         }
         const droneUi = createDroneUi();
         // Reference sampler pads (resources/ui/Modules/loopTracks.js markup)

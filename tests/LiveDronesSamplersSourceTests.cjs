@@ -99,7 +99,7 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
     solo: id === 4,
     hasClip: id !== 0
   }));
-  const mixer = api.AionLiveMixerMarkup({ tracks, drones, samplers, soloId: 4, masterGain: 0.5 });
+  const mixer = api.AionLiveMixerMarkup({ tracks, drones, samplers, soloId: 4, droneSoloId: 4, masterGain: 0.5 });
   for (let id = 0; id < 12; ++id) {
     assert(mixer.includes(`id="live_mm_slider_d_${id}"`), 'drone mixer strip matches every expanded drone');
     assert(mixer.includes(`id="live_mm_slider_s_${id}"`), 'sampler mixer strip matches every expanded sampler');
@@ -111,6 +111,7 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(mixer.includes('value="1.25"'), 'drone strip projects actual native volume');
   assert(mixer.includes('value="1.75"'), 'sampler strip projects actual native volume');
   assert(mixer.includes('background:#f00') && mixer.includes('background:#ff0'), 'mute/solo states project into reference strips');
+  assert(/id="live_mm_solo_d_4"[^>]*background:#ff0/.test(mixer), 'accepted drone solo projects into the reference LIVE drone strip');
 }
 
 // LIVE panel priority includes native drone/sampler states and master recording,
@@ -245,7 +246,8 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(liveHelpers.includes('samplerUi.setVolume(id,value)'), 'LIVE sampler strip shares the sampler volume owner');
   assert(liveHelpers.includes('samplerUi.toggleMute(id)'), 'LIVE sampler strip shares sampler mute');
   assert(liveHelpers.includes('samplerUi.toggleSolo(id)'), 'LIVE sampler strip shares sampler solo');
-  assert(liveHelpers.includes('Drone solo is not available in the native build'), 'unsupported drone solo is truthfully unavailable');
+  assert(liveHelpers.includes('droneUi.toggleSolo(id)'), 'LIVE drone strip shares native drone solo');
+  assert(!liveHelpers.includes('Drone solo is not available in the native build'), 'drone solo is no longer advertised unavailable');
   assert(liveHelpers.includes('Drone output metering is not available in the native build'), 'drone metering is truthfully unavailable');
   assert(liveHelpers.includes('Sampler output metering is not available in the native build'), 'sampler metering is truthfully unavailable');
   assert(!/new AudioContext|createOscillator|createGainNode|analyser/.test(liveHelpers), 'LIVE adapters create no browser audio engine');

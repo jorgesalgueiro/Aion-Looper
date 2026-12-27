@@ -421,7 +421,9 @@ const effectColors = {
             params:{volume:Number.isFinite(Number(d?.params?.volume))?Number(d.params.volume):0},
             muted:!!d?.muted
         }));
-        DroneSynth.soloInstanceId=-1;
+        DroneSynth.soloInstanceId=Number.isInteger(snapshot.droneSoloId)
+            ?snapshot.droneSoloId
+            :(drones.find(d=>d&&d.solo)?.id??-1);
         state.keyMapping={kbd:{}};
         const samplers=Array.isArray(snapshot.samplers)?snapshot.samplers:[];
         state.samplers=samplers.map((s,idx)=>({
@@ -478,7 +480,9 @@ const effectColors = {
         state.samplers=samplers.map(s=>({...(s||{}),state:s?.state??(s?.hasClip?'stopped':'empty')}));
         state.masterRecording=!!snapshot?.masterRecording||!!snapshot?.masterRecordActive||snapshot?.masterRecordState==='starting'||snapshot?.masterRecordState==='recording'||snapshot?.masterRecordState==='stopping';
         DroneSynth.instances=drones.map(d=>({...(d||{}),isRecording:!!d?.isRecording}));
-        DroneSynth.soloInstanceId=-1;
+        DroneSynth.soloInstanceId=Number.isInteger(snapshot?.droneSoloId)
+            ?snapshot.droneSoloId
+            :(drones.find(d=>d&&d.solo)?.id??-1);
         const hadObject=Object.prototype.hasOwnProperty.call(window,'DroneSynth');
         const previous=window.DroneSynth;
         window.DroneSynth=DroneSynth;

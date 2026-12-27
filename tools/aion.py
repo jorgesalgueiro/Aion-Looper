@@ -971,6 +971,9 @@ def main(argv=None):
     drone_get = drone_commands.add_parser('get', help='Report native drones, factory preset catalog and parameter revisions')
     drone_get.add_argument('id', nargs='?', type=int)
     drone_commands.add_parser('presets', help='List the factory drone synth preset catalog')
+    drone_solo = drone_commands.add_parser('solo', help='Toggle exclusive solo for one native drone')
+    drone_solo.add_argument('id', type=int)
+    drone_solo.add_argument('state', nargs='?', choices=('on', 'off'))
     drone_export = drone_commands.add_parser('export', help='Export a native drone wet WAV plus its dry sibling through the native chooser')
     drone_export.add_argument('id', type=int)
     drone_export.add_argument('filename', help='Suggested destination filename (.wav); dry is written beside it as <stem>.dry.wav')
@@ -1420,6 +1423,7 @@ def main(argv=None):
                 result = {'ok': True, 'command': 'drone get',
                           'generation': status.get('generation'),
                           'droneCount': status.get('droneCount'),
+                          'droneSoloId': status.get('droneSoloId', -1),
                           'drones': status.get('drones', []),
                           'dronePresets': status.get('dronePresets', []),
                           'droneUserPresets': status.get('droneUserPresets', []),
@@ -1441,6 +1445,15 @@ def main(argv=None):
                 request = {'operation': 'drone', 'action': 'export', 'id': args.id,
                            'filename': args.filename, 'generation': status['generation'],
                            'expiresAt': int(time.time() * 1000) + 4000}
+            elif args.drone_action == 'solo':
+                drones = status.get('drones') or []
+                if args.id < 0 or args.id >= len(drones):
+                    return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                request = {'operation': 'drone', 'action': 'solo', 'id': args.id,
+                           'generation': status['generation'],
+                           'expiresAt': int(time.time() * 1000) + 4000}
+                if args.state is not None:
+                    request['value'] = args.state == 'on'
             elif args.drone_action == 'user-preset-delete':
                 library_revision = status.get('droneUserPresetRevision')
                 if (not isinstance(library_revision, int) or isinstance(library_revision, bool)

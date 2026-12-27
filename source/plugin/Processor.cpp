@@ -8972,6 +8972,15 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         } else if (!engine.enqueueLoop({static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)), requestId,
                                 static_cast<std::uint32_t>(static_cast<int>(generation)), 0, actionName=="multiply"?(inputAvailable(*this)?1.0f:0.0f):(actionName=="startDelay"||actionName=="clearMergedSource")?number:static_cast<double>(static_cast<float>(number))}))
             return fail("Audio generation changed or command queue is full");
+        if(actionName=="solo"){
+            // Reference SoloManager.startSolo clears any active drone solo when
+            // this loop solo becomes/remains active (toggle-off keeps nothing).
+            const auto track=static_cast<unsigned>(static_cast<int>(id));
+            if(!latest.tracks[track].solo&&droneSession.soloId>=0){
+                droneSession.soloId=-1;
+                publishDroneSettings();
+            }
+        }
         lastOrdinaryRequest = nextRequest = requestId;
         result->setProperty("ok", true); result->setProperty("queued", true);
         result->setProperty("requestId", static_cast<juce::int64>(requestId));
@@ -9559,9 +9568,11 @@ std::uint32_t droneFxMask(const aion::DroneFxSettings& fx) {
 } // namespace
 
 void AionProcessor::publishDroneSettings() {
+    if(droneSession.soloId< -1||droneSession.soloId>=static_cast<int>(droneSession.count))droneSession.soloId=-1;
     aion::DroneBank::Settings settings{};
     for(unsigned id=0;id<aion::droneCapacity;++id)
         if(id<droneSession.count)settings[id]=droneSession.drones[id].render;
+    settings.soloId=droneSession.soloId;
     engine.publishDroneSettings(settings);
 }
 
@@ -9633,6 +9644,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
     serviceDroneDelayReplacements();
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
+    result.setProperty("droneSoloId",droneSession.soloId);
     result.setProperty("dronePresets",droneFactoryPresetCatalogValue());
     result.setProperty("droneUserPresetRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
     juce::Array<juce::var> userPresets;
@@ -9668,6 +9680,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("delayRestoreRefused",id<32&&((droneDelayRestoreRefused>>id)&1u)!=0);
         entry->setProperty("delayPending",pendingDroneDelay[id].active);
         entry->setProperty("midiEnabled",model.midiEnabled);
+        entry->setProperty("solo",droneSession.soloId==static_cast<int>(id));
         auto* params=new juce::DynamicObject();
         for(unsigned p=0;p<aion::droneParamCount;++p)
             params->setProperty(droneParamNames[p],droneParamValue(settings,p));
@@ -9821,7 +9834,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     if(action=="stopAll"||action=="clearAll"){
         // Clear All is the FX authority: drop unfinished D replacements first so
         // a late adoption cannot republish cleared chain settings.
-        if(action=="clearAll")discardDroneDelayReplacements();
+        if(action=="clearAll"){discardDroneDelayReplacements();droneSession.soloId=-1;}
         for(unsigned i=0;i<droneSession.count;++i){
             if(action=="stopAll"){droneSession.drones[i].render.playing=false;++droneSession.drones[i].render.stopEpoch;}
             else aion::droneClear(droneSession.drones[i].render,++droneSession.editEpoch);
@@ -9834,8 +9847,26 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     const auto id=static_cast<unsigned>(requestedId);
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
-    if((action=="synthPreset"||action=="synthPresetClear"||action=="userPresetSave"||action=="userPresetApply")
+    if((action=="synthPreset"||action=="synthPresetClear"||action=="userPresetSave"||action=="userPresetApply"||action=="solo")
         &&!validateCommandFence())return false;
+    if(action=="solo"){
+        if(engine.generation()==0||latest.generation==0||latest.generation!=engine.generation()
+            ||preparedGeneration.load(std::memory_order_acquire)!=latest.generation
+            ||!(latest.sampleRate>0)||!std::isfinite(latest.sampleRate)){
+            result.setProperty("error","Drone solo unavailable: audio is not ready");return false;
+        }
+        const auto value=request.getProperty("value",{});
+        int next=droneSession.soloId;
+        if(value.isVoid())next=droneSession.soloId==static_cast<int>(id)?-1:static_cast<int>(id);
+        else if(value.isBool()){
+            if(static_cast<bool>(value))next=static_cast<int>(id);
+            else if(droneSession.soloId==static_cast<int>(id)||droneSession.soloId<0)next=-1;
+            else{result.setProperty("error","Another drone is soloed; clear that solo first");return false;}
+        }else{result.setProperty("error","Expected boolean solo flag");return false;}
+        droneSession.soloId=next;publishDroneSettings();
+        result.setProperty("droneSoloId",next);result.setProperty("soloId",next);
+        return true;
+    }
     if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
         if(action=="chainGet"){result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));return true;}
         const auto expected=request.getProperty("expectedRevision",{});

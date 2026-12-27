@@ -475,7 +475,20 @@ struct DroneVoice {
 
 class DroneBank {
 public:
-    using Settings = std::array<DroneRenderSettings, droneCapacity>;
+    // Complete message->audio drone state. Tracks keep the existing array
+    // layout/access; soloId is the transient exclusive drone solo (reference
+    // DroneSynth.soloInstanceId, -1 clears) and is never saved.
+    struct Settings {
+        std::array<DroneRenderSettings, droneCapacity> tracks{};
+        int soloId = -1;
+        DroneRenderSettings& operator[](std::size_t i) noexcept { return tracks[i]; }
+        const DroneRenderSettings& operator[](std::size_t i) const noexcept { return tracks[i]; }
+        auto begin() noexcept { return tracks.begin(); }
+        auto end() noexcept { return tracks.end(); }
+        auto begin() const noexcept { return tracks.begin(); }
+        auto end() const noexcept { return tracks.end(); }
+        bool operator==(const Settings&) const noexcept = default;
+    };
     DroneBank() = default;
     ~DroneBank() { discardDelayReplacements(); }
     void prepare(double sampleRate) noexcept {
@@ -490,7 +503,9 @@ public:
         voices.fill({});
         tracks.fill({});
         serialCounter = 0;
-        blockSettings.fill({});
+        blockSettings = Settings{};
+        blockSoloId = -1;
+        loopSolo = false;
         blockSettingsValid = false;
         blockFxActive = false;
         bpm = 120;
@@ -524,7 +539,8 @@ public:
     void beginBlock() noexcept {
         serviceDelayReplacements();
         const Settings& next = snapshot.read();
-        std::copy(next.begin(), next.end(), blockSettings.begin());
+        blockSettings = next;
+        blockSoloId = next.soloId >= 0 && next.soloId < static_cast<int>(droneCapacity) ? next.soloId : -1;
         blockSettingsValid = true;
         // The common bypass case keeps the original direct voice sum: no
         // per-sample chain walk at all when no drone has a chain.
@@ -551,6 +567,12 @@ public:
         syncLoopFrames = std::isfinite(loopFrames) && loopFrames > 0 ? loopFrames : 0.0;
     }
     double sampleRate() const noexcept { return rate; }
+    // Audio owner only: exclusive drone solo state from the block snapshot.
+    int soloId() const noexcept { return blockSoloId; }
+    bool soloActive() const noexcept { return blockSoloId >= 0; }
+    // Engine audio owner: the loop solo currently gates every drone bus
+    // (reference DroneSynth.updateOutputGain loop-solo precedence).
+    void setLoopSolo(bool active) noexcept { loopSolo = active; }
     Settings& messageSettings() noexcept { return snapshot.write(); }
     void publishMessageSettings() noexcept { snapshot.publish(); }
     // Message owner only. The D ring is prepared storage: Delay::set refuses a
@@ -819,6 +841,7 @@ private:
                 const auto& settings = blockSettings[voice.track];
                 double out = voiceSample(voice, settings, frame);
                 out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
+                if (loopSolo || (blockSoloId >= 0 && blockSoloId != static_cast<int>(voice.track))) out = 0.0;
                 left += out * voice.leftGain;
                 right += out * voice.rightGain;
                 if (dryOut && voice.track == dryTrack) {
@@ -849,6 +872,7 @@ private:
             const auto& settings = blockSettings[voice.track];
             double out = voiceSample(voice, settings, frame);
             out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
+            if (loopSolo || (blockSoloId >= 0 && blockSoloId != static_cast<int>(voice.track))) out = 0.0;
             auto& bus = droneBus[voice.track];
             bus.left += static_cast<float>(out * voice.leftGain);
             bus.right += static_cast<float>(out * voice.rightGain);
@@ -862,7 +886,11 @@ private:
                 stemDryLeft[d] = droneBus[d].left;
                 stemDryRight[d] = droneBus[d].right;
             }
-            const auto processed = processFx(d, droneBus[d]);
+            auto processed = processFx(d, droneBus[d]);
+            // Solo/loop-solo gates the complete track bus after FX (reference
+            // output gain) so a previously enabled delay/reverb tail cannot leak
+            // an excluded drone's audio. Mute already resets and returns silence.
+            if (loopSolo || (blockSoloId >= 0 && blockSoloId != static_cast<int>(d))) processed = {};
             if (captureStems && stemSelected(stemMask, d)) {
                 stemWetLeft[d] = processed.left;
                 stemWetRight[d] = processed.right;
@@ -1289,6 +1317,8 @@ private:
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
     double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
+    int blockSoloId = -1;
+    bool loopSolo = false;
     std::uint64_t currentFrame = 0, serialCounter = 0;
     std::uint64_t randomState = 0x2545f4914f6cdd1dull;
     Settings blockSettings{};

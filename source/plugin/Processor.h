@@ -1478,6 +1478,9 @@ public:
     struct DroneSession {
         std::array<DroneModel,aion::droneCapacity> drones{};
         unsigned count=aion::droneDefaultCount;
+        // Transient exclusive drone solo id (reference DroneSynth.soloInstanceId);
+        // -1 clears. Never saved: project/host restoration and page reload clear it.
+        int soloId=-1;
         std::uint32_t editEpoch=0;
         // Monotonic FX revision; every chain edit publishes a fresh value so the
         // audio owner applies the complete new settings exactly once.

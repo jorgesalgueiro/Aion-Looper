@@ -178,4 +178,12 @@ decide whether the instrument has the desired character.
   / `-wet.wav` source-bus pairs (see `docs/PERFORMANCE_RECORDING_EXPORT.md`);
   hosted/external instruments and other tracks remain outside EXP ALL. Full
   details are in `docs/PERFORMANCE_RECORDING_EXPORT.md`.
+- Candidate 26 December 2026: native exclusive drone solo reuses the existing
+  drone rack SOLO and LIVE mixer `live_mm_solo_d_<id>` controls plus shared
+  `drone`/`solo` command, `droneSoloId`/per-drone `solo` snapshot state and
+  native `DroneBank` gain gating. Repeating the same solo toggles off; mute
+  precedence, drone-vs-loop solo interaction and transient unsaved ownership
+  follow the preserved `DroneSynth.toggleSolo`/`SoloManager` behavior. No new
+  visible controls, IDs, parameters or audio-callback allocation/locking were
+  added.
 

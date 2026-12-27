@@ -562,4 +562,69 @@ if(process.argv[2]!=='audit-history'){
  assert.equal(rebound.control.options.length,22);
  console.log('PASS full preset UI catalog projection: immediate bind, one map/key per multi-row update, changed name/order/availability/reason and empty/late refresh, independent row selection/status and disconnected/rebind handling');
 }
+// 11) Focused selection interaction: a snapshot poll must not rewrite the
+// select while the user is navigating an open native popup before change
+// commits, yet a refused committed change restores the model value immediately.
+{
+ const fakeDocument={activeElement:null,createElement(tag){
+  assert(tag==='option'||tag==='span','unexpected createElement '+tag);
+  return tag==='option'
+   ?{tag,value:'',textContent:'',disabled:false,title:''}
+   :{tag,className:'',dataset:{},style:{cssText:'',color:''},setAttribute(){},textContent:'',title:''};
+ }};
+ const control={
+  dataset:{},disabled:false,title:'',value:'',isConnected:true,adjacent:null,listeners:{},
+  options:[{value:'',textContent:'FULL PRESET',disabled:false,title:''}],
+  addEventListener(type,fn){this.listeners[type]=fn;},
+  insertAdjacentElement(_where,element){this.adjacent=element;return element;},
+  remove(index){this.options.splice(index,1);},
+  append(option){this.options.push(option);}
+ };
+ const emit=(type,event={stopPropagation(){}})=>{
+  if(type==='focus')fakeDocument.activeElement=control;
+  if(type==='blur'&&fakeDocument.activeElement===control)fakeDocument.activeElement=null;
+  control.listeners[type]?.(event);
+ };
+ const row={track:0,control,querySelector:selector=>selector==='select[aria-label="Load Complete Loop FX Preset"]'?control:null};
+ const uiScope={window:{},document:fakeDocument};
+ vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),uiScope);
+ const notices=[];let queued=0;
+ let state=snapshot({tracks:[{clearEpoch:4,...presetSettings}],audioReady:false});
+ const ui=uiScope.window.AionFullPresetUI({rpc:async()=>({ok:true}),current:()=>state,select:()=>{},notify:msg=>notices.push(msg),enqueue:()=>{queued++;}});
+ ui.bindRow(row,0);
+ assert.equal(control.options.length,22,'catalog ready for focused navigation');
+ // The native popup highlights Ambient Pad without committing; a snapshot poll
+ // must leave the focused in-progress selection untouched.
+ emit('focus');control.value='Ambient Pad';ui.update();
+ assert.equal(control.value,'Ambient Pad','focused popup navigation survives a snapshot poll');
+ // Committing while audio is unavailable is refused and restores the model
+ // value immediately even though the select still owns focus.
+ emit('change');
+ assert.equal(queued,0,'refused gesture queued no request');
+ assert.equal(control.value,'','refused committed change restores the model value while focused');
+ assert.equal(ui.model.current(0),null,'refused gesture created no intent');
+ assert(notices.length===1&&notices[0].includes('not running'),'refusal reason is reported');
+ // A live focused selection is preserved across polls, and its commit records
+ // the exact requested preset once.
+ state=snapshot({tracks:[{clearEpoch:4,...presetSettings}],audioReady:true});
+ emit('focus');control.value='Ambient Pad';ui.update();
+ assert.equal(control.value,'Ambient Pad','live focused navigation survives polling');
+ emit('change');
+ assert.equal(ui.model.current(0).name,'Ambient Pad','commit records the highlighted preset');
+ assert.equal(control.value,'Ambient Pad','committed requested label stays displayed');
+ // After the gesture settles or blurs, polling owns the displayed value again.
+ ui.model.fail(ui.model.current(0),'busy in this fixture');
+ control.value='stale';emit('blur');ui.update();
+ assert.equal(control.value,'','blurred selector follows the model again');
+ // A changed catalog is deferred while the focused popup is open and applied
+ // after the user leaves the control, so option indices cannot move mid-gesture.
+ state=snapshot({tracks:[{clearEpoch:4,...presetSettings}],fullPresets:catalog.map((entry,index)=>index===0
+  ?{...entry,available:false,status:'needsDecision',reason:'changed while focused'}
+  :entry)});
+ emit('focus');ui.update();
+ assert.equal(control.options[1].disabled,false,'focused catalog refresh is deferred during navigation');
+ emit('blur');ui.update();
+ assert.equal(control.options[1].disabled,true,'deferred catalog refresh applies after blur');
+ console.log('PASS full preset focused selection: poll does not clobber open-popup navigation, refused committed change restores immediately, catalog refresh defers while focused and blur returns control to model sync');
+}
 console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation, unknown delivery without a borrowed identity and reload unselected');

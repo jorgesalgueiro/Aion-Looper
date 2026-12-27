@@ -394,6 +394,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // Armed-loop capture uses the strip's explicit DRY/WET tap (default
         // WET): after source/trim/FX, before fader/pan/mute/solo/monitor.
         const Stereo captureInput = inputMixer.captureWet() ? taps.wet : taps.dry;
+        // Exclusive drone/loop solo interaction (reference DroneSynth.toggleSolo
+        // and SoloManager): a drone solo owns the performance and stops any
+        // loop solo; an active loop solo silences every drone bus.
+        const bool droneSoloActive = drones->soloActive();
+        if (droneSoloActive) loops.clearSolo();
+        loops.setDroneSolo(droneSoloActive);
         const auto loopStemMask=masterRecorder.activeLoopStemMask();
         const auto loopOutput = loopStemMask
             ? loops.tick(captureInput,nonRealtime,
@@ -419,6 +425,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // performed-master take and the monitor path. It is not an input, so
         // input mute/solo/monitoring do not gate it, matching the reference bus.
         const auto droneStemMask=masterRecorder.activeDroneStemMask();
+        drones->setLoopSolo(loops.soloActive());
         const auto droneSample = droneStemMask
             ? drones->renderWithStems(frame,droneStemMask,
                 masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),

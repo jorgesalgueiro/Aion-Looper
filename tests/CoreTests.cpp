@@ -383,6 +383,178 @@ static void droneTests() {
     }
     std::cout<<"PASS: drone tuning, audible stereo synthesis, noise/LFO controls, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
+// Native exclusive drone solo and its documented drone/loop solo interaction.
+// Direct DroneBank rendering is compared block-for-block against an isolated
+// single-drone oracle; Engine coupling proves loop solo gates drones and a
+// drone solo clears loop solo without changing either source's transport.
+static void droneSoloTests() {
+    using namespace aion;
+    for(const int block:{64,128}){
+        constexpr double rate=8000.0;
+        auto makeSettings=[]{
+            auto settings=std::make_unique<DroneBank::Settings>();
+            for(unsigned id=0;id<2;++id){
+                auto& d=(*settings)[id];
+                d.playing=true;d.stepsCount=4;d.rate=8.0f;d.volume=0.4f;
+                d.cutoff=id==0?1800.0f:3200.0f;d.resonance=4.0f;
+                d.attack=0.001f;d.decay=0.05f;d.sustain=0.8f;d.release=0.02f;
+                d.pan=id==0?-0.8f:0.8f;
+                for(unsigned s=0;s<4;++s){d.gates[s]=1;d.vels[s]=1;d.steps[s]=id==0?0.5f:0.62f;}
+            }
+            return settings;
+        };
+        auto render=[&](const DroneBank::Settings& settings,unsigned blocks,bool loopSolo){
+            auto bank=std::make_unique<DroneBank>();bank->prepare(rate);
+            bank->setClock(120.0,0.0,false);
+            bank->setLoopSolo(loopSolo);
+            bank->publish(settings);
+            std::vector<float> out;out.reserve(static_cast<std::size_t>(blocks)*block*2);
+            std::uint64_t frame=0;
+            for(unsigned n=0;n<blocks;++n){
+                bank->beginBlock();
+                for(int i=0;i<block;++i){const auto sample=bank->render(frame++);out.push_back(sample.left);out.push_back(sample.right);}
+            }
+            return out;
+        };
+        auto energy=[](const std::vector<float>& pcm){
+            double value=0;for(const float sample:pcm)value+=std::abs(static_cast<double>(sample));return value;
+        };
+        auto maxDifference=[](const std::vector<float>& left,const std::vector<float>& right){
+            if(left.size()!=right.size())return std::numeric_limits<double>::infinity();
+            double difference=0;for(std::size_t i=0;i<left.size();++i)
+                difference=std::max(difference,std::abs(static_cast<double>(left[i])-static_cast<double>(right[i])));
+            return difference;
+        };
+        const auto two=makeSettings();
+        auto only0=*two;only0[1].playing=false;
+        auto only1=*two;only1[0].playing=false;
+        auto solo0=*two;solo0.soloId=0;
+        auto solo1=*two;solo1.soloId=1;
+        auto solo0Ref=*two;solo0Ref[1].muted=true; // Same voice RNG order as solo0.
+        auto solo1Ref=*two;solo1Ref[0].muted=true; // Same voice RNG order as solo1.
+        const unsigned blocks=12; // Below one drone step at this fixture tempo.
+        const auto bothPcm=render(*two,blocks,false);
+        const auto only0Pcm=render(only0,blocks,false);
+        const auto only1Pcm=render(only1,blocks,false);
+        const auto solo0Pcm=render(solo0,blocks,false);
+        const auto solo1Pcm=render(solo1,blocks,false);
+        check(energy(bothPcm)>1e-6&&energy(only0Pcm)>1e-6&&energy(only1Pcm)>1e-6,
+              "Solo fixture drones produce audible stereo PCM");
+        check(maxDifference(only0Pcm,only1Pcm)>1e-4,"Distinct drones produce distinct PCM");
+        check(maxDifference(solo0Pcm,render(solo0Ref,blocks,false))==0,
+              "Soloed drone 0 matches the muted-other reference and silences drone 1 exactly");
+        check(maxDifference(solo1Pcm,render(solo1Ref,blocks,false))==0,
+              "Soloed drone 1 matches the muted-other reference and silences drone 0 exactly");
+        auto mutedSolo=*two;mutedSolo.soloId=0;mutedSolo[0].muted=true;
+        check(energy(render(mutedSolo,blocks,false))==0,"Mute takes precedence over an active drone solo");
+        auto mutedOther=*two;mutedOther.soloId=0;mutedOther[1].muted=true;
+        check(maxDifference(render(mutedOther,blocks,false),only0Pcm)==0,
+              "A muted non-solo drone changes nothing while another drone is soloed");
+        check(energy(render(*two,blocks,true))==0,"Loop solo silences every playing drone");
+        check(energy(render(solo0,blocks,true))==0,"Loop solo takes precedence over an active drone solo");
+        // Toggle off restores both sources without stopping/restarting them; the
+        // callback path stays allocation/free-free.
+        {
+            auto bank=std::make_unique<DroneBank>();bank->prepare(rate);
+            bank->setClock(120.0,0.0,false);
+            auto settings=*two;
+            settings[0].rate=settings[1].rate=0.25f;
+            std::uint64_t frame=0;
+            const auto run=[&](unsigned count){
+                double value=0;
+                for(unsigned n=0;n<count;++n){
+                    bank->beginBlock();
+                    for(int i=0;i<block;++i){const auto sample=bank->render(frame++);value+=std::abs(sample.left)+std::abs(sample.right);}
+                }
+                return value;
+            };
+            bank->publish(settings);
+            check(run(8)>1e-6,"Two drones start audible before solo toggle");
+            const int beforeOperations=allocations.load();
+            watch=true;
+            settings.soloId=0;bank->publish(settings);
+            const auto soloEnergy=run(4);
+            check(soloEnergy>0,"Solo keeps the selected drone sounding");
+            const auto steps0=bank->activeStep(0),steps1=bank->activeStep(1);
+            settings.soloId=-1;bank->publish(settings);
+            const auto restoredEnergy=run(4);
+            watch=false;
+            check(allocations.load()==beforeOperations,"Drone solo render allocates nothing on the callback path");
+            check(soloEnergy>0&&restoredEnergy>1e-6,"Repeating solo toggle off restores both drones");
+            check(bank->activeStep(0)==steps0&&bank->activeStep(1)==steps1,
+                  "Solo gain gating leaves both drone sequencers running");
+            check(bank->activeVoices(0)>0&&bank->activeVoices(1)>0,"Solo release retains both sounding tracks");
+        }
+        // LoopBank follows a drone solo: its gain ramps to silence while the
+        // committed source keeps playing and resumes when solo clears.
+        {
+            auto loopBank=std::make_unique<LoopBank>();
+            loopBank->prepare(8192,240,rate);
+            loopBank->setAutoPlay(false);
+            loopBank->configureSync({SyncMode::off,120,1,4,4,false,false});
+            check(loopBank->apply(LoopAction::record,0),"Drone solo loop fixture record");
+            for(int i=0;i<512;++i)loopBank->tick({0.25f,0.25f});
+            check(loopBank->apply(LoopAction::finish,0),"Drone solo loop fixture finish");
+            for(int n=0;loopBank->finalizationPending()&&n<20000;++n){
+                loopBank->beginBlock();loopBank->tick({});
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(!loopBank->finalizationPending()&&loopBank->view()[0].state==LoopState::stopped,
+                  "Drone solo loop fixture finalizes stopped");
+            check(loopBank->apply(LoopAction::play,0),"Drone solo loop fixture play");
+            const auto tickEnergy=[&](unsigned count){
+                double value=0;for(unsigned i=0;i<count;++i){const auto out=loopBank->tick({});value+=std::abs(out.left)+std::abs(out.right);}return value;
+            };
+            check(tickEnergy(1024)>1e-6,"Loop fixture is audible after play");
+            const auto clipBefore=loopBank->view()[0];
+            loopBank->setDroneSolo(true);
+            (void)tickEnergy(2048);
+            check(tickEnergy(512)==0,"Active drone solo silences loop output after the bounded fade");
+            const auto duringSolo=loopBank->view()[0];
+            check(duringSolo.state==LoopState::playing&&duringSolo.waveformId==clipBefore.waveformId
+                  &&duringSolo.length==clipBefore.length,"Drone solo leaves loop playback source intact");
+            loopBank->setDroneSolo(false);
+            (void)tickEnergy(2048);
+            check(tickEnergy(512)>1e-6,"Clearing drone solo restores loop playback");
+        }
+        // Engine coupling: active loop solo gates every drone, and a drone solo
+        // clears loop solo at the audio boundary while preserving both sources.
+        {
+            auto engine=std::make_unique<Engine>();
+            engine->prepare(rate,8192);
+            check(engine->enqueue({0,1.0f}),"Drone solo Engine master gain");
+            engine->configureSync({SyncMode::off,120,1,4,4,false,false});
+            auto settings=makeSettings();
+            engine->publishDroneSettings(*settings);
+            std::array<float,128> left{},right{};
+            const auto processEnergy=[&](unsigned count){
+                double value=0;
+                for(unsigned n=0;n<count;++n){
+                    left.fill(0.0f);right.fill(0.0f);float* channels[]={left.data(),right.data()};
+                    const int before=allocations.load();watch=true;engine->process(channels,2,block);watch=false;
+                    check(allocations.load()==before,"Engine drone solo callback allocates nothing");
+                    for(int i=0;i<block;++i)value+=std::abs(left[static_cast<std::size_t>(i)])+std::abs(right[static_cast<std::size_t>(i)]);
+                }
+                return value;
+            };
+            check(processEnergy(8)>1e-6,"Engine two-drone fixture is audible");
+            check(engine->enqueueLoop({LoopAction::solo,1,1,engine->generation(),0,0}),"Engine loop solo admission");
+            (void)processEnergy(1);
+            check(engine->inspectAudioThread(1).track.solo,"Engine loop solo becomes active");
+            check(processEnergy(2)==0,"Engine loop solo silences all drones");
+            settings->soloId=0;
+            engine->publishDroneSettings(*settings);
+            (void)processEnergy(1);
+            check(!engine->inspectAudioThread(1).track.solo,"Drone solo clears active loop solo at the audio boundary");
+            check(processEnergy(4)>1e-6,"Drone solo becomes audible after stopping loop solo");
+            settings->soloId=-1;
+            engine->publishDroneSettings(*settings);
+            (void)processEnergy(1);
+            check(processEnergy(4)>1e-6,"Engine drones resume both sources after solo release");
+        }
+    }
+    std::cout<<"PASS: native drone solo isolation, mute precedence, repeat recovery, loop-solo interaction and zero callback allocation at 64/128\n";
+}
 static void trackerEnginePcmTests() {
     using namespace aion;
     for (const int block : {64, 128}) {
@@ -1123,7 +1295,7 @@ static void trackerTests() {
 }
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
-    if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();droneSoloTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--sampler"){samplerTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-buffers"){meterBufferTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-strip"){loopStripMeterTests();return 0;}
@@ -1160,7 +1332,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--export"){exportTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--load"){wavLoadTests();loadCoreTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-snapshot"){projectSnapshotTests();return 0;}
-    if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();droneTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();droneTests();droneSoloTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--tracker"){trackerTests();return 0;}
     deviceCallbackScopeTests();
     hostTransportTests();
@@ -1222,6 +1394,7 @@ int main(int argc,char** argv) {
     waveformTests();
     liveInputTests();
     droneTests();
+    droneSoloTests();
     samplerTests();
     trackerTests();
     std::cout<<"PASS: queue bounds/concurrency, sample timing, smoothing, 64/128 invariance, no callback new/delete, finite output\n";

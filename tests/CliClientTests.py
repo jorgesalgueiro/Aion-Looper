@@ -53,6 +53,18 @@ assert {item['instance'] for item in listed} == {first, second}
 assert not cli('status', instance=None, code=2)['ok']
 assert cli('status')['masterGain'] == .5
 assert cli('status', instance=second)['masterGain'] == .5
+if cli('status').get('audioReady'):
+    assert cli('drone', 'solo', '0')['droneSoloId'] == 0
+    view = cli('status')
+    assert view['droneSoloId'] == 0 and view['drones'][0]['solo'] and not view['drones'][1]['solo']
+    assert cli('drone', 'get', '0')['drone']['solo'] == True
+    assert cli('drone', 'get')['droneSoloId'] == 0
+    assert cli('drone', 'solo', '0', 'on')['droneSoloId'] == 0
+    assert cli('drone', 'solo', '0', 'off')['droneSoloId'] == -1
+    assert cli('drone', 'solo', '0')['droneSoloId'] == 0
+    assert cli('drone', 'solo', '0')['droneSoloId'] == -1
+    assert not cli('drone', 'solo', '99', code=1)['ok']
+    assert cli('status')['droneSoloId'] == -1
 assert cli('parameter', 'masterGain', '0.75')['ok']
 assert cli('status')['masterGain'] == .75
 assert not cli('parameter', 'masterGain', '3', code=1)['ok']

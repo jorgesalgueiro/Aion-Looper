@@ -886,6 +886,234 @@ static void droneExportTests(int block){
     check(tempDir.deleteRecursively(),"drone export temp cleanup");
     std::cout<<"PASS: native drone dry/wet WAV export exact bytes/isolation, chooser/cancel/error/overwrite, generation/expiry fences and zero callback allocation/free at "<<block<<'\n';
 }
+// Focused production-processor coverage for native drone solo: shared request,
+// snapshot state, actual Engine PCM at 64/128, mute precedence, repeat/transfer,
+// stale/invalid rejection, loop-solo interaction and stop/clear/prepare/project
+// ownership. Uses only the existing drone/LIVE controls' shared command.
+static void droneSoloProcessorTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-solo-recovery-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    {
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","drone");object->setProperty("action","solo");
+        object->setProperty("id",0);object->setProperty("generation",1);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        const auto reply=p->request({juce::var(object)});
+        check(!static_cast<bool>(reply["ok"])
+              &&reply["error"].toString().containsIgnoreCase("audio is not ready"),
+              "Drone solo rejects unprepared audio atomically");
+        const auto before=p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        check(static_cast<int>(before["droneSoloId"])==-1
+              &&!static_cast<bool>(before["drones"][0]["solo"]),
+              "Unprepared drone solo changes no state");
+    }
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    check(static_cast<bool>(s["audioReady"]),"Drone solo fixture audio ready");
+    auto setParameter=[&](const char* id,double value){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","setParameter");object->setProperty("id",id);
+        object->setProperty("value",value);
+        check(static_cast<bool>(p->request({juce::var(object)})["ok"]),"Drone solo fixture parameter");
+        pump();
+    };
+    setParameter("syncMode",0);
+    setParameter("masterGain",1.0);
+    auto droneCommand=[&](const char* action,int id,
+                          const std::function<void(juce::DynamicObject&)>& mutate={}){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","drone");object->setProperty("action",action);
+        object->setProperty("id",id);
+        object->setProperty("generation",s["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        if(mutate)mutate(*object);
+        const auto reply=p->request({juce::var(object)});
+        s=snap();
+        return reply;
+    };
+    for(int id=0;id<2;++id){
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","stepsCount");o.setProperty("value",1);})["ok"]),"Drone solo steps");
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","rate");o.setProperty("value",0.25);})["ok"]),"Drone solo rate");
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","volume");o.setProperty("value",1.0);})["ok"]),"Drone solo volume");
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","attack");o.setProperty("value",0.001);})["ok"]),"Drone solo attack");
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","sustain");o.setProperty("value",0.8);})["ok"]),"Drone solo sustain");
+        check(static_cast<bool>(droneCommand("param",id,[&](juce::DynamicObject& o){
+            o.setProperty("key","release");o.setProperty("value",0.01);})["ok"]),"Drone solo release");
+        check(static_cast<bool>(droneCommand("play",id)["ok"]),"Drone solo fixture play");
+    }
+    auto energy=[&](int blocks){
+        double sum=0;
+        for(int n=0;n<blocks;++n){
+            pump();
+            for(int channel=0;channel<2;++channel)
+                for(int i=0;i<block;++i)sum+=std::abs(audio.getSample(channel,i));
+        }
+        return sum;
+    };
+    const auto baseline=energy(6);
+    check(baseline>1e-6,"Two playing drones produce native PCM");
+    const auto beforeCallbackOperations=operations;
+    watching=true;pump();watching=false;
+    check(operations==beforeCallbackOperations,"Drone solo callback allocation/free");
+    // Solo toggle on, mute precedence, unmute recovery, idempotent explicit on
+    // and repeat toggles off.
+    auto reply=droneCommand("solo",0);
+    check(static_cast<bool>(reply["ok"])&&static_cast<int>(reply["droneSoloId"])==0
+          &&static_cast<int>(reply["soloId"])==0,"Drone solo command accepted");
+    check(static_cast<int>(s["droneSoloId"])==0&&static_cast<bool>(s["drones"][0]["solo"])
+          &&!static_cast<bool>(s["drones"][1]["solo"]),
+          "Snapshot reports one accepted drone solo owner");
+    check(energy(3)>1e-6,"Soloed drone stays audible");
+    check(static_cast<bool>(droneCommand("mute",0,[&](juce::DynamicObject& o){
+        o.setProperty("value",true);})["ok"]),"Soloed drone mute accepted");
+    check(energy(3)==0,"Mute takes precedence over solo and silences the whole drone bus");
+    check(static_cast<bool>(droneCommand("mute",0,[&](juce::DynamicObject& o){
+        o.setProperty("value",false);})["ok"]),"Soloed drone unmute accepted");
+    check(energy(3)>1e-6,"Unmuting the soloed drone recovers audible output");
+    reply=droneCommand("solo",0,[&](juce::DynamicObject& o){o.setProperty("value",true);});
+    check(static_cast<bool>(reply["ok"])&&static_cast<int>(reply["droneSoloId"])==0
+          &&static_cast<int>(s["droneSoloId"])==0,
+          "Duplicate explicit solo-on for the same drone is idempotent");
+    reply=droneCommand("solo",0);
+    check(static_cast<bool>(reply["ok"])&&static_cast<int>(reply["droneSoloId"])==-1
+          &&static_cast<int>(s["droneSoloId"])==-1&&!static_cast<bool>(s["drones"][0]["solo"]),
+          "Repeating the solo toggles it off");
+    check(energy(3)>1e-6,"Solo release restores the two-drone mix");
+    // Transfer to drone 1; its mute precedence is independent of drone 0.
+    check(static_cast<bool>(droneCommand("solo",1)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==1&&static_cast<bool>(s["drones"][1]["solo"])
+          &&!static_cast<bool>(s["drones"][0]["solo"]),
+          "Solo transfers to a different drone");
+    check(energy(3)>1e-6,"Transferred soloed drone is audible");
+    check(static_cast<bool>(droneCommand("mute",1,[&](juce::DynamicObject& o){
+        o.setProperty("value",true);})["ok"]),"Transferred soloed drone mute accepted");
+    check(energy(2)==0,"Muting the transferred soloed drone silences all other drones");
+    check(static_cast<bool>(droneCommand("mute",1,[&](juce::DynamicObject& o){
+        o.setProperty("value",false);})["ok"]),"Transferred soloed drone unmute accepted");
+    // Invalid/stale/prepared fences reject atomically without changing the owner.
+    auto rejected=[&](const char* why,const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","drone");object->setProperty("action","solo");
+        object->setProperty("id",0);
+        object->setProperty("generation",s["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        build(*object);
+        const auto rejectedReply=p->request({juce::var(object)});
+        check(!static_cast<bool>(rejectedReply["ok"]),why);
+        s=snap();
+        check(static_cast<int>(s["droneSoloId"])==1&&static_cast<bool>(s["drones"][1]["solo"])
+              &&!static_cast<bool>(s["drones"][0]["solo"]),why);
+    };
+    rejected("Invalid drone solo id rejected atomically",[&](juce::DynamicObject& o){o.setProperty("id",99);});
+    rejected("Malformed drone solo id rejected atomically",[&](juce::DynamicObject& o){o.setProperty("id","0");});
+    rejected("Malformed drone solo value rejected atomically",[&](juce::DynamicObject& o){o.setProperty("value","on");});
+    rejected("Stale drone solo generation rejected atomically",[&](juce::DynamicObject& o){
+        o.setProperty("generation",static_cast<int>(s["generation"])+1);});
+    rejected("Expired drone solo request rejected atomically",[&](juce::DynamicObject& o){
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1));});
+    rejected("Missing drone solo expiration rejected atomically",[&](juce::DynamicObject& o){
+        o.removeProperty("expiresAt");});
+    rejected("False solo for a different drone rejected atomically",[&](juce::DynamicObject& o){
+        o.setProperty("id",0);o.setProperty("value",false);});
+    check(energy(2)>1e-6,"Rejected solo requests leave audible playback unchanged");
+    // Loop solo interaction: a loop solo clears drone solo and silences every
+    // drone; a new drone solo clears the active loop solo at the audio boundary.
+    auto loopSolo=[&](int track){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","loop");object->setProperty("action","solo");
+        object->setProperty("track",track);object->setProperty("value",0);
+        object->setProperty("generation",s["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        const auto loopReply=p->request({juce::var(object)});
+        pump();s=snap();
+        return loopReply;
+    };
+    check(static_cast<bool>(loopSolo(0)["ok"]),"Loop solo command admitted");
+    check(static_cast<bool>(s["tracks"][0]["solo"])&&static_cast<int>(s["droneSoloId"])==-1
+          &&!static_cast<bool>(s["drones"][1]["solo"]),
+          "Loop solo clears active drone solo state");
+    check(energy(2)==0,"Active loop solo silences every playing drone");
+    check(static_cast<bool>(loopSolo(0)["ok"])&&!static_cast<bool>(s["tracks"][0]["solo"]),
+          "Repeating loop solo toggles it off");
+    check(energy(3)>1e-6,"Drones resume after loop solo clears");
+    check(static_cast<bool>(droneCommand("solo",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==0,"Drone solo re-engaged");
+    check(static_cast<bool>(loopSolo(1)["ok"])&&static_cast<bool>(s["tracks"][1]["solo"])
+          &&static_cast<int>(s["droneSoloId"])==-1,"Second loop solo stops drone solo");
+    check(energy(2)==0,"Second loop solo silences all drones");
+    check(static_cast<bool>(droneCommand("solo",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==0,"Drone solo requested after loop solo");
+    pump();s=snap();
+    check(!static_cast<bool>(s["tracks"][0]["solo"])&&!static_cast<bool>(s["tracks"][1]["solo"]),
+          "Drone solo stops active loop solo in the audio owner");
+    check(energy(3)>1e-6,"Drone solo is audible after clearing loop solo");
+    // Prepare keeps the published transient owner; project restoration clears it.
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    {
+        auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        check(xml!=nullptr,"Drone solo saved state is XML");
+        const auto tree=juce::ValueTree::fromXml(*xml);
+        check(!tree.getChildWithName("DroneState").hasProperty("soloId"),
+              "Transient drone solo is never written to saved state");
+    }
+    p->prepareToPlay(8000,block);
+    pump();s=snap();
+    check(static_cast<int>(s["droneSoloId"])==0&&static_cast<bool>(s["drones"][0]["solo"]),
+          "Drone solo survives a fresh audio prepare");
+    check(energy(3)>1e-6,"Soloed drone remains audible after prepare");
+    p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump();s=snap();
+    check(static_cast<int>(s["droneSoloId"])==-1&&!static_cast<bool>(s["drones"][0]["solo"])
+          &&!static_cast<bool>(s["drones"][1]["solo"]),
+          "Project/host restoration clears transient drone solo");
+    // Stop preserves the reference transient owner; CLR preserves it while
+    // Clear All resets the complete drone bank including solo.
+    check(static_cast<bool>(droneCommand("play",0)["ok"])
+          &&static_cast<bool>(droneCommand("play",1)["ok"]),"Replay restored drones");
+    check(energy(4)>1e-6,"Restored drones play");
+    check(static_cast<bool>(droneCommand("solo",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==0,"Solo restored drone fixture");
+    check(energy(3)>1e-6,"Soloed restored drone audible");
+    check(static_cast<bool>(droneCommand("stopAll",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==0&&static_cast<bool>(s["drones"][0]["solo"]),
+          "STOP ALL preserves the transient drone solo");
+    (void)energy(8); // Let the stopped release envelope reach idle.
+    check(energy(2)==0,"Stopped drones stay silent with solo retained");
+    check(static_cast<bool>(droneCommand("play",0)["ok"])
+          &&static_cast<bool>(droneCommand("play",1)["ok"]),"Play after STOP ALL");
+    check(energy(4)>1e-6,"Soloed drone plays after STOP ALL");
+    check(static_cast<bool>(droneCommand("mute",0,[&](juce::DynamicObject& o){
+        o.setProperty("value",true);})["ok"]),"Mute after STOP ALL solo fixture");
+    check(energy(2)==0,"Retained solo still isolates the soloed drone after STOP ALL");
+    check(static_cast<bool>(droneCommand("mute",0,[&](juce::DynamicObject& o){
+        o.setProperty("value",false);})["ok"]),"Unmute after STOP ALL solo fixture");
+    check(static_cast<bool>(droneCommand("clear",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==0&&static_cast<bool>(s["drones"][0]["solo"]),
+          "Sequence clear preserves the reference drone solo owner");
+    check(static_cast<bool>(droneCommand("clearAll",0)["ok"])
+          &&static_cast<int>(s["droneSoloId"])==-1&&!static_cast<bool>(s["drones"][0]["solo"])
+          &&!static_cast<bool>(s["drones"][1]["solo"]),
+          "Clear All resets the complete drone bank including solo");
+    (void)energy(8); // Let the cleared release envelope reach idle.
+    check(energy(2)==0,"Cleared drones are silent");
+    p.reset();
+    recoveryDirectory.deleteRecursively();
+    std::cout<<"PASS: native drone solo shared command/snapshot, audible isolation at 64/128, mute/loop-solo precedence, stale/invalid atomic rejection and stop/clear/prepare/project ownership\n";
+}
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
 static int droneProcessorTests(int block) {
@@ -2233,6 +2461,7 @@ static int droneProcessorTests(int block) {
         std::cerr<<"AUDIT drone user synth presets lead="<<leadEnergy<<" bright="<<brightEnergy
                  <<" maxDifference="<<maxUserDifference<<'\n';
     }
+    droneSoloProcessorTests(block);
     droneExportTests(block);
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
