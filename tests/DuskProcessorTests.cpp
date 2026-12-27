@@ -28,6 +28,13 @@ static void check(bool b, const char *why) {
         std::exit(1);
     }
 }
+// Native test access only: observe the production drone bank restore/staging
+// path without adding RPC, product controls or a second DSP path.
+struct AionDroneProcessorTestAccess {
+    static aion::DroneBank& droneBank(AionProcessor& processor) {
+        return processor.engine.droneBank();
+    }
+};
 // Native sampler foundation. Embedded here because the CMake target list is
 // protected; it exercises the same production processor and request path.
 #define AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
@@ -118,6 +125,11 @@ static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabl
             fx.delay.enabled = enabled;
             setDelayControl(fx.delay, 0, 0.02); setDelayControl(fx.delay, 1, 6);
             setDelayControl(fx.delay, 2, 12000); setDelayControl(fx.delay, 3, 0.5);
+            break;
+        case 'B':
+            fx.reverb.enabled = enabled;
+            setReverbControl(fx.reverb, 1, 0.8);
+            setReverbControl(fx.reverb, 2, 1.5);
             break;
         case 'G':
             fx.griz.enabled = enabled;
@@ -338,11 +350,87 @@ static void droneDelayCapacityTest(int block) {
     check(harness->processed.canRenderDelay(1, aion::DelaySettings{}), "Default feedback target ring is renderable");
     check(!harness->processed.canRenderDelay(1, activeSource), "Copying an exact source into a feedback target is refused");
 }
+// Native B Reverb through the shared convolution kernel: prepare-time storage,
+// audible processing, exact bypass/reset, aligned pre/post-FX stems and bounded
+// two-phase replacement staging.
+static void droneReverbBusTests(int block) {
+    using namespace aion;
+    {
+        auto harness = std::make_unique<DroneBusHarness>(block);
+        auto processed = droneBusBase(0), reference = droneBusBase(0);
+        configureDroneStage(processed[0].fx, 'B', true);
+        configureDroneStage(reference[0].fx, 'B', false);
+        processed[0].fx.revision = reference[0].fx.revision = 1;
+        harness->processed.publish(processed);
+        harness->reference.publish(reference);
+        harness->prepare(8000.0);
+        check(harness->processed.canRenderReverb(0, processed[0].fx.reverb),
+              "Prepared drone B Reverb storage is renderable");
+        double difference = 0, energy = 0;
+        harness->measure(8, difference, energy);
+        check(difference > 1e-5 && energy > 1e-6,
+              "Prepared drone B Reverb audibly processes the bus");
+        auto bypass = processed;
+        configureDroneStage(bypass[0].fx, 'B', false);
+        bypass[0].fx.revision = 2;
+        harness->processed.publish(bypass);
+        harness->measure(3, difference, energy);
+        check(difference == 0.0, "Drone B Reverb bypass returns exact dry output");
+        // Two-phase staging: a failed Reverb candidate leaves the accepted
+        // Delay candidate staged-but-not-activated and the old storage intact.
+        auto exact = processed[0].fx.delay;
+        auto small = processed[0].fx.reverb;
+        check(setDelayRepeats(exact, DelayRepeatMode::exact, 4), "Drone B fixture exact Delay");
+        check(applyReverbPreset(small, 1), "Drone B fixture small Reverb preset");
+        small.enabled = true;
+        harness->processed.injectNextReverbReplacementFailureForTest();
+        const bool delayStaged = harness->processed.stageDelayReplacement(0, exact);
+        const bool reverbStaged = harness->processed.stageReverbReplacement(0, small);
+        check(delayStaged && !reverbStaged, "Failed Reverb staging consumes its bounded failure seam");
+        check(harness->processed.delayReplacementState(0) == 5
+              && harness->processed.reverbReplacementState(0) == 0,
+              "Staged Delay is invisible while failed Reverb staging leaves no candidate");
+        harness->processed.discardDelayReplacement(0);
+        check(harness->processed.delayReplacementState(0) == 0
+              && harness->processed.canRenderReverb(0, processed[0].fx.reverb),
+              "Discarding a staged Delay preserves accepted Reverb storage");
+    }
+    {
+        // EXP ALL drone stems tap one render pass: DRY is pre-FX and WET is the
+        // actual post-FX bus, so a B Reverb tail changes only the aligned WET tap.
+        auto bank = std::make_unique<DroneBank>();
+        DroneBank::Settings settings = droneBusBase(0);
+        configureDroneStage(settings[0].fx, 'B', true);
+        settings[0].fx.revision = 1;
+        bank->messageSettings() = settings;
+        bank->publishMessageSettings();
+        bank->prepare(8000.0);
+        bank->beginBlock();
+        double dryEnergy = 0, wetEnergy = 0, dryWetDifference = 0, mixError = 0;
+        std::uint64_t frame = 0;
+        for (unsigned n = 0; n < 6u * static_cast<unsigned>(block); ++n, ++frame) {
+            float dryLeft[droneCapacity]{}, dryRight[droneCapacity]{};
+            float wetLeft[droneCapacity]{}, wetRight[droneCapacity]{};
+            const auto mix = bank->renderWithStems(frame, 1u, dryLeft, dryRight, wetLeft, wetRight);
+            dryEnergy += std::abs(dryLeft[0]) + std::abs(dryRight[0]);
+            wetEnergy += std::abs(wetLeft[0]) + std::abs(wetRight[0]);
+            dryWetDifference += std::abs(static_cast<double>(wetLeft[0]) - dryLeft[0])
+                + std::abs(static_cast<double>(wetRight[0]) - dryRight[0]);
+            mixError += std::abs(static_cast<double>(mix.left) - wetLeft[0])
+                + std::abs(static_cast<double>(mix.right) - wetRight[0]);
+        }
+        check(dryEnergy > 1e-6 && wetEnergy > 1e-6,
+              "Drone B stems contain aligned dry and wet signal");
+        check(dryWetDifference > 1e-5, "Drone B Reverb changes only the post-FX wet stem");
+        check(mixError < 1e-6, "Drone B stem wet tap matches the performed mix");
+    }
+}
 static void droneFxBusTests(int block) {
     droneFxStageTests(block);
     droneFxIsolationTests(block);
     droneFxIndependenceTests(block);
     droneDelayCapacityTest(block);
+    droneReverbBusTests(block);
 }
 // D bypass: an enabled delay must audibly change the bus, and disabling it must
 // return exactly to the dry signal (the kernel resets its runtime on bypass).
@@ -428,6 +516,12 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
             v[3]=variantA?0.8:0.1; v[5]=variantA?0.9:0.1;
             for(double x:v)values.add(x);
             order="D"; effect="delay";
+        }else if(code=='B'){
+            auto v=reverbDefaults();
+            v[0]=variantA?3.0:0.1; v[1]=variantA?0.9:0.0; v[2]=variantA?3.0:0.3;
+            v[3]=variantA?2.5:0.5; v[4]=variantA?15000:800; v[5]=variantA?0.02:0.0;
+            for(double x:v)values.add(x);
+            order="B"; effect="reverb";
         }else{
             auto v=grizDefaults();
             v[0]=variantA?20:0.1; v[1]=variantA?3:0; v[2]=variantA?1:0;
@@ -455,6 +549,22 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
         command("{\"operation\":\"drone\",\"action\":\"chainReset\",\"id\":"+id+"}");
         for(int n=0;n<4;++n)pump();
     };
+    // D/B replacement storage is adopted at the audio boundary and committed by
+    // the message owner on its next service; settle both before saving/measuring.
+    auto settleFx=[&]{
+        for(unsigned n=0;n<600;++n){
+            const auto current=snap();
+            const auto drone=current["drones"][droneId];
+            if(!static_cast<bool>(drone["delayPending"])
+                &&!static_cast<bool>(drone["reverbPending"])){
+                pump();
+                return;
+            }
+            pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,"Drone restore fixture replacement settle timeout");
+    };
     auto renderLevel=[&]{
         command("{\"operation\":\"drone\",\"action\":\"play\",\"id\":"+id+"}");
         for(int n=0;n<8;++n)pump(); // Attack and filter settle.
@@ -473,10 +583,12 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
         return level;
     };
     check(static_cast<bool>(stageEdit(true)),"Drone stage A accepted");
+    settleFx();
     juce::MemoryBlock stateA;p->getStateInformation(stateA);
     const auto levelA=renderLevel();
     flushChain();
     check(static_cast<bool>(stageEdit(false)),"Drone stage B accepted");
+    settleFx();
     const auto levelBLive=renderLevel();
     juce::MemoryBlock stateB;p->getStateInformation(stateB);
     // Each stage is judged by a metric it actually moves: EQ by level, the
@@ -492,11 +604,11 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
           "The two stage settings are audibly distinct");
     flushChain();
     p->setStateInformation(stateA.getData(),static_cast<int>(stateA.getSize()));
-    pump();
+    pump();settleFx();
     const auto levelARestored=renderLevel();
     flushChain();
     p->setStateInformation(stateB.getData(),static_cast<int>(stateB.getSize()));
-    pump();
+    pump();settleFx();
     const auto levelBRestored=renderLevel();
     const double valueARestored=metric(levelARestored), valueBRestored=metric(levelBRestored);
     std::cerr<<"AUDIT drone "<<droneId<<" stage "<<code<<" restore A="<<valueA
@@ -520,6 +632,182 @@ static void droneRestoreRevisionTest(int block) {
     droneRestoreRevisionCase(block, 19, 'Z');
     droneRestoreRevisionCase(block, 19, 'G');
     droneRestoreRevisionCase(block, 19, 'D');
+    droneRestoreRevisionCase(block, 19, 'B');
+}
+// Fresh-session B Reverb restore uses the bounded replacement handoff: success
+// adopts the saved convolution shape, while injected preparation failure keeps
+// the saved chain position but honestly disables the unrenderable effect and
+// reports refusal until a later edit restages it.
+static void droneReverbRestoreTests(int block) {
+    using namespace aion;
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-reverb-"+juce::Uuid().toString());
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto makeProcessor=[&](const char* tag){
+        auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile(tag));
+        q->setPlayConfigDetails(2,2,8000,block);
+        q->prepareToPlay(8000,block);
+        return q;
+    };
+    auto pump=[&](AionProcessor& q){audio.clear();q.processBlock(audio,midi);midi.clear();};
+    auto snapshot=[&](AionProcessor& q){return q.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto command=[&](AionProcessor& q,const char* json){
+        const auto state=snapshot(q);
+        auto r=juce::JSON::parse(json);
+        r.getDynamicObject()->setProperty("generation",state["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return q.request({r});
+    };
+    auto p=makeProcessor("author");
+    pump(*p);
+    auto reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":"B","effect":"reverb","enabled":true,"preset":"small"})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),
+          "B Reverb restore author prepares small convolution storage");
+    juce::var authored;
+    for(unsigned n=0;n<2000;++n){
+        pump(*p);
+        authored=snapshot(*p);
+        const auto& d=authored["drones"][0];
+        if(static_cast<bool>(d["chain"]["reverb"]["enabled"])
+            &&!static_cast<bool>(d["reverbPending"])
+            &&static_cast<int>(d["chain"]["reverb"]["preset"])==1)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(authored["drones"][0]["signalChain"].toString()=="B"
+          &&static_cast<bool>(authored["drones"][0]["chain"]["reverb"]["enabled"])
+          &&authored["drones"][0]["chain"]["reverb"]["room"].toString()=="small",
+          "B Reverb restore author publishes adopted small preset");
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    ReverbSettings expectedSmall{};
+    check(applyReverbPreset(expectedSmall,1),"B Reverb restore oracle small preset");
+    // Host sequence: state restore before the first audio prepare. The saved
+    // convolution shape must stay intact so prepare builds it at the real rate
+    // instead of being refused against storage that has not been installed.
+    {
+        auto prePrepare=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile("restore-before-prepare"));
+        prePrepare->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+        const auto stagedSnapshot=snapshot(*prePrepare);
+        check(stagedSnapshot["drones"][0]["signalChain"].toString()=="B"
+              &&static_cast<bool>(stagedSnapshot["drones"][0]["chain"]["reverb"]["enabled"])
+              &&static_cast<int>(stagedSnapshot["drones"][0]["chain"]["reverb"]["preset"])==1
+              &&stagedSnapshot["drones"][0]["chain"]["reverb"]["room"].toString()=="small"
+              &&!static_cast<bool>(stagedSnapshot["drones"][0]["reverbPending"])
+              &&!static_cast<bool>(stagedSnapshot["drones"][0]["reverbRestoreRefused"]),
+              "State restore before prepare keeps saved B Reverb enabled and exact");
+        prePrepare->setPlayConfigDetails(2,2,8000,block);
+        prePrepare->prepareToPlay(8000,block);
+        pump(*prePrepare);
+        const auto prepared=snapshot(*prePrepare);
+        ReverbSettings preparedReverb{};
+        check(prepared["drones"][0]["signalChain"].toString()=="B"
+              &&static_cast<bool>(prepared["drones"][0]["chain"]["reverb"]["enabled"])
+              &&!static_cast<bool>(prepared["drones"][0]["reverbPending"])
+              &&!static_cast<bool>(prepared["drones"][0]["reverbRestoreRefused"])
+              &&AionDroneProcessorTestAccess::droneBank(*prePrepare).canRenderReverb(0,expectedSmall)
+              &&AionDroneProcessorTestAccess::droneBank(*prePrepare).preparedReverbSettings(0,preparedReverb)
+              &&preparedReverb.room==ReverbRoom::small
+              &&AionDroneProcessorTestAccess::droneBank(*prePrepare).reverbReplacementState(0)==0,
+              "First prepare builds restored B Reverb storage from the saved shape");
+    }
+    // Successful fresh-session restore adopts the saved shape through a new graph.
+    auto good=makeProcessor("restore-ok");
+    pump(*good);
+    good->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump(*good);
+    juce::var restored;
+    bool adoptedGood=false;
+    for(unsigned n=0;n<2000;++n){
+        pump(*good);
+        restored=snapshot(*good);
+        const auto& d=restored["drones"][0];
+        if(static_cast<bool>(d["chain"]["reverb"]["enabled"])
+            &&!static_cast<bool>(d["reverbPending"])
+            &&!static_cast<bool>(d["reverbRestoreRefused"])
+            &&static_cast<int>(d["chain"]["reverb"]["preset"])==1
+            &&d["chain"]["reverb"]["room"].toString()=="small"){
+            adoptedGood=true;break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(adoptedGood
+          &&AionDroneProcessorTestAccess::droneBank(*good).canRenderReverb(0,expectedSmall)
+          &&AionDroneProcessorTestAccess::droneBank(*good).reverbReplacementState(0)==0,
+          "Fresh-session B Reverb restore adopts saved convolution shape");
+    // Failed staging keeps the chain order, surfaces refusal and never claims
+    // an enabled effect this audio generation cannot render.
+    auto bad=makeProcessor("restore-failed");
+    pump(*bad);
+    AionDroneProcessorTestAccess::droneBank(*bad).injectNextReverbReplacementFailureForTest();
+    bad->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump(*bad);
+    const auto failed=snapshot(*bad);
+    check(failed["drones"][0]["signalChain"].toString()=="B"
+          &&!static_cast<bool>(failed["drones"][0]["chain"]["reverb"]["enabled"])
+          &&static_cast<bool>(failed["drones"][0]["reverbRestoreRefused"])
+          &&!static_cast<bool>(failed["drones"][0]["reverbPending"])
+          &&AionDroneProcessorTestAccess::droneBank(*bad).reverbReplacementState(0)==0,
+          "Failed restored B Reverb stays honestly disabled with refusal status");
+    // A later valid live edit retires the refusal and adopts prepared storage.
+    reply=command(*bad,R"({"operation":"drone","action":"chainSet","id":0,"effect":"reverb","enabled":true,"preset":"small"})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),
+          "Recovered B Reverb edit restages convolution storage");
+    pump(*bad);
+    const auto recovered=snapshot(*bad);
+    check(static_cast<bool>(recovered["drones"][0]["chain"]["reverb"]["enabled"])
+          &&!static_cast<bool>(recovered["drones"][0]["reverbRestoreRefused"])
+          &&!static_cast<bool>(recovered["drones"][0]["reverbPending"])
+          &&AionDroneProcessorTestAccess::droneBank(*bad).canRenderReverb(0,expectedSmall),
+          "Recovered B Reverb edit adopts storage and clears refusal");
+    // Two restored drones needing replacement B storage promote through the
+    // bounded single-flight deferred queue and both finish enabled on their
+    // prepared convolution graphs.
+    {
+        auto settle=[&](AionProcessor& q,unsigned count)->juce::var{
+            for(unsigned n=0;n<2000;++n){
+                pump(q);
+                auto state=snapshot(q);
+                bool ready=true;
+                for(unsigned d=0;d<count;++d)
+                    ready=ready&&static_cast<bool>(state["drones"][d]["chain"]["reverb"]["enabled"])
+                        &&!static_cast<bool>(state["drones"][d]["reverbPending"])
+                        &&!static_cast<bool>(state["drones"][d]["reverbRestoreRefused"]);
+                if(ready)return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(false,"Multi-drone B Reverb replacement settle timeout");
+            return {};
+        };
+        auto author=makeProcessor("multi-author");
+        pump(*author);
+        auto multiReply=command(*author,R"({"operation":"drone","action":"chainSet","id":0,"order":"B","effect":"reverb","enabled":true,"preset":"small"})");
+        check(static_cast<bool>(multiReply["ok"]),"Multi-drone author accepts drone 0 B");
+        (void)settle(*author,1);
+        multiReply=command(*author,R"({"operation":"drone","action":"chainSet","id":1,"order":"B","effect":"reverb","enabled":true,"preset":"small"})");
+        check(static_cast<bool>(multiReply["ok"]),"Multi-drone author accepts drone 1 B");
+        (void)settle(*author,2);
+        juce::MemoryBlock multiSaved;
+        author->getStateInformation(multiSaved);
+        auto restoredProcessor=makeProcessor("multi-restore");
+        pump(*restoredProcessor);
+        restoredProcessor->setStateInformation(multiSaved.getData(),static_cast<int>(multiSaved.getSize()));
+        pump(*restoredProcessor);
+        const auto bothRestored=settle(*restoredProcessor,2);
+        check(static_cast<bool>(bothRestored["drones"][0]["chain"]["reverb"]["enabled"])
+              &&static_cast<bool>(bothRestored["drones"][1]["chain"]["reverb"]["enabled"])
+              &&AionDroneProcessorTestAccess::droneBank(*restoredProcessor).canRenderReverb(0,expectedSmall)
+              &&AionDroneProcessorTestAccess::droneBank(*restoredProcessor).canRenderReverb(1,expectedSmall)
+              &&AionDroneProcessorTestAccess::droneBank(*restoredProcessor).reverbReplacementState(0)==0
+              &&AionDroneProcessorTestAccess::droneBank(*restoredProcessor).reverbReplacementState(1)==0,
+              "Two restored B Reverbs finish enabled through the deferred replacement queue");
+    }
+    recoveryDirectory.deleteRecursively();
 }
 struct DroneExportPickerState {
     struct Choice {juce::String filename;std::function<void(juce::File)> complete;};
@@ -720,6 +1008,46 @@ static void droneExportTests(int block){
     const auto alternateWetFile=readDroneExportFile(tempDir.getChildFile("Alternate_Export.wav"));
     check(alternateDryFile==dryBytes&&alternateDryFile==alternateDry,"chain edit preserves exact dry WAV bytes");
     check(alternateWetFile==alternateWet&&alternateWetFile!=wetBytes,"chain edit updates wet WAV bytes from native FX");
+    // Native B Reverb on the export path: pre-FX DRY bytes stay identical while
+    // the aligned post-FX WET matches the independent convolved oracle.
+    auto reverbReply=command(R"({"operation":"drone","action":"chainSet","id":0,"order":"QB","effect":"reverb","enabled":true,"preset":"hall"})");
+    check(static_cast<bool>(reverbReply["ok"]),"drone export reverb chain accepted");
+    for(unsigned n=0;n<2000;++n){
+        pump();
+        const auto current=snap();
+        const auto& drone=current["drones"][0];
+        if(static_cast<bool>(drone["chain"]["reverb"]["enabled"])
+            &&!static_cast<bool>(drone["reverbPending"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    pump();
+    s=snap();
+    check(s["drones"][0]["signalChain"].toString()=="QB"
+          &&static_cast<bool>(s["drones"][0]["chain"]["reverb"]["enabled"])
+          &&static_cast<int>(s["drones"][0]["chain"]["reverb"]["preset"])==5
+          &&!static_cast<bool>(s["drones"][0]["reverbPending"]),
+          "drone export B reverb storage adopts and publishes before export");
+    DroneRenderSettings reverbExpected=alternate;
+    reverbExpected.fx.chain=normalizedSignalChain("QB");
+    reverbExpected.fx.reverb.enabled=true;
+    check(applyReverbPreset(reverbExpected.fx.reverb,5),"drone export B reverb oracle preset");
+    std::vector<std::uint8_t> reverbDry,reverbWet;
+    renderDroneExportOracle(reverbExpected,0,8000.0,bpm,frames,reverbDry,reverbWet);
+    check(reverbDry==dryBytes&&reverbWet!=alternateWet&&reverbWet!=reverbDry,
+          "drone B reverb export oracle keeps DRY and separates aligned WET");
+    check(static_cast<bool>(p->request({exportRequest(0,"Reverb_Export.wav")})["ok"]),"reverb chain export admitted");
+    auto reverbChoice=waitChoice("reverb chain chooser timeout");
+    reverbChoice.complete(tempDir.getChildFile("Reverb_Export.wav"));
+    check(waitExportDone("reverb chain export timeout")["exportStatus"].toString()=="WAV saved","reverb chain export saved");
+    const auto reverbDryFile=readDroneExportFile(tempDir.getChildFile("Reverb_Export.dry.wav"));
+    const auto reverbWetFile=readDroneExportFile(tempDir.getChildFile("Reverb_Export.wav"));
+    check(reverbDryFile==dryBytes&&reverbDryFile==reverbDry,
+          "B Reverb chain edit preserves exact pre-FX dry WAV bytes");
+    check(reverbWetFile==reverbWet&&reverbWetFile!=alternateWet,
+          "B Reverb chain edit updates wet WAV bytes from the native convolution kernel");
+    check(static_cast<bool>(setEqGain(-12.0)["ok"]),"drone export restores alternate EQ after B Reverb");
+    const auto reverbDisable=command(R"({"operation":"drone","action":"chainSet","id":0,"effect":"reverb","enabled":false})");
+    check(static_cast<bool>(reverbDisable["ok"]),"drone export retires B Reverb after oracle checks");
     s=snap();
     // Request fence and filename validation reject atomically before a worker or
     // chooser can start.
@@ -1280,6 +1608,82 @@ static int droneProcessorTests(int block) {
     reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"delay","repeatMode":"feedback","repeatCount":1})");
     check(static_cast<bool>(reply["ok"]),"Feedback ring restored for later checks");
     pump();
+    // Native B Reverb on the same CLI/state path: prepare-time convolution
+    // storage adoption, named/manual/reset state, mask, bypass and rejection.
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"order":"GDB","effect":"reverb","enabled":true,"preset":"hall"})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"])&&chainOrder(1)=="GD",
+          "Drone B prepares convolution storage before publishing enabled Hall");
+    check(static_cast<bool>(droneState(1)["reverbPending"])&&!static_cast<bool>(droneState(1)["delayPending"]),
+          "Pending B replacement is reported without a false Delay pending");
+    const auto beforeReverbOperations=operations;
+    watching=true;pump();watching=false;
+    check(operations==beforeReverbOperations,"Zero callback allocation/free during B reverb replacement");
+    command(R"({"operation":"drone","action":"chainGet","id":1})");
+    check(chainOrder(1)=="GDB","Drone B enters its existing chain position after adoption");
+    const auto reverbState=droneState(1)["chain"]["reverb"];
+    aion::ReverbSettings expectedHall{};
+    aion::applyReverbPreset(expectedHall,5);
+    check(static_cast<bool>(reverbState["enabled"])&&static_cast<int>(reverbState["preset"])==5
+          &&reverbState["room"].toString()=="hall"&&reverbState["engine"].toString()=="convolution",
+          "Drone B Hall keeps preset identity, room and convolution engine");
+    for(unsigned i=0;i<aion::reverbDefaults().size();++i)
+        check(std::abs(double(reverbState["values"][i])-expectedHall.values[i])<1e-9,
+              "Drone B Hall values match shared ReverbSettings preset");
+    check((static_cast<int>(droneState(1)["fxMask"])&(1<<('B'-'A')))!=0,"Drone FX mask reflects B");
+    check(!static_cast<bool>(droneState(1)["reverbPending"]),"Adopted B replacement retires pending flag");
+    // Live control edits keep the prepared shape: no replacement is queued and
+    // the named identity clears while the Hall room is preserved.
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","values":[1,0.4,2.5,1.8,5300,0.02]})");
+    check(static_cast<bool>(reply["ok"])&&!static_cast<bool>(reply["queued"]),
+          "Drone B live control edit applies on prepared convolution shape");
+    const auto manualReverb=droneState(1)["chain"]["reverb"];
+    check(static_cast<int>(manualReverb["preset"])==0&&manualReverb["room"].toString()=="hall"
+          &&std::abs(double(manualReverb["values"][4])-5300.0)<1e-9,
+          "Manual B edit clears preset identity and keeps Hall room");
+    // Explicit engine restriction and malformed preset reject atomically.
+    const auto beforeBReject=droneState(1);
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","engine":"machine"})");
+    check(!static_cast<bool>(reply["ok"])&&juce::JSON::toString(beforeBReject,false)==juce::JSON::toString(droneState(1),false),
+          "Machine Reverb engine rejects for drones without mutation");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","preset":"No Such Room"})");
+    check(!static_cast<bool>(reply["ok"])&&juce::JSON::toString(beforeBReject,false)==juce::JSON::toString(droneState(1),false),
+          "Unknown drone Reverb preset rejects atomically");
+    // Injected staging failure rejects an otherwise valid shape edit without
+    // touching the accepted chain, pending flags or installed convolution graph.
+    const auto beforeBFailure=droneState(1);
+    AionDroneProcessorTestAccess::droneBank(*p).injectNextReverbReplacementFailureForTest();
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","preset":"small"})");
+    check(!static_cast<bool>(reply["ok"])&&juce::JSON::toString(beforeBFailure,false)==juce::JSON::toString(droneState(1),false)
+          &&!static_cast<bool>(droneState(1)["reverbPending"])
+          &&AionDroneProcessorTestAccess::droneBank(*p).reverbReplacementState(1)==0,
+          "Failed B replacement staging rejects atomically");
+    // Reset restores studio defaults and, because the prepared Hall shape no
+    // longer matches, prepares/adopts a fresh small graph while staying enabled.
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","reset":true})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),"Drone B reset prepares studio shape");
+    pump();
+    command(R"({"operation":"drone","action":"chainGet","id":1})");
+    const auto resetReverb=droneState(1)["chain"]["reverb"];
+    check(static_cast<bool>(resetReverb["enabled"])&&static_cast<int>(resetReverb["preset"])==0
+          &&resetReverb["room"].toString()=="studio"
+          &&std::abs(double(resetReverb["values"][2])-1.2)<1e-9
+          &&std::abs(double(resetReverb["values"][3])-1.8)<1e-9,
+          "Drone B reset adopts studio defaults while preserving enabled");
+    // Bypass is exact and immediate on the prepared shape; re-enable uses it.
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","enabled":false})");
+    check(static_cast<bool>(reply["ok"])&&!static_cast<bool>(reply["queued"])
+          &&!static_cast<bool>(droneState(1)["chain"]["reverb"]["enabled"]),
+          "Drone B live disable applies immediately on prepared storage");
+    reply=command(R"({"operation":"drone","action":"chainSet","id":1,"effect":"reverb","enabled":true})");
+    check(static_cast<bool>(reply["ok"])&&!static_cast<bool>(reply["queued"])
+          &&static_cast<bool>(droneState(1)["chain"]["reverb"]["enabled"]),
+          "Drone B live enable applies immediately on prepared storage");
+    // Further audio rendering with B active stays allocation-free on the callback.
+    {
+        const auto beforeActiveCallback=operations;
+        watching=true;pump();watching=false;
+        check(operations==beforeActiveCallback,"Drone B active render has zero callback allocation/free");
+    }
     // Audible native playback through the production Engine. The reference
     // transport arms a dynamically synced drone until the next master-grid
     // boundary, so prove armed silence first and audible playing after it.
@@ -1447,6 +1851,7 @@ static int droneProcessorTests(int block) {
     droneFxBusTests(block);
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
+    droneReverbRestoreTests(block);
     // Shared chain-preset recall through the production drone command path:
     // factory names, stable user IDs, revision fences, unsupported positions,
     // saved-state persistence and unchanged order-only audio.
@@ -1501,14 +1906,14 @@ static int droneProcessorTests(int block) {
         check(effectSettings(0)==baselineSettings,"Factory drone chain preset preserves all effect settings");
         presetReply=dronePreset("chainPreset",[](juce::DynamicObject& o){o.setProperty("preset","Vocal Air");});
         check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="CQATFODBVKZG",
-              "Factory drone chain preset preserves unsupported A/B/V positions");
+              "Factory drone chain preset preserves supported B and unsupported A/V positions");
         check(effectSettings(0)==baselineSettings,"Factory preset with unsupported letters keeps effect settings");
         presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",samePresetId);});
         check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="QCG","User chain preset recalls by stable ID");
         check(effectSettings(0)==baselineSettings,"User stable-ID recall preserves all effect settings");
         presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",unsupportedPresetId);});
         check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="BQ",
-              "User chain preset preserves unsupported B position");
+              "User chain preset preserves supported B position");
         check(effectSettings(0)==baselineSettings,"User preset with unsupported position keeps effect settings");
         const auto beforePresetReject=droneState(0);
         const auto currentRevision=revisionOf();
@@ -1554,13 +1959,13 @@ static int droneProcessorTests(int block) {
         check(juce::JSON::toString(presetsBeforeSave,false)==juce::JSON::toString(snap()["mixer"]["chainPresets"],false),
               "User chain preset catalog survives host reload exactly");
         check(orderOf(0)=="BQ"&&effectSettings(0)==baselineSettings,
-              "Reload keeps unsupported chain positions and unchanged effect settings");
+              "Reload keeps B chain position and unchanged effect settings");
         presetReply=dronePreset("chainPresetById",[&](juce::DynamicObject& o){o.setProperty("presetId",unsupportedPresetId);});
         check(static_cast<bool>(presetReply["ok"])&&orderOf(0)=="BQ",
               "Reloaded user chain preset still recalls by stable ID");
         // Compare real 64/128-sample production output across a baseline chain,
-        // factory recall, and user ID recall that adds only an unsupported B
-        // metadata position. All three use the same EQ route and must be exact.
+        // factory recall, and user ID recall that adds a bypassed B position
+        // while keeping the same EQ route. All three must be exact.
         command(R"({"operation":"drone","action":"chainReset","id":0})");
         check(static_cast<bool>(strongEqEdit(0)),"Drone audio baseline EQ after chain preset reset");
         command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
@@ -1621,7 +2026,7 @@ static int droneProcessorTests(int block) {
         double pcmEnergy=0;for(const float value:basePcm)pcmEnergy+=std::abs(static_cast<double>(value));
         check(pcmEnergy>1e-6,"Drone chain preset PCM fixture is audible");
         check(samePcm(basePcm,factoryPcm),"Factory drone chain preset keeps order-only PCM unchanged");
-        check(samePcm(basePcm,userPcm),"User drone chain preset preserves unsupported position with unchanged PCM");
+        check(samePcm(basePcm,userPcm),"User drone chain preset preserves bypassed B position with unchanged PCM");
     }
     // Explicit saved master values survive a reload; only the fresh default moved.
     {

@@ -2521,9 +2521,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return send({ action: 'solo', id, generation: snapshot.generation, expiresAt: Date.now() + 3000 });
             };
             // Drone targets provision the SAME regular panels as loop/input FX.
-            const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFKZG'.includes(meta.letter))
+            const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFBKZG'.includes(meta.letter))
                 .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
             const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
+            const droneReverbPresetNames = ['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'];
             // Native drone WAV export: one wet destination plus its dry sibling.
             const droneExportFilename=(drone,now)=>{
                 const number=Number(drone?.id??0)+1;
@@ -2586,7 +2587,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             const droneFxEntry = (chain,meta) => 'TOF'.includes(meta.letter)
                 ? chain?.drives?.[{T:0,O:1,F:2}[meta.letter]] : chain?.[meta.key === 'eq' ? 'equalizer' : meta.key];
-            const droneFxSchema = meta => window.AionEffectUiSchemas?.[{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter] || meta.key];
+            const droneFxSchema = meta => {
+                if(!meta)return null;
+                if(meta.letter==='B')return {names:['volume','mix','duration','decay','damp','predelay'],presets:droneReverbPresetNames};
+                return window.AionEffectUiSchemas?.[{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter] || meta.key];
+            };
             const droneFxIndex=(schema,position,length)=>{
                 if(!schema||!Array.isArray(schema.names)||position<0||position>=schema.names.length)return -1;
                 const index=Array.isArray(schema.indices)?schema.indices[position]:position;
@@ -2614,9 +2619,18 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     else if(action==='reset')request.reset=true;
                     else if(action==='preset'){
                         if(!schema||!Array.isArray(schema.presets))throw Error('Drone effect controls are not ready');
-                        const index=schema.presets.indexOf(data.preset);
-                        if(index<0)throw Error('Unknown drone effect preset');
-                        request.preset=index+1;
+                        if(meta.letter==='B'){
+                            const name=String(data.preset??'');
+                            if(!schema.presets.includes(name))throw Error('Unknown drone reverb preset');
+                            request.preset=name;
+                        }else{
+                            const index=schema.presets.indexOf(data.preset);
+                            if(index<0)throw Error('Unknown drone effect preset');
+                            request.preset=index+1;
+                        }
+                    }else if(action==='engine'){
+                        if(String(data.engine)!=='convolution')throw Error('Drone reverb supports convolution engine only');
+                        request.engine='convolution';
                     }else if(action==='repeats'){
                         request.repeatMode=data.repeatMode;request.repeatCount=data.repeatCount;
                     }else{
@@ -2953,7 +2967,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const droneFxTarget=(id,meta,mount)=>({
                 kind:'drone',key:meta.key,document,mount,id:name=>`native-drone-${id}-${meta.letter}-${name}`,
                 variant:{name:{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter],code:meta.letter,color:meta.color},
-                capabilities:{presets:true,exactRepeats:true},
+                capabilities:{presets:true,exactRepeats:true,machineEngine:false},
                 identity:s=>`${s?.generation}:${id}`,
                 label:()=>`${current(id)?.name||`Drone ${id+1}`} — ${meta.name} (${meta.letter})`,
                 state:()=>{
@@ -2961,8 +2975,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     if(!entry||!schema||!Array.isArray(schema.names)||!Array.isArray(entry.values))return null;
                     const values=Object.fromEntries(schema.names.map((name,position)=>{
                         const index=droneFxIndex(schema,position,entry.values.length);
-                        return [name,index<0?0:entry.values[index]];
+                        return [name,index<0?0:Number(entry.values[index])];
                     }));
+                    if(meta.letter==='B'){
+                        const presetIndex=Number(entry.preset??0);
+                        return {enabled:!!entry.enabled,engine:'convolution',room:entry.room??'studio',
+                            preset:presetIndex>0?droneReverbPresetNames[presetIndex-1]||'':'',values,plate:{}};
+                    }
                     return {...entry,preset:Array.isArray(schema.presets)?schema.presets[entry.preset-1]||'':'',values};
                 },
                 ready:s=>!!s?.audioReady,

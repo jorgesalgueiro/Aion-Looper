@@ -597,6 +597,7 @@ private:
     friend struct AionReverbStateTestAccess;
     friend struct AionLoadProcessorTestAccess;
  friend struct AionSamplerProcessorTestAccess; // Native test access only; no RPC or product control.
+    friend struct AionDroneProcessorTestAccess; // Native test access only; no RPC or product control.
     OutputLatencyReader outputLatencyReader; // Never invoked in processBlock or IPC.
     ProcessorClockReader processorClockReader=nullptr;
     aion::DeviceCallbackBinding* controlledDeviceClockOwner=nullptr; // Immutable controlled IO seam; never IPC.
@@ -1572,23 +1573,32 @@ private:
     static bool readDrives(const juce::ValueTree&,DriveBanks&);
     // Native drone session (message-owned, guarded by midiSettingsMutex).
     DroneSession droneSession;
-    // Drones whose restored D repeat mode/count could not be rendered by this
-    // session's prepared ring and were refused. Bit id, message-owned, never saved.
-    std::uint32_t droneDelayRestoreRefused=0;
-    // Deferred complete FX edit waiting for the audio owner to adopt a freshly
-    // prepared D ring. Message-owned under midiSettingsMutex.
-    struct PendingDroneDelay { bool active=false; aion::DroneFxSettings fx{}; };
-    std::array<PendingDroneDelay,aion::droneCapacity> pendingDroneDelay{};
-    // Restored exact D settings still waiting for the single bounded candidate.
+    // Drones whose restored D repeat mode/count or B Reverb shape could not be
+    // rendered by this session's prepared storage and were refused. Bit id,
+    // message-owned, never saved.
+    std::uint32_t droneDelayRestoreRefused=0, droneReverbRestoreRefused=0;
+    // Deferred complete FX edit waiting for the audio owner to adopt freshly
+    // prepared D ring / B Reverb candidate(s). Message-owned under midiSettingsMutex.
+    struct PendingDroneFx {
+        bool active=false;
+        aion::DroneFxSettings desired{};
+        bool waitingDelay=false, waitingReverb=false;
+    };
+    std::array<PendingDroneFx,aion::droneCapacity> pendingDroneFx{};
+    // Restored D/B settings still waiting for the single pending drone slot.
     // Queued by the restore, then promoted one at a time as each candidate
     // commits. Message-owned under midiSettingsMutex and never saved.
-    std::array<PendingDroneDelay,aion::droneCapacity> deferredDroneDelay{};
+    struct DeferredDroneFx {
+        bool active=false, delay=false, reverb=false;
+        aion::DroneFxSettings desired{};
+    };
+    std::array<DeferredDroneFx,aion::droneCapacity> deferredDroneFx{};
     // Fast message-side check so the 25ms timer only takes the settings mutex
-    // while a D handoff is actually outstanding.
-    std::atomic<bool> droneDelayServicePending{false};
-    void serviceDroneDelayReplacements();
-    void discardDroneDelayReplacements();
-    bool prepareDeferredDroneDelay();
+    // while a D/B handoff is actually outstanding.
+    std::atomic<bool> droneFxServicePending{false};
+    void serviceDroneFxReplacements();
+    void discardDroneFxReplacements();
+    bool prepareDeferredDroneFx();
     std::uint64_t droneRandomSeed=0x2545f4914f6cdd1dull;
     void publishDroneSettings();
     void droneSnapshot(juce::DynamicObject&);
@@ -1597,7 +1607,7 @@ private:
     static bool readDrones(const juce::ValueTree&,DroneSession&);
     static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
     static void assignDroneParamRevisions(DroneSession&,std::uint32_t baseRevision);
-    std::uint32_t reconcileRestoredDroneDelays(DroneSession&);
+    void reconcileRestoredDroneEffects(DroneSession&);
     // Native sampler foundation (message-owned, guarded by midiSettingsMutex).
     SamplerSession samplerSession;
     // Last SamplerBank prepare generation the message owner synchronised with,

@@ -24,6 +24,9 @@
 #include "Equalizer.h"
 #include "Griz.h"
 #include "GrizSettings.h"
+#include "Reverb.h"
+#include "ReverbImpulse.h"
+#include "ReverbSettings.h"
 #include "SignalChain.h"
 #include "ZigZ.h"
 #include "ZigZSettings.h"
@@ -64,14 +67,15 @@ inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::mu
 // Per-drone effect chain. It reuses the loop effect settings/kernels, but owns
 // its own bounded state so a drone chain can never touch a loop track's FX.
 // The chain order is the same append-only SignalChain routing text; letters
-// whose native kernel is not yet wired for drones (B reverb, A arp, V/AFX)
-// keep their position as metadata, exactly like unported loop codes.
+// whose native kernel is not yet wired for drones (A arp, V/AFX) keep their
+// position as metadata, exactly like unported loop codes.
 struct DroneFxSettings {
     SignalChain chain{{}, 0}; // Empty is exact bypass.
     EqSettings equalizer{};
     CompressorSettings compressor{};
     DriveBank drives = defaultDriveBank();
     DelaySettings delay{};
+    ReverbSettings reverb{};
     DuskSettings dusk{};
     ZigZSettings zigZ{};
     GrizSettings griz{};
@@ -85,8 +89,10 @@ inline bool validDroneFxSettings(const DroneFxSettings& fx) noexcept {
     if (fx.chain.size && !validSignalChain(fx.chain)) return false;
     for (unsigned i = 0; i < fx.chain.codes.size(); ++i)
         if (i >= fx.chain.size && fx.chain.codes[i]) return false;
+    if (fx.reverb.engine != ReverbEngine::convolution) return false;
     return validEqSettings(fx.equalizer) && validCompressorSettings(fx.compressor)
         && validDriveBank(fx.drives) && validDelaySettings(fx.delay)
+        && validReverbSettings(fx.reverb)
         && validDuskSettings(fx.dusk) && validZigZSettings(fx.zigZ)
         && validGrizSettings(fx.griz);
 }
@@ -490,16 +496,19 @@ public:
         bool operator==(const Settings&) const noexcept = default;
     };
     DroneBank() = default;
-    ~DroneBank() { discardDelayReplacements(); }
+    ~DroneBank() { discardDelayReplacements(); discardReverbReplacements(); }
     void prepare(double sampleRate) noexcept {
         // A fresh prepare is the new storage authority: retire any candidate or
-        // adopted ring left from an unfinished live replacement first.
+        // adopted ring/graph left from an unfinished live replacement first.
         discardDelayReplacements();
+        discardReverbReplacements();
         rate = sampleRate > 0 ? sampleRate : 48000.0;
         reset();
         prepareFx();
+        storagePrepared = true;
     }
     void reset() noexcept {
+        storagePrepared = false;
         voices.fill({});
         tracks.fill({});
         serialCounter = 0;
@@ -520,9 +529,11 @@ public:
             runtime.compressor.reset();
             for (auto& drive : runtime.drives) drive.reset();
             runtime.delay.reset();
+            runtime.reverb.reset();
             runtime.dusk.reset();
             runtime.zigZ.reset();
             runtime.griz.reset();
+            runtime.reverbActive = false;
             runtime.revision = 0xffffffffu;
             runtime.appliedChain = SignalChain{{}, 0};
             runtime.muted = false;
@@ -538,6 +549,7 @@ public:
     // Audio owner only, once per callback before the first render().
     void beginBlock() noexcept {
         serviceDelayReplacements();
+        serviceReverbReplacements();
         const Settings& next = snapshot.read();
         blockSettings = next;
         blockSoloId = next.soloId >= 0 && next.soloId < static_cast<int>(droneCapacity) ? next.soloId : -1;
@@ -599,15 +611,22 @@ public:
         out = preparedDelay[drone];
         return true;
     }
-    // Message owner only. Build one complete D ring off audio for a mode/count
-    // the installed ring cannot render. Returns false when a candidate is
-    // already in flight for this drone or preparation fails; the published ring
-    // and mirror are then untouched.
-    bool prepareDelayReplacement(unsigned drone, const DelaySettings& settings) noexcept {
+    unsigned delayReplacementState(unsigned drone) const noexcept {
+        return drone < droneCapacity ? delayReplacements[drone].state.load(std::memory_order_acquire) : 0;
+    }
+    unsigned reverbReplacementState(unsigned drone) const noexcept {
+        return drone < droneCapacity ? reverbReplacements[drone].state.load(std::memory_order_acquire) : 0;
+    }
+    // Message owner only. Two-phase preparation: staging builds a candidate the
+    // audio owner cannot see (state 5); activation publishes it (state 1). Both
+    // Delay and Reverb can be staged before either is activated so a failed
+    // second candidate never exposes a rejected first one to the audio boundary.
+    bool stageDelayReplacement(unsigned drone, const DelaySettings& settings) noexcept {
         if (drone >= droneCapacity) return false;
         auto& slot = delayReplacements[drone];
         if (slot.state.load(std::memory_order_acquire) != 0) return false;
-        if (replacementCount >= maxPendingDelayReplacements) return false;
+        if (replacementCount >= maxPendingReplacements) return false;
+        if (delayReplacementFailureForTest) { delayReplacementFailureForTest = false; return false; }
         auto* candidate = new (std::nothrow) Delay;
         if (!candidate) return false;
         // Storage size depends on sample rate and repeat count, not tempo. The
@@ -616,10 +635,29 @@ public:
         if (!candidate->prepare(rate, settings, 120.0)) { delete candidate; return false; }
         slot.target = settings;
         slot.candidate = candidate;
-        slot.state.store(1, std::memory_order_release);
+        slot.state.store(5, std::memory_order_release);
         ++replacementCount;
         return true;
     }
+    bool activateDelayReplacement(unsigned drone) noexcept {
+        if (drone >= droneCapacity) return false;
+        auto& slot = delayReplacements[drone];
+        unsigned expected = 5;
+        return slot.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire);
+    }
+    // Build one complete D ring off audio for a mode/count the installed ring
+    // cannot render. Returns false when a candidate is already in flight for this
+    // drone or preparation fails; the published ring and mirror are untouched.
+    bool prepareDelayReplacement(unsigned drone, const DelaySettings& settings) noexcept {
+        if (!stageDelayReplacement(drone, settings)) return false;
+        if (activateDelayReplacement(drone)) return true;
+        discardDelayReplacement(drone);
+        return false;
+    }
+    // Native test-only deterministic failure seams; message owner only.
+    void injectNextDelayReplacementFailureForTest() noexcept { delayReplacementFailureForTest = true; }
+    void injectNextReverbReplacementFailureForTest() noexcept { reverbReplacementFailureForTest = true; }
     // Message owner only. True once the audio owner adopted the candidate.
     bool delayReplacementRetired(unsigned drone) const noexcept {
         return drone < droneCapacity && delayReplacements[drone].state.load(std::memory_order_acquire) == 3;
@@ -640,38 +678,135 @@ public:
         delete previous;
         return true;
     }
+    void discardDelayReplacement(unsigned drone) noexcept {
+        if (drone >= droneCapacity) return;
+        auto& slot = delayReplacements[drone];
+        for (;;) {
+            const unsigned state = slot.state.load(std::memory_order_acquire);
+            if (state == 0) break;
+            if (state == 2 || state == 4) { std::this_thread::yield(); continue; }
+            if (state == 1 || state == 5) {
+                unsigned expected = state;
+                if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+                delete slot.candidate;
+                slot.candidate = nullptr;
+                slot.target = {};
+                if (replacementCount) --replacementCount;
+                slot.state.store(0, std::memory_order_release);
+                break;
+            }
+            Delay* previous = slot.candidate;
+            slot.candidate = nullptr;
+            preparedDelay[drone] = slot.target;
+            preparedDelayValid[drone] = true;
+            if (replacementCount) --replacementCount;
+            slot.state.store(0, std::memory_order_release);
+            delete previous;
+            break;
+        }
+    }
     // Message/prepare owner only. Cancel an unadopted candidate or retire an
     // adopted one. An adoption already in progress is bounded and completes
     // before the slot is reclaimed.
     void discardDelayReplacements() noexcept {
-        for (unsigned drone = 0; drone < droneCapacity; ++drone) {
-            auto& slot = delayReplacements[drone];
-            for (;;) {
-                const unsigned state = slot.state.load(std::memory_order_acquire);
-                if (state == 0) break;
-                if (state == 2) { std::this_thread::yield(); continue; }
-                if (state == 1) {
-                    unsigned expected = 1;
-                    if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
-                    delete slot.candidate;
-                    slot.candidate = nullptr;
-                    slot.target = {};
-                    if (replacementCount) --replacementCount;
-                    slot.state.store(0, std::memory_order_release);
-                    break;
-                }
-                if (state == 3) {
-                    Delay* previous = slot.candidate;
-                    slot.candidate = nullptr;
-                    preparedDelay[drone] = slot.target;
-                    preparedDelayValid[drone] = true;
-                    if (replacementCount) --replacementCount;
-                    slot.state.store(0, std::memory_order_release);
-                    delete previous;
-                    break;
-                }
-            }
+        for (unsigned drone = 0; drone < droneCapacity; ++drone) discardDelayReplacement(drone);
+    }
+    // Message owner only. Prepared convolution graph mirror and two-phase
+    // replacement handoff. Reverb shape (duration/decay) changes need a fresh
+    // graph; live controls (volume/mix/damp/predelay) update the active graph.
+    bool effectsStoragePrepared() const noexcept { return storagePrepared; }
+    bool reverbStorageReady(unsigned drone) const noexcept {
+        return drone < droneCapacity && preparedReverbValid[drone];
+    }
+    bool canRenderReverb(unsigned drone, const ReverbSettings& settings) const noexcept {
+        if (drone >= droneCapacity || !preparedReverbValid[drone]) return false;
+        if (settings.engine != ReverbEngine::convolution) return false;
+        const auto& prepared = preparedReverb[drone];
+        return prepared.engine == ReverbEngine::convolution
+            && prepared.values[2] == settings.values[2] && prepared.values[3] == settings.values[3];
+    }
+    bool preparedReverbSettings(unsigned drone, ReverbSettings& out) const noexcept {
+        if (drone >= droneCapacity || !preparedReverbValid[drone]) return false;
+        out = preparedReverb[drone];
+        return true;
+    }
+    bool stageReverbReplacement(unsigned drone, const ReverbSettings& settings) noexcept {
+        if (drone >= droneCapacity || !validReverbSettings(settings)
+            || settings.engine != ReverbEngine::convolution) return false;
+        auto& slot = reverbReplacements[drone];
+        if (slot.state.load(std::memory_order_acquire) != 0) return false;
+        if (replacementCount >= maxPendingReplacements) return false;
+        if (reverbReplacementFailureForTest) { reverbReplacementFailureForTest = false; return false; }
+        auto* candidate = new (std::nothrow) Reverb;
+        if (!candidate) return false;
+        ReverbImpulse impulse;
+        if (!impulse.prepare(rate, settings, 0)
+            || !candidate->prepare(rate, settings, impulse.channel(0), impulse.channel(1))) {
+            delete candidate;
+            return false;
         }
+        slot.target = settings;
+        slot.candidate = candidate;
+        slot.state.store(5, std::memory_order_release);
+        ++replacementCount;
+        return true;
+    }
+    bool activateReverbReplacement(unsigned drone) noexcept {
+        if (drone >= droneCapacity) return false;
+        auto& slot = reverbReplacements[drone];
+        unsigned expected = 5;
+        return slot.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire);
+    }
+    bool prepareReverbReplacement(unsigned drone, const ReverbSettings& settings) noexcept {
+        if (!stageReverbReplacement(drone, settings)) return false;
+        if (activateReverbReplacement(drone)) return true;
+        discardReverbReplacement(drone);
+        return false;
+    }
+    bool commitReverbReplacement(unsigned drone, ReverbSettings& out) noexcept {
+        if (drone >= droneCapacity) return false;
+        auto& slot = reverbReplacements[drone];
+        if (slot.state.load(std::memory_order_acquire) != 3) return false;
+        Reverb* previous = slot.candidate;
+        slot.candidate = nullptr;
+        out = slot.target;
+        slot.state.store(0, std::memory_order_release);
+        preparedReverb[drone] = out;
+        preparedReverbValid[drone] = true;
+        if (replacementCount) --replacementCount;
+        delete previous;
+        return true;
+    }
+    void discardReverbReplacement(unsigned drone) noexcept {
+        if (drone >= droneCapacity) return;
+        auto& slot = reverbReplacements[drone];
+        for (;;) {
+            const unsigned state = slot.state.load(std::memory_order_acquire);
+            if (state == 0) break;
+            if (state == 2 || state == 4) { std::this_thread::yield(); continue; }
+            if (state == 1 || state == 5) {
+                unsigned expected = state;
+                if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+                delete slot.candidate;
+                slot.candidate = nullptr;
+                slot.target = {};
+                if (replacementCount) --replacementCount;
+                slot.state.store(0, std::memory_order_release);
+                break;
+            }
+            Reverb* previous = slot.candidate;
+            slot.candidate = nullptr;
+            preparedReverb[drone] = slot.target;
+            preparedReverbValid[drone] = true;
+            if (replacementCount) --replacementCount;
+            slot.state.store(0, std::memory_order_release);
+            delete previous;
+            break;
+        }
+    }
+    void discardReverbReplacements() noexcept {
+        for (unsigned drone = 0; drone < droneCapacity; ++drone) discardReverbReplacement(drone);
     }
 
     struct Sample { float left = 0, right = 0; };
@@ -919,11 +1054,17 @@ public:
 
 private:
     // One in-flight D ring handoff per drone. state: 0 free, 1 pending,
-    // 2 audio adopting, 3 adopted (message may destroy the old ring).
+    // 2 audio adopting, 3 adopted (message may destroy the old ring), 5 staged.
     struct DelayReplacement {
         std::atomic<unsigned> state{0};
         Delay* candidate = nullptr;
         DelaySettings target{};
+    };
+    // One in-flight B convolution graph handoff per drone, same states.
+    struct ReverbReplacement {
+        std::atomic<unsigned> state{0};
+        Reverb* candidate = nullptr;
+        ReverbSettings target{};
     };
     // Per-drone FX state. Every owner is prepared off audio in prepareFx(); the
     // callback only calls set/process/reset, all of which are fixed-work and
@@ -933,6 +1074,7 @@ private:
         Compressor compressor; bool compReady = false;
         std::array<Drive, 3> drives{}; std::array<bool, 3> drivesReady{};
         Delay delay; bool delayReady = false; double delayBpm = -1;
+        Reverb reverb; bool reverbReady = false; bool reverbActive = false;
         Dusk dusk; bool duskReady = false;
         ZigZ zigZ; bool zigZReady = false;
         Griz griz; bool grizReady = false;
@@ -945,15 +1087,23 @@ private:
         runtime.compressor.reset();
         for (auto& drive : runtime.drives) drive.reset();
         runtime.delay.reset();
+        if (runtime.reverbReady) runtime.reverb.reset();
         runtime.dusk.reset();
         runtime.zigZ.reset();
         runtime.griz.reset();
+        runtime.reverbActive = false;
     }
     void prepareFx() noexcept {
         const Settings& current = snapshot.read();
         for (unsigned d = 0; d < droneCapacity; ++d) {
             auto& runtime = fxRuntimes[d];
             const auto& fx = current[d].fx;
+            {
+                // Retire any previous convolution graph on this prepare thread
+                // before conditionally installing the next one.
+                Reverb fresh;
+                runtime.reverb.adopt(fresh);
+            }
             runtime.eqReady = runtime.equalizer.prepare(rate, fx.equalizer.values);
             runtime.compReady = runtime.compressor.prepare(rate, fx.compressor.values);
             for (unsigned k = 0; k < 3; ++k)
@@ -965,6 +1115,19 @@ private:
             preparedDelay[d] = fx.delay;
             preparedDelayValid[d] = runtime.delayReady;
             runtime.delayBpm = bpm;
+            runtime.reverbReady = false;
+            preparedReverbValid[d] = false;
+            const bool needReverb = fx.reverb.enabled || fx.chain.contains('B');
+            if (needReverb && fx.reverb.engine == ReverbEngine::convolution) {
+                ReverbImpulse impulse;
+                if (impulse.prepare(rate, fx.reverb, 0)
+                    && runtime.reverb.prepare(rate, fx.reverb, impulse.channel(0), impulse.channel(1))) {
+                    runtime.reverbReady = true;
+                    preparedReverb[d] = fx.reverb;
+                    preparedReverbValid[d] = true;
+                }
+            }
+            runtime.reverbActive = runtime.reverbReady && fx.chain.contains('B') && fx.reverb.enabled;
             runtime.duskReady = runtime.dusk.prepare(rate, fx.dusk);
             runtime.zigZReady = runtime.zigZ.prepare(rate, fx.zigZ);
             runtime.grizReady = runtime.griz.prepare(rate, fx.griz);
@@ -972,6 +1135,22 @@ private:
             runtime.revision = fx.revision;
             runtime.forceApply = false;
             runtime.prepared = true;
+        }
+    }
+    void serviceReverbReplacements() noexcept {
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            auto& slot = reverbReplacements[d];
+            unsigned expected = 1;
+            if (!slot.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) continue;
+            Reverb* incoming = slot.candidate;
+            auto& runtime = fxRuntimes[d];
+            runtime.reverb.adopt(*incoming);
+            runtime.reverbReady = true;
+            runtime.reverbActive = false;
+            runtime.revision = 0xffffffffu;
+            runtime.forceApply = true;
+            slot.state.store(3, std::memory_order_release);
         }
     }
     // Audio owner only. A prepared replacement is fully built off audio; this
@@ -1013,6 +1192,27 @@ private:
             }
             runtime.delayBpm = bpm;
             if (!wasEnabled && runtime.delay.settings().enabled) runtime.delay.armFirstEchoFade();
+        }
+        runtime.reverbActive = false;
+        if (runtime.reverbReady) {
+            auto next = fx.reverb;
+            const bool used = fx.chain.contains('B') && fx.reverb.enabled;
+            if (!used) next.enabled = false;
+            if (!runtime.reverb.set(next)) {
+                // Only a prepared convolution shape can run. A changed shape the
+                // audio owner was not handed stays honestly bypassed and clears
+                // stale tail state instead of processing mismatched coefficients.
+                auto bypass = runtime.reverb.settings();
+                bypass.enabled = false;
+                (void)runtime.reverb.set(bypass);
+                runtime.reverb.reset();
+            } else if (!used) {
+                // Disabled or absent from the chain: clear convolution/predelay
+                // history so a later enable starts with a fresh tail.
+                runtime.reverb.reset();
+            } else {
+                runtime.reverbActive = true;
+            }
         }
         if (runtime.duskReady) (void)runtime.dusk.set(fx.dusk);
         if (runtime.zigZReady) (void)runtime.zigZ.set(fx.zigZ);
@@ -1072,6 +1272,8 @@ private:
                     runtime.delayBpm = bpm;
                 }
                 runtime.delay.tick(left, right, left, right);
+            } else if (code == 'B' && runtime.reverbActive && runtime.reverbReady) {
+                runtime.reverb.tick(left, right, left, right);
             } else if (code == 'K' && fx.dusk.enabled && runtime.duskReady) {
                 const float inLeft[1]{left}, inRight[1]{right}; float outLeft[1]{}, outRight[1]{};
                 if (runtime.dusk.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
@@ -1313,7 +1515,9 @@ private:
             if (voice.active && voice.track == track && voice.serial <= serial) voice.amp.noteOff();
     }
 
-    static constexpr unsigned maxPendingDelayReplacements = 1;
+    // Two candidates allow one drone's Delay and Reverb to be staged together
+    // without opening an unbounded allocation window.
+    static constexpr unsigned maxPendingReplacements = 2;
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
     double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
@@ -1331,8 +1535,17 @@ private:
     // the thread that runs prepare() writes it; the audio owner never touches it.
     std::array<DelaySettings, droneCapacity> preparedDelay{};
     std::array<bool, droneCapacity> preparedDelayValid{};
+    std::array<ReverbSettings, droneCapacity> preparedReverb{};
+    std::array<bool, droneCapacity> preparedReverbValid{};
     std::array<DelayReplacement, droneCapacity> delayReplacements{};
-    unsigned replacementCount = 0; // Message-owned; one bounded candidate.
+    std::array<ReverbReplacement, droneCapacity> reverbReplacements{};
+    bool delayReplacementFailureForTest = false, reverbReplacementFailureForTest = false;
+    unsigned replacementCount = 0; // Message-owned; bounded candidate budget.
+    // True once prepare() has installed the audio generation's effects storage
+    // from the published state. False before the first prepare: a restored
+    // D/B setting then stays intact so prepare can size from it instead of
+    // refusing it against unbuilt storage.
+    bool storagePrepared = false;
     DroneTripleBuffer<Settings> snapshot;
 };
 } // namespace aion

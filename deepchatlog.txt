@@ -21989,3 +21989,44 @@ OUTCOME: Pinned JUCE 9.0.4 registers WebView2 user scripts asynchronously before
 CHANGED: source/ui/WebEditor.h, tests/NativeUiSmoke.cjs (existing candidate and protected owner dirt unchanged/unstaged).
 EVIDENCE: build/agent-automation/runs/deepseek-native-ui-repair/smoke-final2-20261226T232714637975Z-abcf8ad7.log (exact repro PASS), recovery-probe5-20261226T232705136403Z-868d6331.log (missed-bootstrap recovery PASS), pre-fix-diagnosis.json, pre-fix-probe-load*.json, build-ui3-*.log.
 REMAINING: coordinator mapped Windows/Linux 64/128 validation incl. native-ui-smoke, full-preset-ui-64/128, full-preset-standalone; fresh audit/push.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone chain B Reverb using the shared regular effect kernel and controls
+ACTIVE ASSIGNMENT: Implement native DroneBank chain letter B (Reverb) for drones using the existing shared regular Reverb kernel, prepare-time storage/coefficients, existing chain order and regular effect controls/presets. Reuse the existing drone FX chain/controls and shared processor/CLI/state path without adding visible controls or changing layout. Preserve drone solo/mute/loop-solo, existing chain letters, saved-state compatibility and zero audio-callback allocation/locking.
+ACCEPTANCE CHECKLIST:
+- Native DroneBank processes B Reverb through the shared kernel with prepare-time bounded storage, smooth transition/bypass/reset and zero callback allocation or locks.
+- Drone card FX chain, colored navigation, chain presets and full/global presets expose B consistently with the regular workflow, with honest unsupported reporting and complete saved-state roundtrip.
+- Drone DRY/WET stems and dry/wet WAV export preserve exact alignment and pre/post-FX meaning, with GUI and CLI sharing the validated native request/state owner and rejecting stale/expired/invalid requests atomically.
+- Retain existing drone solo, mute, loop-solo, chain-letter and master-recording regressions; run focused affected Windows/Linux 64/128 checks and obtain fresh independent audio/state/concurrency review before guarded acceptance and push, preserving the UI freeze and protected owner files.TASK TYPE: implementation
+FEATURE IDENTITY: Native drone chain B Reverb using the shared regular effect kernel and controls
+STATUS: candidate handoff; not committed or pushed. Source: HEAD 6470625 plus focused working-tree edits; preserve unrelated dirty/owner/protected files.
+OUTCOME: DroneFxSettings now owns convolution ReverbSettings with shared kernel, prepare-time IR/FFT storage, live controls, exact bypass/reset, two-phase bounded replacement staging/adoption, and aligned pre/post-FX stems/export. Processor preserves serialized chain/values/preset/room, named/manual/reset commands, atomic rejects (Machine engine/malformed/failed staging), honest restore refusal/fallback and recovery. UI exposes colored B Reverb links/toggle and shared regular Reverb panel controls/requests; chain presets now treat A/V as unsupported while B is native. No visible controls/layout added; docs updated.
+CHANGED FILES: source/core/DroneBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, resources/native/looper.js, tests/DuskProcessorTests.cpp, tests/FxNavigationTests.cjs, tests/NativeUiSmoke.cjs, docs/DRONE_SYNTH_PROPOSAL.md, docs/CLI.md.
+EVIDENCE:
+- Windows Release build exit 0: build/agent-automation/direct-checks/drone-reverb-build.log
+- aion_dusk_processor_tests.exe --drone 64 exit 0: build/agent-automation/direct-checks/drone-reverb-drone64.log
+- --drone 128 exit 0: build/agent-automation/direct-checks/drone-reverb-drone128.log
+- --sampler 64 exit 0: .../drone-reverb-sampler64.log; --master-record 64 exit 0: .../drone-reverb-master64.log
+- node --check looper.js; FxNavigationTests.cjs; LiveDronesSamplersSourceTests.cjs; SamplerFxUi.cjs; FrontendTests.cjs all exit 0 (log .../drone-reverb-frontend.log).
+COVERAGE: new DroneBank B bus bypass/stems/two-phase failure tests; live Hall/manual/reset/engine reject/failure inject/enable; restore revision B; fresh restore success/failure/recovery; export B dry/wet exact byte oracle; UI B dialog request/state/preset; updated honest A/V reporting.
+REMAINING: Coordinator deterministic validation, fresh independent audio/state/concurrency audit and guarded push. Linux build/tests and actual WebView2 NativeUiSmoke/live listening not run locally.
+UNMAPPED GATE: config profiles do not map aion_dusk_processor_tests.exe --drone 64/128 (DuskProcessorTests.cpp only maps reaper/sampler/master-record profiles). Coordinator must explicitly run --drone 64/128 or route this gate; direct logs above are provided.
+AUTHOR: Echo, 27 December 2026 UTC owner-directed interrupted-worker recovery
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone chain B Reverb using the shared regular effect kernel and controls
+SOURCE CHECKPOINT: accepted pushed HEAD 6470625a72b7cc7db29841e6792570f81086f045. Interrupted worker run f25a9251e1df4a37a09d00c56d215de0 produced uncommitted candidate working-tree changes and a candidate handoff but no native completion receipt (supervisor/worker exited abruptly after the final worker message). The original run remains incomplete; this recovery is not acceptance.
+ACTIVE ASSIGNMENT: Complete and repair the retained native drone chain B Reverb candidate from interrupted run f25a9251e1df4a37a09d00c56d215de0 using the shared regular Reverb kernel and existing drone FX/processor/CLI/state controls without adding visible controls or changing layout; preserve unrelated dirty protected files and existing drone solo/mute/loop-solo, chain letters, saved-state compatibility and zero callback allocation or locking, then return a candidate handoff for fresh independent audio/state/concurrency review.
+ACCEPTANCE CHECKLIST:
+- Inspect, preserve and complete the retained B Reverb candidate in source/core/DroneBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, resources/native/looper.js, focused tests and docs; fix real defects instead of discarding valid retained work or protected files.
+- Native DroneBank processes B Reverb through the shared kernel with prepare-time bounded storage, smooth transition/bypass/reset and zero audio-callback allocation or locking; explicitly verify --drone 64/128 processor coverage when the coordinator validation profile does not map it.
+- Drone card FX chain, colored navigation, chain presets and full/global presets expose B consistently with the regular workflow, honest unsupported A/V reporting and complete saved-state roundtrip.
+- Drone DRY/WET stems and dry/wet WAV export preserve exact alignment and pre/post-FX meaning; GUI and CLI share the validated native request/state owner and reject stale/expired/invalid requests atomically.
+- Retain existing drone solo, mute, loop-solo, chain-letter and master-recording regressions; run focused affected Windows/Linux 64/128 checks and return a candidate for fresh independent review before guarded acceptance and push.
+AUTHOR: DeepSeek worker, 27 December 2026 UTC
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone chain B Reverb through shared kernel/controls
+SOURCE CHECKPOINT: working-tree candidate on accepted pushed HEAD 6470625a72b7cc7db29841e6792570f81086f045; no commit/push
+ACTIVE ASSIGNMENT: none; candidate handoff awaiting supervisor audit/acceptance
+OUTCOME: Retained B Reverb candidate completed. Repaired host state restore before first audio prepare that dropped enabled saved B Reverb: DroneBank now exposes prepare completion so reconcile preserves saved D/B until prepare builds storage, with prepare-generation guard. Added restore-before-prepare and multi-drone deferred replacement regressions. Fixed NativeUiSmoke startup race connecting to transient about:blank target; it now waits for the committed juce.backend target. Docs now distinguish chain-edit rejection from export/solo fences.
+CHANGED FILES: docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md, resources/native/looper.js, source/core/DroneBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/DuskProcessorTests.cpp, tests/FxNavigationTests.cjs, tests/NativeUiSmoke.cjs
+EVIDENCE: build and --drone 64/128 PASS (build/agent-automation/logs/implement-drone64-final-20261227T112759937372Z-511776ec.log; implement-drone128-final-20261227T112759954379Z-f09033ed.log); FxNavigationTests.cjs PASS; NativeUiSmoke PASS (implement-ui-smoke-retest-20261227T110942040558Z-992a8084.log)
+REMAINING: supervisor deterministic validation/audit/push; Linux --drone 64/128 gate is unmapped/unrun (coordinator Linux isolated project contracts pending); listening/device/OS-dialog unrun.

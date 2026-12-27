@@ -557,6 +557,31 @@ sampler tracks and hosted instrument tracks, mastering/normalization, `.trk`
 replay, a common multi-export timeline and physical device/listening checks
 remain separate.
 
+### Native drone FX chain and B Reverb
+
+The shared `drone` request exposes the per-drone regular FX chain (`chainGet`,
+`chainSet`, `chainPreset`, `chainPresetById`, `chainReset`), while
+`python tools/aion.py drone get ID` reports each drone's accepted chain,
+`signalChain`, `fxMask`, `delayPending`, `reverbPending`, `delayRestoreRefused`
+and `reverbRestoreRefused`. `chainSet` edits order and/or one regular effect:
+
+```sh
+python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"order":"QB","effect":"reverb","enabled":true,"preset":"hall"}'
+python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"effect":"reverb","values":[1,0.4,2.5,1.8,5300,0.02]}'
+```
+
+Drone B uses the shared convolution Reverb kernel with prepare-time IR/FFT
+storage; `preset` accepts the shared room names or integer IDs, manual values
+clear the preset identity while preserving the room, and reset restores studio
+defaults while retaining the enable flag. Shape changes (duration/decay) use a
+bounded off-audio replacement candidate adopted before the chain publishes it;
+stale-revision, malformed/out-of-range or Machine-engine chain edits reject
+atomically, while export/solo requests retain their generation/expiry fences.
+Known unsupported drone letters `A` and `V` stay as canonical chain metadata and
+are reported unavailable in presets/UI. Chain presets, complete state roundtrip,
+dry/wet export and `RECORD MASTER`/EXP ALL drone stems all use this same native
+owner; solo/mute/loop-solo gating remains after FX as before.
+
 ### Native drone dry/wet WAV export
 
 ```sh

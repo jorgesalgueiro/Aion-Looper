@@ -145,11 +145,13 @@ decide whether the instrument has the desired character.
   as stored metadata.
 - DroneId 0's chain is prepared into bounded per-drone FX storage in
   `DroneBank` (off audio) and processed on its own bus with the shared loop
-  effect kernels for Q/C/T/O/F/K/Z/G/D. D reuses the loop Delay kernel; its ring
-  is prepared from the saved settings at prepare time, so a live mode/capacity
-  change that would need a larger ring stays bypassed until the next prepare.
-  B reverb, A arp and V AFX keep
-  their chain position as metadata until their worker storage is integrated.
+  effect kernels for Q/C/T/O/F/K/Z/G/D/B. D reuses the loop Delay kernel; its
+  ring is prepared from the saved settings at prepare time, and a live
+  mode/capacity change uses bounded two-phase replacement storage.
+  B reuses the shared convolution Reverb kernel with prepare-time IR/FFT
+  storage, live controls on the prepared shape, a bounded two-phase replacement
+  graph for shape changes, exact bypass/reset and aligned pre/post-FX dry/wet
+  stems. A arp and V AFX keep their chain position as metadata until integrated.
   Chain get/edit/reset and the shared factory/user chain preset library use the
   existing `drone` request; `DroneState` v2 adds the exact chain with older-v1
   bypass defaults and strict malformed rejection. DroneId 1-19 share the same
@@ -178,6 +180,16 @@ decide whether the instrument has the desired character.
   / `-wet.wav` source-bus pairs (see `docs/PERFORMANCE_RECORDING_EXPORT.md`);
   hosted/external instruments and other tracks remain outside EXP ALL. Full
   details are in `docs/PERFORMANCE_RECORDING_EXPORT.md`.
+- Candidate 27 December 2026: native DroneBank chain letter B now renders through
+  the shared convolution Reverb kernel. `DroneFxSettings.reverb` is serialized
+  with the existing chain/values/enabled/preset/room contract, edits reuse the
+  shared `drone`/`chainSet` command and regular Reverb panel, named presets use
+  `ReverbSettings`, and unsafe/unsupported Machine engine or malformed presets
+  reject atomically. Shape changes prepare a bounded candidate off audio and are
+  adopted by the audio owner before the chain publishes them; failed restore
+  staging keeps chain order but reports refusal and honestly disables the
+  unrenderable effect. Existing drone solo/mute/loop-solo, chain letters and
+  dry/wet export/stem paths are preserved. No visible controls or layout changed.
 - Candidate 26 December 2026: native exclusive drone solo reuses the existing
   drone rack SOLO and LIVE mixer `live_mm_solo_d_<id>` controls plus shared
   `drone`/`solo` command, `droneSoloId`/per-drone `solo` snapshot state and

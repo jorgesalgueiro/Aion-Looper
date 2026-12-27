@@ -86,7 +86,31 @@ module.exports=(async()=>{
  const delayRequest=requests.at(-1);
  assert.equal(delayRequest.action,'chainSet');assert.equal(delayRequest.effect,'delay');
  assert.equal(delayRequest.repeatMode,'exact');assert.equal(delayRequest.repeatCount,3);
- console.log('PASS: production drone FX order/membership, colored regular links, named scope, return navigation, serialized exact-target edits, stored-index mapping, delay repeats and external-owner rejection');
+ // B Reverb uses the shared convolution panel contract on an isolated drone.
+ const reverbMeta=context.fx.droneFxByLetter.get('B');
+ assert(reverbMeta&&reverbMeta.toggle==='revB'&&reverbMeta.color==='lightblue','drone catalog exposes colored B Reverb metadata');
+ native.reverb={enabled:true,preset:5,values:[1,.5,2.5,1.8,5500,.04],room:'hall'};
+ context.snapshot.drones.push({id:2,name:'Room',signalChain:'B',chain:structuredClone(native)});
+ const reverbTarget=context.fx.droneFxTarget(2,reverbMeta,mount);
+ const reverbState=reverbTarget.state();
+ assert.equal(reverbState.engine,'convolution');assert.equal(reverbState.preset,'hall');assert.equal(reverbState.room,'hall');
+ assert.equal(reverbState.enabled,true);assert.equal(reverbState.values.duration,2.5);
+ assert.equal(JSON.stringify(reverbState.plate),'{}','drone Reverb exposes an empty Machine plate surface');
+ assert.equal(reverbTarget.capabilities.machineEngine,false,'drone Reverb disables Machine engine');
+ const badEngine=await context.fx.droneFxRequest(2,reverbMeta,'engine',{engine:'machine'});
+ assert.equal(badEngine.ok,false);assert(badEngine.error.includes('convolution engine only'));
+ const presetReply=await context.fx.droneFxRequest(2,reverbMeta,'preset',{preset:'hall'});
+ assert.equal(presetReply.ok,true);
+ const presetRequest=requests.at(-1);
+ assert.equal(presetRequest.action,'chainSet');assert.equal(presetRequest.effect,'reverb');assert.equal(presetRequest.preset,'hall');
+ const valueReply=await context.fx.droneFxRequest(2,reverbMeta,'set',{parameter:'mix',value:0.6});
+ assert.equal(valueReply.ok,true);
+ const valueRequest=requests.at(-1);
+ assert.equal(valueRequest.action,'chainSet');assert.equal(valueRequest.effect,'reverb');
+ assert.deepEqual(Array.from(valueRequest.values),[1,0.6,2.5,1.8,5500,0.04],'Reverb control edit preserves all six stored values');
+ const engineReply=await context.fx.droneFxRequest(2,reverbMeta,'engine',{engine:'convolution'});
+ assert.equal(engineReply.ok,true);assert.equal(requests.at(-1).engine,'convolution');
+ console.log('PASS: production drone FX order/membership, colored regular links, named scope, return navigation, serialized exact-target edits, stored-index mapping, delay repeats, convolution Reverb controls/preset/engine and external-owner rejection');
 })().then(async()=>{
  const root=path.resolve(__dirname,'..');
  const make=()=>({children:[],dataset:{},style:{},listeners:{},className:'',id:'',textContent:'',value:'',checked:false,disabled:false,title:'',type:'',htmlFor:'',min:'',max:'',step:'',
@@ -204,12 +228,12 @@ module.exports=(async()=>{
  const byValue=Object.fromEntries(catalog.map(entry=>[entry.value,entry]));
  assert.equal(catalog.filter(entry=>entry.value==='user:9').length,1,'shared mixer/top-level user entry appears once');
  assert.equal(byValue['factory:Master Glue'].disabled,false,'supported factory preset stays applicable');
- assert.equal(byValue['factory:Vocal Air'].disabled,true,'factory preset with unsupported A/B/V is disabled honestly');
- assert(byValue['factory:Vocal Air'].title.includes('A/B/V'),'inapplicable factory title names unsupported letters');
+ assert.equal(byValue['factory:Vocal Air'].disabled,true,'factory preset with unsupported A/V is disabled honestly');
+ assert(byValue['factory:Vocal Air'].title.includes('A/V')&&!byValue['factory:Vocal Air'].title.includes('B'),'inapplicable factory title names only still-unsupported letters');
  assert.equal(byValue['factory:Future Repeat'].disabled,true,'malformed repeated factory order is disabled');
  assert.equal(byValue['factory:Future Unknown'].disabled,true,'malformed unknown factory order is disabled');
  assert.equal(byValue['user:9'].disabled,false,'supported user preset stays applicable');
- assert.equal(byValue['user:10'].disabled,false,'user preset preserving unsupported built-in B remains native-applicable');
+ assert.equal(byValue['user:10'].disabled,false,'user preset using now-supported B remains native-applicable');
  assert(byValue['user:10'].title.includes('User chain preset'));
  assert.equal(byValue['user:11'].disabled,true,'repeated user order is disabled');
  assert.equal(byValue['user:12'].disabled,true,'custom-letter user order is disabled');
@@ -280,9 +304,10 @@ module.exports=(async()=>{
  assert.equal(snapshot.drones[0].chain.order,'','rejected recall leaves snapshot chain untouched');
  const beforeNoop=requests.length;
  const disabledReply=await api.applyDroneChainPreset(0,'factory:Vocal Air');
- assert.equal(disabledReply.ok,false);assert(disabledReply.error.includes('A/B/V'));
+ assert.equal(disabledReply.ok,false);assert(disabledReply.error.includes('A/V'));
+ assert(!disabledReply.error.includes('B'),'B Reverb is no longer reported unsupported on drones');
  assert.equal(requests.length,beforeNoop,'disabled factory preset sends no command');
- assert(errors.at(-1).includes('A/B/V'),'disabled preset rejection surfaces its honest reason');
+ assert(errors.at(-1).includes('A/V'),'disabled preset rejection surfaces its honest reason');
  const unknownReply=await api.applyDroneChainPreset(0,'bogus');
  assert.equal(unknownReply.ok,false);assert.equal(requests.length,beforeNoop,'unknown preset sends no command');
  console.log('PASS: drone card FX CHAIN preset selector shares factory/user catalog with honest disabled applicability, stable user IDs, placeholder reset, ordered revision-fenced factory/user recall, stale/rejection rollback and reload persistence');
