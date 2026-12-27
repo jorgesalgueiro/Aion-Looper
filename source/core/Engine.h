@@ -15,6 +15,7 @@
 #include "core/MeterTransfer.h"
 #include "core/MeterGraphStarts.h"
 #include "core/MidiController.h"
+#include "core/HostedInstrument.h"
 #include <cstdint>
 namespace aion {
 struct GainCommand { std::uint64_t frame; float gain; };
@@ -306,6 +307,7 @@ public:
     SamplerBank& samplerBank() noexcept {return *samplers;}
     void publishSamplerFx(const SamplerBank::FxBank& settings) noexcept {samplers->publishFx(settings);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
+    void setHostedInstrumentSource(HostedInstrumentSource* source) noexcept { hostedInstrumentSource=source; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
     void setAutoPlay(bool enabled) noexcept { loops.setAutoPlay(enabled); }
@@ -914,6 +916,9 @@ private:
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> sourceRetirements{};
     InputMixer inputMixer;
+    HostedInstrumentSource* hostedInstrumentSource=nullptr;
+    static constexpr int hostedBlockFrames=4096;
+    std::array<float,hostedBlockFrames> hostedLeft{},hostedRight{};
     float monitorLoopGate=1.0f;
     bool monitorLoopGateInitialized=false;
     std::unique_ptr<LiveInput> liveInput=std::make_unique<LiveInput>();

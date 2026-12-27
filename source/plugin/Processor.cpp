@@ -1,3 +1,8 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define JUCE_PLUGINHOST_VST3 1
+#define JUCE_PLUGINHOST_LV2 1
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"
 #include "core/DroneFactoryPresets.h"
@@ -21,6 +26,8 @@
 #include <string>
 #include <vector>
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "plugin/HostedPluginFormats.h"
+#include "plugin/HostedInstrumentHost.h"
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -36,6 +43,13 @@
 #if JucePlugin_Build_Standalone
 #include "plugin/StandaloneHolder.h"
 #endif
+namespace aion {
+std::unique_ptr<juce::AudioPluginFormat> HostedInstrumentHost::makeFormat(const std::string& format){
+    if(format=="VST3")return std::make_unique<juce::VST3PluginFormatHeadless>();
+    if(format=="LV2")return std::make_unique<juce::LV2PluginFormatHeadless>();
+    return {};
+}
+}
 namespace {
 double processorClockSeconds() noexcept {return juce::Time::getMillisecondCounterHiRes()*0.001;}
 aion::DeviceOutputLatency standaloneOutputLatency(const juce::AudioProcessor& processor){
@@ -1388,7 +1402,8 @@ const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
     switch(mode){
     case aion::InputSourceMode::monoLeft:return "mono-left";
     case aion::InputSourceMode::monoRight:return "mono-right";
-    case aion::InputSourceMode::stereo:return "stereo";
+    case aion::InputSourceMode::hostedInstrument:return "hosted-instrument";
+    case aion::InputSourceMode::stereo:break;
     }
     return "stereo";
 }
@@ -1456,6 +1471,7 @@ bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& n
     if(sourceMode=="stereo")input.sourceMode=aion::InputSourceMode::stereo;
     else if(sourceMode=="mono-left")input.sourceMode=aion::InputSourceMode::monoLeft;
     else if(sourceMode=="mono-right")input.sourceMode=aion::InputSourceMode::monoRight;
+    else if(sourceMode=="hosted-instrument")input.sourceMode=aion::InputSourceMode::hostedInstrument;
     else {reason="Project mixer source mode is invalid";return false;}
     double trim=0,fader=0,pan=0;
     if(!mixerNumber(strip.getProperty("trim"),trim)
@@ -1542,6 +1558,80 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputF
     root->setProperty("inputs",inputs);
     return value;
 }
+juce::String hostedString(const std::string& value){
+    return juce::String::fromUTF8(value.data(),static_cast<int>(value.size()));
+}
+bool parseHostedSignedId(const juce::var& value,std::int32_t& out){
+    if(value.isInt()||value.isInt64()){
+        const auto number=static_cast<juce::int64>(value);
+        if(number<std::numeric_limits<std::int32_t>::min()||number>std::numeric_limits<std::int32_t>::max())return false;
+        out=static_cast<std::int32_t>(number);return true;
+    }
+    if(!value.isString())return false;
+    const auto text=value.toString();
+    if(text.isEmpty())return false;
+    const auto raw=text.toStdString();
+    long long parsed=0;
+    const auto result=std::from_chars(raw.data(),raw.data()+raw.size(),parsed);
+    if(result.ec!=std::errc{}||result.ptr!=raw.data()+raw.size())return false;
+    if(parsed<std::numeric_limits<std::int32_t>::min()||parsed>std::numeric_limits<std::int32_t>::max())return false;
+    out=static_cast<std::int32_t>(parsed);return true;
+}
+bool parseHostedInstrumentStateTree(const juce::ValueTree& state,aion::HostedInstrumentState& next,
+                                    juce::String& reason){
+    next={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("HostedInstrumentState"))++count;
+    if(count==0)return true; // Legacy states without hosting load the exact prior defaults.
+    if(count>1){reason="Project hosted instrument state appears more than once";return false;}
+    const auto stored=state.getChildWithName("HostedInstrumentState");
+    if(stored.getProperty("version").toString()!=juce::String(static_cast<int>(aion::hostedInstrumentStateVersion))){
+        reason="Project hosted instrument state uses an unsupported version";return false;
+    }
+    const char* const properties[]={"version","format","identifier","name","manufacturer","pluginVersion","uniqueId","state"};
+    if(stored.getNumProperties()!=8){reason="Project hosted instrument state has unsupported properties";return false;}
+    for(const auto* name:properties)if(!stored.hasProperty(name)){
+        reason="Project hosted instrument state has unsupported properties";return false;
+    }
+    const auto stringProperty=[&](const char* name,std::string& out)->bool{
+        const auto value=stored.getProperty(name);
+        if(!value.isString())return false;
+        const auto text=value.toString();
+        out.assign(text.toRawUTF8(),static_cast<std::size_t>(text.getNumBytesAsUTF8()));
+        return true;
+    };
+    aion::HostedPluginIdentity identity;
+    if(!stringProperty("format",identity.format)||!stringProperty("identifier",identity.identifier)
+        ||!stringProperty("name",identity.name)||!stringProperty("manufacturer",identity.manufacturer)
+        ||!stringProperty("pluginVersion",identity.pluginVersion)
+        ||!parseHostedSignedId(stored.getProperty("uniqueId"),identity.uniqueId)){
+        reason="Project hosted instrument identity is invalid";return false;
+    }
+    const auto stateValue=stored.getProperty("state");
+    if(!stateValue.isString()){reason="Project hosted instrument state is invalid";return false;}
+    const auto encoded=stateValue.toString().toStdString();
+    std::vector<std::uint8_t> bytes;
+    if(!aion::decodeHostedStateBase64(encoded,bytes)){
+        reason="Project hosted instrument state is malformed";return false;
+    }
+    next.plugin=std::move(identity);next.state=std::move(bytes);
+    if(!aion::validHostedInstrumentState(next)){
+        reason="Project hosted instrument state has out-of-range values";return false;
+    }
+    return true;
+}
+juce::ValueTree makeHostedInstrumentStateTree(const aion::HostedInstrumentState& settings){
+    juce::ValueTree hosted("HostedInstrumentState");
+    hosted.setProperty("version",juce::String(static_cast<int>(aion::hostedInstrumentStateVersion)),nullptr);
+    hosted.setProperty("format",hostedString(settings.plugin.format),nullptr);
+    hosted.setProperty("identifier",hostedString(settings.plugin.identifier),nullptr);
+    hosted.setProperty("name",hostedString(settings.plugin.name),nullptr);
+    hosted.setProperty("manufacturer",hostedString(settings.plugin.manufacturer),nullptr);
+    hosted.setProperty("pluginVersion",hostedString(settings.plugin.pluginVersion),nullptr);
+    hosted.setProperty("uniqueId",juce::String(static_cast<juce::int64>(settings.plugin.uniqueId)),nullptr);
+    hosted.setProperty("state",hostedString(aion::encodeHostedStateBase64(settings.state)),nullptr);
+    return hosted;
+}
 juce::var meterReadingValue(const aion::LoopMeter::Reading& reading){
     auto* object=new juce::DynamicObject();
     juce::var value(object);
@@ -1596,6 +1686,207 @@ bool activeSamplerForMasterStem(bool playing,bool hasCommittedClip){
     return playing&&hasCommittedClip;
 }
 } // namespace
+juce::var AionProcessor::hostedInstrumentSnapshot(bool includeState){
+    std::lock_guard guard(midiSettingsMutex);
+    auto* root=new juce::DynamicObject();
+    juce::var value(root);
+    const auto& state=hostedInstrumentState;
+    const bool selected=!state.plugin.identifier.empty();
+    const bool failed=selected&&hostedInstrument&&hostedInstrument->activeFailed();
+    const bool runtime=selected&&hostedInstrument&&hostedInstrument->hasRuntime();
+    root->setProperty("version",static_cast<int>(aion::hostedInstrumentStateVersion));
+    root->setProperty("selected",selected);
+    root->setProperty("format",hostedString(state.plugin.format));
+    root->setProperty("identifier",hostedString(state.plugin.identifier));
+    root->setProperty("name",hostedString(state.plugin.name));
+    root->setProperty("manufacturer",hostedString(state.plugin.manufacturer));
+    root->setProperty("pluginVersion",hostedString(state.plugin.pluginVersion));
+    root->setProperty("uniqueId",static_cast<juce::int64>(state.plugin.uniqueId));
+    root->setProperty("stateBytes",static_cast<int>(state.state.size()));
+    root->setProperty("sourceMode",mixerSourceModeName(mixerSettings.input.sourceMode));
+    root->setProperty("sourceActive",mixerSettings.input.sourceMode==aion::InputSourceMode::hostedInstrument);
+    const bool available=selected&&runtime&&!failed;
+    root->setProperty("available",available);
+    root->setProperty("status",!selected?"empty":failed?"failed":available?"ready":"unavailable");
+    root->setProperty("error",hostedInstrumentError);
+    if(includeState)root->setProperty("state",hostedString(aion::encodeHostedStateBase64(state.state)));
+    return value;
+}
+void AionProcessor::setHostedInstrumentTestFactoryForTest(
+        std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
+        std::vector<aion::HostedPluginIdentity> identities){
+    if(hostedInstrument)hostedInstrument->setTestFactory(std::move(factory),std::move(identities));
+}
+bool AionProcessor::effectiveInputAvailable(){
+    const bool hardware=inputAvailable(*this);
+    std::lock_guard guard(midiSettingsMutex);
+    if(mixerSettings.input.sourceMode!=aion::InputSourceMode::hostedInstrument)return hardware;
+    return !hostedInstrumentState.plugin.identifier.empty()&&hostedInstrument
+        &&hostedInstrument->hasRuntime()&&!hostedInstrument->activeFailed();
+}
+void AionProcessor::serviceHostedInstrument() noexcept {
+    if(hostedInstrument)hostedInstrument->drainRetired();
+}
+bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState& next,
+        aion::MixerSettings nextMixer,bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,
+        juce::String& error){
+    if(!aion::validHostedInstrumentState(next)){error="Hosted instrument state is invalid";return false;}
+    if(!aion::validMixerSettings(nextMixer)){error="Invalid mixer settings";return false;}
+    if(nextMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
+        &&next.plugin.identifier.empty()){error="No hosted instrument loaded";return false;}
+    if(!hostedInstrument){error="Hosted instrument owner is unavailable";return false;}
+    if(updateMixer&&!engine.configureMixer(nextMixer)){
+        error="Mixer queue is full or audio is unavailable";return false;
+    }
+    if(updateMixer){mixerSettings=nextMixer;midiMixerRetry=false;}
+    hostedInstrument->publish(std::move(runtime));
+    hostedInstrumentState=next;
+    hostedInstrumentError={};
+    return true;
+}
+bool AionProcessor::readHostedInstrument(const juce::ValueTree& state,
+        aion::HostedInstrumentState& next,juce::String& reason){
+    return parseHostedInstrumentStateTree(state,next,reason);
+}
+void AionProcessor::saveHostedInstrument(juce::ValueTree& state){
+    state.appendChild(makeHostedInstrumentStateTree(hostedInstrumentState),nullptr);
+}
+bool AionProcessor::hostedInstrumentRequest(const juce::var& request,juce::DynamicObject& result){
+    const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
+    const auto action=request.getProperty("action",{}).toString();
+    std::lock_guard guard(midiSettingsMutex);
+    const auto envelope=[&]() -> bool {
+        const auto expiration=request.getProperty("expiresAt",{});
+        if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble()))
+            return fail("Missing command expiration");
+        const double expiresAt=static_cast<double>(expiration);
+        const double now=static_cast<double>(juce::Time::currentTimeMillis());
+        if(!std::isfinite(expiresAt)||expiresAt<now||expiresAt>now+5000.0)
+            return fail("Command expired; refresh state before retrying");
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isInt()||static_cast<int>(generation)<=0
+            ||static_cast<int>(generation)!=static_cast<int>(engine.generation()))
+            return fail("Audio generation changed");
+        return true;
+    };
+    if(action=="formats"){
+        juce::Array<juce::var> formats;
+        formats.add("VST3");formats.add("LV2");
+        result.setProperty("formats",formats);
+        result.setProperty("vst3",true);result.setProperty("lv2",true);
+        return true;
+    }
+    if(!hostedInstrument)return fail("Hosted instrument owner is unavailable");
+    if(action=="discover"){
+        juce::StringArray paths;
+        const auto value=request.getProperty("paths",{});
+        if(!value.isVoid()){
+            if(!value.isArray())return fail("Expected hosted discovery paths");
+            const auto* array=value.getArray();
+            if(!array||array->size()>8)return fail("Expected at most eight hosted discovery paths");
+            for(const auto& item:*array){
+                if(!item.isString()||item.toString().isEmpty()
+                    ||item.toString().getNumBytesAsUTF8()>1024)
+                    return fail("Invalid hosted discovery path");
+                paths.add(item.toString());
+            }
+        }
+        juce::Array<juce::var> plugins;
+        bool truncated=false;
+        juce::String error;
+        if(!hostedInstrument->discover(paths,plugins,truncated,error))
+            return fail(error.isNotEmpty()?error:"Hosted plugin discovery failed");
+        result.setProperty("plugins",plugins);
+        result.setProperty("truncated",truncated);
+        return true;
+    }
+    if(action=="get"){
+        result.setProperty("hostedInstrument",hostedInstrumentSnapshot(true));
+        return true;
+    }
+    if(action=="load"){
+        if(!envelope())return false;
+        const auto formatValue=request.getProperty("format",{});
+        if(!formatValue.isString())return fail("Expected hosted plugin format");
+        const auto identifierValue=request.getProperty("identifier",{});
+        if(!identifierValue.isString())return fail("Expected hosted plugin identifier");
+        std::int32_t uniqueId=0;
+        if(!parseHostedSignedId(request.getProperty("uniqueId",{}),uniqueId))
+            return fail("Invalid hosted plugin ID");
+        const auto format=formatValue.toString().toStdString();
+        const auto identifier=identifierValue.toString().toStdString();
+        if(!aion::validHostedPluginFormat(format)
+            ||!aion::validHostedUtf8Text(identifier,1,aion::hostedIdentifierBytes))
+            return fail("Invalid hosted plugin identity");
+        aion::HostedPluginIdentity identity;
+        juce::String reason;
+        if(!hostedInstrument->describe(format,identifier,uniqueId,identity,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted instrument unavailable");
+        std::vector<std::uint8_t> stateBytes;
+        bool applyState=false;
+        if(const auto* fields=request.getDynamicObject()){
+            if(fields->hasProperty("state")){
+                const auto value=request.getProperty("state",{});
+                if(!value.isString())return fail("Expected hosted plugin state");
+                const auto encoded=value.toString().toStdString();
+                if(!aion::decodeHostedStateBase64(encoded,stateBytes))
+                    return fail("Hosted instrument state is invalid");
+                applyState=!stateBytes.empty();
+            }
+        }
+        std::vector<std::uint8_t> captured;
+        auto runtime=hostedInstrument->createRuntime(identity,stateBytes,applyState,
+            engine.sampleRate(),&captured,reason);
+        if(!runtime)return fail(reason.isNotEmpty()?reason:"Hosted instrument unavailable");
+        aion::HostedInstrumentState nextState;
+        nextState.plugin=identity;
+        nextState.state=std::move(captured);
+        auto nextMixer=mixerSettings;
+        nextMixer.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        if(!applyHostedInstrumentState(nextState,nextMixer,true,std::move(runtime),reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted instrument commit failed");
+        result.setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
+        return true;
+    }
+    if(action=="setState"){
+        if(!envelope())return false;
+        if(hostedInstrumentState.plugin.identifier.empty())
+            return fail("No hosted instrument loaded");
+        const auto value=request.getProperty("state",{});
+        if(!value.isString())return fail("Expected hosted plugin state");
+        std::vector<std::uint8_t> stateBytes;
+        if(!aion::decodeHostedStateBase64(value.toString().toStdString(),stateBytes))
+            return fail("Hosted instrument state is invalid");
+        std::vector<std::uint8_t> captured;
+        juce::String reason;
+        auto runtime=hostedInstrument->createRuntime(hostedInstrumentState.plugin,stateBytes,
+            !stateBytes.empty(),engine.sampleRate(),&captured,reason);
+        if(!runtime)return fail(reason.isNotEmpty()?reason:"Hosted instrument state rejected");
+        aion::HostedInstrumentState nextState;
+        nextState.plugin=hostedInstrumentState.plugin;
+        nextState.state=std::move(captured);
+        if(!applyHostedInstrumentState(nextState,mixerSettings,false,std::move(runtime),reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted instrument commit failed");
+        result.setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
+        return true;
+    }
+    if(action=="unload"){
+        if(!envelope())return false;
+        aion::HostedInstrumentState nextState;
+        auto nextMixer=mixerSettings;
+        bool updateMixer=false;
+        if(nextMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument){
+            nextMixer.input.sourceMode=aion::InputSourceMode::stereo;
+            updateMixer=true;
+        }
+        juce::String reason;
+        if(!applyHostedInstrumentState(nextState,nextMixer,updateMixer,{},reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted instrument unload failed");
+        result.setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
+        return true;
+    }
+    return fail("Unsupported hosted instrument action");
+}
 bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
     if(name.getNumBytesAsUTF8()>4096){error="Project name exceeds 4096 UTF-8 bytes";return false;}
     if(!name.isEmpty()&&!juce::CharPointer_UTF8::isValidString(name.toRawUTF8(),
@@ -1654,6 +1945,8 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     meterOwners=std::make_unique<MeterOwners>();
     for(unsigned id=0;id<meterOwners->size();++id)(*meterOwners)[id].emplace(engine,id);
     meterTimers=std::make_unique<MeterTimers>(); // Empty slots; no host-thread JUCE timer construction.
+    hostedInstrument=std::make_unique<aion::HostedInstrumentHost>();
+    engine.setHostedInstrumentSource(hostedInstrument.get());
     // Plugin hosts own hardware MIDI routing. Only our Standalone device manager
     // needs OS hotplug notifications; probing here otherwise requires ALSA on WSL.
    #if JucePlugin_Build_Standalone
@@ -1716,6 +2009,8 @@ AionProcessor::~AionProcessor(){
     // A late picker callback must observe a dead owner and touch nothing.
     cancelSamplerChooser();
     samplerChooser.reset();samplerChooserLifetime.reset();
+    engine.setHostedInstrumentSource(nullptr);
+    hostedInstrument.reset();
 }
 bool AionProcessor::updateMidi(aion::MidiSettings next,const aion::MixerSettings* mixer){
     std::lock_guard guard(midiSettingsMutex);
@@ -4899,6 +5194,12 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     aion::MixerSettings mixer;
     aion::InputFxLibrary inputFxLibrary;
     if(!parseMixerSettingsState(state,mixer,inputFxLibrary,reason))return false;
+    aion::HostedInstrumentState hostedInstrument;
+    if(!parseHostedInstrumentStateTree(state,hostedInstrument,reason))return false;
+    if(mixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
+        &&hostedInstrument.plugin.identifier.empty()){
+        reason="Project selects a hosted instrument without a persisted plugin identity";return false;
+    }
     DroneSession restoredDrones;
     if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
     SamplerSession restoredSamplers;
@@ -4957,7 +5258,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
-            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="DroneState"
+            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="HostedInstrumentState"||type=="DroneState"
             ||type=="SamplerState"||type=="TrackerState"){
             // Validated above by the shared section readers.
         }else{
@@ -5000,6 +5301,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->midi=midi;
         staged->mixer=mixer;
         staged->inputFxLibrary=inputFxLibrary;
+        staged->hostedInstrument=hostedInstrument;
         staged->drone=restoredDrones;
         staged->sampler=restoredSamplers;
         staged->tracker=restoredTracker;
@@ -5517,6 +5819,7 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenGui=false;
     projectOpenCommitFence.store(false,std::memory_order_release);
     projectOpenCommitParameterNormalized.clear();
+    projectOpenHostedRuntime.reset();
     projectOpenStaged.reset();
     projectOpenInstalled=false;
     projectOpenMessageAdopted=false;
@@ -5784,6 +6087,9 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         }
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
+        hostedInstrument->publish(std::move(projectOpenHostedRuntime));
+        std::swap(hostedInstrumentState,staged.hostedInstrument);
+        if(!hostedInstrumentError.isEmpty())hostedInstrumentError={};
         const auto droneChainRevision=droneSession.chainRevision;
         const auto droneParamRevision=droneSession.paramRevision;
         const auto samplerChainRevision=samplerSession.chainRevision;
@@ -5947,6 +6253,7 @@ void AionProcessor::serviceProjectOpen(){
             return;
         }
         projectOpenStaged=std::move(job->openStaged);
+        projectOpenHostedRuntime.reset();
         // Normalize and validate every resource the post-commit message adoption
         // will touch. These checks must pass BEFORE the audio transaction so no
         // fallible state work remains after PCM/FX become audible.
@@ -6081,6 +6388,22 @@ void AionProcessor::serviceProjectOpen(){
             juce::String samplerPreflightError;
             if(!preflightSamplerArchive(projectOpenStaged->samplerClips,samplerPreflightError)){
                 abortProjectOpen("Project open refused: "+samplerPreflightError);
+                return;
+            }
+        }
+        projectOpenHostedRuntime.reset();
+        if(projectOpenStaged->hostedInstrument.plugin.identifier.empty()
+            &&projectOpenStaged->mixer.input.sourceMode==aion::InputSourceMode::hostedInstrument){
+            abortProjectOpen("Project open failed: hosted instrument is unavailable");
+            return;
+        }
+        if(!projectOpenStaged->hostedInstrument.plugin.identifier.empty()){
+            juce::String hostedError;
+            projectOpenHostedRuntime=hostedInstrument->createRuntime(
+                projectOpenStaged->hostedInstrument.plugin,projectOpenStaged->hostedInstrument.state,
+                !projectOpenStaged->hostedInstrument.state.empty(),job->sampleRate,nullptr,hostedError);
+            if(!projectOpenHostedRuntime){
+                abortProjectOpen("Project open failed: hosted instrument is unavailable");
                 return;
             }
         }
@@ -6844,6 +7167,7 @@ void AionProcessor::timerCallback(){
    #endif
     serviceMidi();
     serviceSamplers();
+    serviceHostedInstrument();
     serviceMeters(true);
     serviceEqualizer();
     serviceLoadResult();
@@ -6928,6 +7252,9 @@ void AionProcessor::prepareToPlay(double rate, int) {
      discardSamplerFxReplacements();
      publishSamplerFx();
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
+     // Reprepare the off-audio hosted instrument at the stopped lifecycle
+     // boundary. Failure latches its runtime failed so audio stays silent.
+     { juce::String hostedError; if(!hostedInstrument->prepare(rate,hostedError))hostedInstrumentError=hostedError; }
      // prepare rebuilds every D ring from the published state, so an unfinished
      // live replacement is retired with it instead of committing into the new
      // generation. Deferred restore work belongs to the old ring/graph generation too.
@@ -7181,6 +7508,8 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveFullPresetIntent(state); // Still-valid accepted intent only; never adoption.
     state.removeChild(state.getChildWithName("MixerState"),nullptr);
     state.appendChild(makeMixerStateTree(mixerSettings,inputFxLibrary),nullptr);
+    state.removeChild(state.getChildWithName("HostedInstrumentState"),nullptr);
+    state.appendChild(makeHostedInstrumentStateTree(hostedInstrumentState),nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
@@ -7207,6 +7536,11 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         aion::InputFxLibrary restoredLibrary;
         juce::String mixerReason;
         if(!parseMixerSettingsState(state,restoredMixer,restoredLibrary,mixerReason))return;
+        aion::HostedInstrumentState restoredHosted;
+        juce::String hostedReason;
+        if(!parseHostedInstrumentStateTree(state,restoredHosted,hostedReason))return;
+        if(restoredMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
+            &&restoredHosted.plugin.identifier.empty())return;
         DroneSession restoredDrones;
         if(!readDrones(state,restoredDrones))return;
         SamplerSession restoredSamplers;
@@ -7219,6 +7553,14 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             // or the staged pair is invalid. Both queues have one message-side
             // producer, so preflight remains valid through the paired push.
             if(!engine.canConfigureMidiAndMixer(next,restoredMixer))return;
+            std::unique_ptr<aion::HostedRuntime> preparedHosted;
+            if(!restoredHosted.plugin.identifier.empty()){
+                juce::String hostedError;
+                const double hostedRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+                preparedHosted=hostedInstrument->createRuntime(restoredHosted.plugin,restoredHosted.state,
+                    !restoredHosted.state.empty(),hostedRate,nullptr,hostedError);
+                if(!preparedHosted)return;
+            }
             next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
@@ -7230,6 +7572,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             tapTempo.reset(); // A host state load replaces the tempo authority too.
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
+            hostedInstrument->publish(std::move(preparedHosted));
+            hostedInstrumentState=restoredHosted;
+            hostedInstrumentError={};
             const auto droneChainRevision=droneSession.chainRevision;
             const auto droneParamRevision=droneSession.paramRevision;
             const auto samplerChainRevision=samplerSession.chainRevision;
@@ -7329,6 +7674,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="sampler")return action=="get"||action=="status";
     if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status"||action=="save";
     if(operation=="mixer")return action=="presets";
+    if(operation=="hostedInstrument")return action=="formats"||action=="discover"||action=="get";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
 }
@@ -7373,6 +7719,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
     serviceSamplers();
+    serviceHostedInstrument();
     serviceMeters();
     serviceLoadResult();
     serviceReaperExport();
@@ -7488,7 +7835,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         midiView->setProperty("status",midiStatus);result->setProperty("midi",midiReply);
         const float masterValue = master->load();
         result->setProperty("masterGain", std::isfinite(masterValue) ? juce::jlimit(0.0f, 2.0f, masterValue) : 0.0f);
-        result->setProperty("inputAvailable",inputAvailable(*this));
+        result->setProperty("inputAvailable",effectiveInputAvailable());
         droneSnapshot(*result);
         samplerSnapshot(*result);
         {std::lock_guard guard(midiSettingsMutex);result->setProperty("tracker",trackerStatusValue(latest.tracker));}
@@ -7510,7 +7857,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             aion::MixerSettings mixerCopy;
             aion::InputFxLibrary libraryCopy;
             {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;libraryCopy=inputFxLibrary;}
-            result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,inputAvailable(*this)));
+            result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,effectiveInputAvailable()));
+            result->setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
             result->setProperty("inputMeter",meterReadingValue(latest.inputMeter));
             result->setProperty("recordMeter",meterReadingValue(latest.recordMeter));
         }
@@ -8146,6 +8494,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 if(mode=="stereo")next.input.sourceMode=aion::InputSourceMode::stereo;
                 else if(mode=="mono-left")next.input.sourceMode=aion::InputSourceMode::monoLeft;
                 else if(mode=="mono-right")next.input.sourceMode=aion::InputSourceMode::monoRight;
+                else if(mode=="hosted-instrument")next.input.sourceMode=aion::InputSourceMode::hostedInstrument;
                 else return fail("Unsupported input source mode");
             }
             double trim=0;
@@ -8189,6 +8538,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 else return fail("Unsupported loop capture tap");
             }
             if(!aion::validMixerSettings(next))return fail("Invalid mixer settings");
+            if(next.input.sourceMode==aion::InputSourceMode::hostedInstrument
+                &&hostedInstrumentState.plugin.identifier.empty())
+                return fail("No hosted instrument loaded");
         }else if(action=="chain"){
             const auto inputId=request.getProperty("inputId",{}),order=request.getProperty("order",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
@@ -8626,7 +8978,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 ++inputFxLibrary.chainPresetCount;
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="applyUserChainPreset"){
@@ -8639,7 +8991,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
                 mixerSettings=next;midiMixerRetry=false;
                 result->setProperty("ok",true);
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="renameChainPreset"){
@@ -8656,7 +9008,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.chainPresets[i].name=utf8;
                     result->setProperty("ok",true);
                     result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[i]));
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown chain preset");
@@ -8679,7 +9031,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 ++inputFxLibrary.chainPresetCount;
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="moveChainPreset"){
@@ -8699,7 +9051,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 std::swap(inputFxLibrary.chainPresets[index],inputFxLibrary.chainPresets[target]);
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[target]));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="deleteChainPreset"){
@@ -8710,7 +9062,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.chainPresets[inputFxLibrary.chainPresetCount-1]=aion::UserChainPreset{};
                     --inputFxLibrary.chainPresetCount;
                     result->setProperty("ok",true);
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown chain preset");
@@ -8735,7 +9087,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 ++inputFxLibrary.count;
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             const auto presetIdValue=request.getProperty("presetId",{});
@@ -8757,7 +9109,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.presets[i].name=utf8;
                     result->setProperty("ok",true);
                     result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[i]));
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown input FX preset");
@@ -8781,7 +9133,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 ++inputFxLibrary.count;
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="movePreset"){
@@ -8802,7 +9154,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 std::swap(inputFxLibrary.presets[index],inputFxLibrary.presets[target]);
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[target]));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                 return reply;
             }
             if(action=="deletePreset"){
@@ -8813,7 +9165,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.presets[inputFxLibrary.count-1]=aion::InputFxPreset{};
                     --inputFxLibrary.count;
                     result->setProperty("ok",true);
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown input FX preset");
@@ -8830,7 +9182,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
         mixerSettings=next;midiMixerRetry=false;
         result->setProperty("ok",true);
-        result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+        result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+    } else if(operation == "hostedInstrument") {
+        if(!hostedInstrumentRequest(request,*result))return reply;
+        result->setProperty("ok",true);
     } else if (operation == "setParameter") {
         const auto id = request.getProperty("id", {}).toString();
         const bool boolean=id=="inputMonitor"||id=="autoPlayAfterRecord"||id=="countInVisual"||id=="countInAudio"||id=="metronomeEnabled";
@@ -8911,7 +9266,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             || ((actionName=="merge"||actionName=="clearMergedSource")&&number!=std::floor(number))
             || (actionName == "nudgeStart" && number != -1 && number != 1)
             || ((actionName == "mute" || actionName == "reverse") && number != 0 && number != 1)) return fail("Action value outside range");
-        if(actionName=="record"&&!inputAvailable(*this))return fail("No native input: enable an input device and Unmute Input in Options, or route audio from the host.");
+        if(actionName=="record"&&!effectiveInputAvailable())return fail("No native input: enable an input device and Unmute Input in Options, or route audio from the host.");
         const auto requestId = nextRequest + 1;
         const bool priorityBarrier=actionName=="stopAll"||actionName=="clear"||actionName=="clearAll";
         const bool projectOpenActive=projectOpenCommitFence.load(std::memory_order_acquire)
@@ -8970,7 +9325,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                                      requestId, static_cast<std::uint32_t>(static_cast<int>(generation)), static_cast<float>(number)))
                 return fail("Audio generation changed or command queue is full");
         } else if (!engine.enqueueLoop({static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)), requestId,
-                                static_cast<std::uint32_t>(static_cast<int>(generation)), 0, actionName=="multiply"?(inputAvailable(*this)?1.0f:0.0f):(actionName=="startDelay"||actionName=="clearMergedSource")?number:static_cast<double>(static_cast<float>(number))}))
+                                static_cast<std::uint32_t>(static_cast<int>(generation)), 0, actionName=="multiply"?(effectiveInputAvailable()?1.0f:0.0f):(actionName=="startDelay"||actionName=="clearMergedSource")?number:static_cast<double>(static_cast<float>(number))}))
             return fail("Audio generation changed or command queue is full");
         if(actionName=="solo"){
             // Reference SoloManager.startSolo clears any active drone solo when

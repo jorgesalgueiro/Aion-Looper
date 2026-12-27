@@ -1,0 +1,885 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// InputId 0 native VST3/LV2 hosted-instrument foundation. Embedded in the
+// existing production processor test target because the CMake source list is
+// owner-protected. Deterministic tests inject a JUCE AudioPluginInstance through
+// the same host/state/audio owner path; external plugin binaries, audio devices
+// and listening remain honest separate validation.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+#include "plugin/HostedInstrumentHost.h"
+namespace hosted_fixture {
+struct ToneState { float left=0.25f,right=-0.125f; };
+std::atomic<int> toneCreated{0},toneDestroyed{0},toneLive{0},toneMaxLive{0};
+std::atomic<bool> toneFailProcess{false};
+std::atomic<int> toneNoteOns{0};
+void resetToneCounters(){
+    toneCreated=0;toneDestroyed=0;toneLive=0;toneMaxLive=0;
+    toneFailProcess=false;toneNoteOns=0;
+}
+class HostedTonePlugin final : public juce::AudioPluginInstance {
+public:
+    HostedTonePlugin()
+        : juce::AudioPluginInstance(juce::AudioProcessor::BusesProperties()
+              .withOutput("Output",juce::AudioChannelSet::stereo(),true)){
+        ++toneCreated;
+        const int live=++toneLive;
+        int previous=toneMaxLive.load();
+        while(live>previous&&!toneMaxLive.compare_exchange_weak(previous,live)){}
+    }
+    ~HostedTonePlugin() override {++toneDestroyed;--toneLive;}
+    const juce::String getName() const override {return "Aion Test Tone";}
+    void prepareToPlay(double,int) override {}
+    void releaseResources() override {}
+    void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer& midi) override {
+        if(toneFailProcess.load(std::memory_order_relaxed))
+            throw std::runtime_error("simulated hosted plugin failure");
+        for(const auto metadata:midi)
+            if(metadata.numBytes>=1&&metadata.data[0]==0x90&&metadata.numBytes>=3&&metadata.data[2]>0)
+                ++toneNoteOns;
+        const int channels=buffer.getNumChannels(),frames=buffer.getNumSamples();
+        for(int c=0;c<channels;++c){
+            auto* data=buffer.getWritePointer(c);
+            const float value=c==0?state.left:(c==1?state.right:0.0f);
+            for(int i=0;i<frames;++i)data[i]=value;
+        }
+    }
+    bool acceptsMidi() const override {return true;}
+    bool producesMidi() const override {return false;}
+    double getTailLengthSeconds() const override {return 0.0;}
+    int getNumPrograms() override {return 1;}
+    int getCurrentProgram() override {return 0;}
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override {return {};}
+    void changeProgramName(int,const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock& dest) override {
+        dest.replaceAll(&state,sizeof(state));
+    }
+    void setStateInformation(const void* data,int size) override {
+        if(size==0){state=ToneState{};return;}
+        if(size!=static_cast<int>(sizeof(ToneState)))
+            throw std::runtime_error("invalid hosted tone state size");
+        ToneState next{};
+        std::memcpy(&next,data,sizeof(next));
+        if(!std::isfinite(next.left)||!std::isfinite(next.right)
+            ||std::abs(next.left)>4.0f||std::abs(next.right)>4.0f)
+            throw std::runtime_error("invalid hosted tone state value");
+        state=next;
+    }
+    void fillInPluginDescription(juce::PluginDescription& description) const override {
+        description.name="Aion Test Tone";
+        description.pluginFormatName="VST3";
+        description.fileOrIdentifier=identity.identifier.c_str();
+        description.manufacturerName="Aion Test";
+        description.version="1.0";
+        description.uniqueId=identity.uniqueId;
+        description.isInstrument=true;
+    }
+    juce::AudioProcessorEditor* createEditor() override {return nullptr;}
+    bool hasEditor() const override {return false;}
+    static const aion::HostedPluginIdentity identity;
+    ToneState state{};
+};
+const aion::HostedPluginIdentity HostedTonePlugin::identity{
+    "VST3","synthetic:aion-tone.vst3","Aion Test Tone","Aion Test","1.0",0x41494f4e};
+std::string toneBytes(float left,float right){
+    ToneState state{left,right};
+    std::vector<std::uint8_t> bytes(sizeof(state));
+    std::memcpy(bytes.data(),&state,bytes.size());
+    return aion::encodeHostedStateBase64(bytes);
+}
+juce::String toneBase64(float left,float right){
+    const auto text=toneBytes(left,right);
+    return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
+}
+void installFactory(AionProcessor& processor){
+    processor.setHostedInstrumentTestFactoryForTest(
+        [](const aion::HostedPluginIdentity& identity,juce::String& error)
+            ->std::unique_ptr<juce::AudioPluginInstance>{
+            if(!aion::sameHostedPluginIdentity(identity,HostedTonePlugin::identity)){
+                error="Hosted instrument unavailable";return {};
+            }
+            return std::make_unique<HostedTonePlugin>();
+        },{HostedTonePlugin::identity});
+}
+void hostedCheck(bool ok,const char* why){if(!ok){std::cerr<<"HOSTED FAIL: "<<why<<'\n';std::exit(1);}}
+constexpr float rawLeft=0.25f,rawRight=-0.125f;
+struct ConstantHostedSource final : aion::HostedInstrumentSource {
+    float left=rawLeft,right=rawRight;
+    bool available=true;
+    int begins=0,renders=0,ends=0;
+    void beginBlock() noexcept override {++begins;}
+    bool render(float* outLeft,float* outRight,int frames,const aion::MidiEvent*,
+                std::size_t,std::uint32_t) noexcept override {
+        ++renders;
+        if(!available)return false;
+        for(int i=0;i<frames;++i){outLeft[i]=left;outRight[i]=right;}
+        return true;
+    }
+    void endBlock() noexcept override {++ends;}
+};
+void writeHostedLv2Fixture(const juce::File& bundle,const juce::String& uri,const juce::String& name){
+    hostedCheck(bundle.createDirectory().wasOk(),"hosted LV2 discovery fixture directory");
+    const auto manifest=bundle.getChildFile("manifest.ttl");
+    const auto plugin=bundle.getChildFile("plugin.ttl");
+    hostedCheck(manifest.replaceWithText(
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\n"
+        "<"+uri+">\n"
+        "    a lv2:Plugin ;\n"
+        "    lv2:binary <aion-test.so> ;\n"
+        "    rdfs:seeAlso <plugin.ttl> .\n"),"hosted LV2 discovery manifest");
+    hostedCheck(plugin.replaceWithText(
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
+        "@prefix doap: <http://usefulinc.com/ns/doap#> .\n\n"
+        "<"+uri+">\n"
+        "    a lv2:Plugin, lv2:GeneratorPlugin ;\n"
+        "    doap:name \""+name+"\" ;\n"
+        "    lv2:port [\n"
+        "        a lv2:AudioPort, lv2:OutputPort ;\n"
+        "        lv2:index 0 ;\n"
+        "        lv2:symbol \"out_l\" ;\n"
+        "        lv2:name \"Out L\" ;\n"
+        "    ], [\n"
+        "        a lv2:AudioPort, lv2:OutputPort ;\n"
+        "        lv2:index 1 ;\n"
+        "        lv2:symbol \"out_r\" ;\n"
+        "        lv2:name \"Out R\" ;\n"
+        "    ] .\n"),"hosted LV2 discovery plugin");
+}
+void feedEngine(aion::Engine& engine,int block,std::uint32_t frames,float left,float right){
+    std::vector<float> l(static_cast<std::size_t>(block)),r(static_cast<std::size_t>(block));
+    for(std::uint32_t offset=0;offset<frames;){
+        std::fill(l.begin(),l.end(),left);std::fill(r.begin(),r.end(),right);
+        const int count=static_cast<int>(std::min<std::uint32_t>(static_cast<std::uint32_t>(block),frames-offset));
+        float* channels[2]{l.data(),r.data()};
+        engine.process(channels,2,count);
+        offset+=static_cast<std::uint32_t>(count);
+    }
+}
+std::pair<std::vector<float>,std::vector<float>> exportEngineLoop(aion::Engine& engine,
+        int block,std::uint32_t frames,float hardwareLeft,float hardwareRight){
+    engine.enqueueLoop({aion::LoopAction::record,0,1,engine.generation(),0,0});
+    feedEngine(engine,block,frames,hardwareLeft,hardwareRight);
+    engine.enqueueLoop({aion::LoopAction::finish,0,2,engine.generation(),0,0});
+    feedEngine(engine,block,1,0,0);
+    aion::EngineView view{};
+    for(unsigned n=0;n<20000;++n){
+        while(engine.popView(view)){}
+        const auto track=engine.inspectAudioThread(0).track;
+        if(track.waveformId&&track.state!=aion::LoopState::finalizing&&track.state!=aion::LoopState::recording)break;
+        engine.process(nullptr,0,0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto track=engine.inspectAudioThread(0).track;
+    hostedCheck(track.waveformId!=0,"hosted armed loop finalized");
+    hostedCheck(engine.enqueueExport({0,engine.generation(),track.waveformId,true}),
+        "hosted armed loop float export admitted");
+    engine.process(nullptr,0,0);
+    aion::WavExport exported;
+    for(unsigned n=0;n<20000;++n){
+        if(engine.popExport(exported))break;
+        engine.process(nullptr,0,0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    hostedCheck(exported.floatLeft.size()==frames&&exported.floatRight.size()==frames,
+        "hosted armed loop exact frame count");
+    return {exported.floatLeft,exported.floatRight};
+}
+} // namespace hosted_fixture
+int hostedInstrumentProcessorTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted block size 64/128");
+    resetToneCounters();
+    auto stripResult=[&](MixerFixture& f){
+        f.setParameter("masterGain",1.0);
+        f.setParameter("inputMonitor",1.0);
+        auto reply=f.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"hosted strip settings");
+    };
+    {
+        MixerFixture f(block);
+        installFactory(*f.p);
+        auto hostedAction=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build,
+                              bool envelope=true){
+            int generation=0;
+            if(envelope)generation=static_cast<int>(f.snapshot().getProperty("generation",{}));
+            return f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","hostedInstrument");
+                o.setProperty("action",action);
+                if(envelope){
+                    o.setProperty("generation",generation);
+                    o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                }
+                if(build)build(o);
+            });
+        };
+        const auto formats=hostedAction("formats",{},false);
+        hostedCheck(static_cast<bool>(formats.getProperty("ok",{})),"hosted formats ok");
+        hostedCheck(static_cast<bool>(formats.getProperty("vst3",{}))&&
+            static_cast<bool>(formats.getProperty("lv2",{})),"hosted formats VST3/LV2");
+        const auto discoverPaths=[&](const std::vector<juce::String>& paths){
+            return hostedAction("discover",[&](juce::DynamicObject& o){
+                juce::Array<juce::var> values;
+                for(const auto& path:paths)values.add(path);
+                o.setProperty("paths",values);
+            },false);
+        };
+        const auto emptyDir=f.historyRoot.getChildFile("empty-hosted-bundles");
+        hostedCheck(emptyDir.createDirectory().wasOk(),"hosted empty discovery fixture");
+        const auto discover=discoverPaths({emptyDir.getFullPathName()});
+        hostedCheck(static_cast<bool>(discover.getProperty("ok",{})),"hosted discover ok");
+        hostedCheck((discover.getProperty("plugins",{}).getArray()!=nullptr)
+            &&discover.getProperty("plugins",{}).getArray()->isEmpty(),"hosted discover empty dir");
+        // Explicit discovery paths must be strictly path-scoped for LV2 because
+        // JUCE preloads default locations into its lilv world. Directory-boundary
+        // safety keeps sibling prefixes from matching the explicit root.
+        const auto explicitUri=juce::String("http://aion.invalid/plugins/explicit");
+        const auto scopedRoot=f.historyRoot.getChildFile("hosted-scoped-bundles");
+        const auto scopedBundle=scopedRoot.getChildFile("aion-explicit.lv2");
+        writeHostedLv2Fixture(scopedBundle,explicitUri,"Aion Explicit LV2");
+        const auto siblingRoot=f.historyRoot.getChildFile("hosted-scoped-bundles-other");
+        const auto siblingBundle=siblingRoot.getChildFile("aion-sibling.lv2");
+        writeHostedLv2Fixture(siblingBundle,"http://aion.invalid/plugins/sibling","Aion Sibling LV2");
+        const auto scoped=discoverPaths({scopedRoot.getFullPathName()});
+        hostedCheck(static_cast<bool>(scoped.getProperty("ok",{})),"hosted explicit scoped discover ok");
+        const auto* scopedPlugins=scoped.getProperty("plugins",{}).getArray();
+        hostedCheck(scopedPlugins!=nullptr&&scopedPlugins->size()==1,
+            "hosted explicit directory returns only its own LV2 bundle");
+        if(scopedPlugins!=nullptr&&scopedPlugins->size()==1){
+            const auto& entry=(*scopedPlugins)[0];
+            hostedCheck(entry.getProperty("format",{}).toString()=="LV2"
+                &&entry.getProperty("identifier",{}).toString()==explicitUri
+                &&entry.getProperty("name",{}).toString()=="Aion Explicit LV2"
+                &&static_cast<bool>(entry.getProperty("isInstrument",{})),
+                "hosted explicit LV2 bundle identity");
+        }
+        const auto fakeRoot=f.historyRoot.getChildFile("hosted-fake-bundles");
+        hostedCheck(fakeRoot.getChildFile("not-a-bundle.lv2").createDirectory().wasOk(),
+            "hosted fake LV2 entry fixture");
+        const auto fake=discoverPaths({fakeRoot.getFullPathName()});
+        hostedCheck(static_cast<bool>(fake.getProperty("ok",{}))
+            &&fake.getProperty("plugins",{}).getArray()!=nullptr
+            &&fake.getProperty("plugins",{}).getArray()->isEmpty(),
+            "hosted explicit non-plugin LV2 dir has no default leakage");
+        const auto direct=discoverPaths({scopedBundle.getFullPathName()});
+        hostedCheck(static_cast<bool>(direct.getProperty("ok",{}))
+            &&direct.getProperty("plugins",{}).getArray()!=nullptr
+            &&direct.getProperty("plugins",{}).getArray()->size()==1
+            &&(*direct.getProperty("plugins",{}).getArray())[0]
+                .getProperty("identifier",{}).toString()==explicitUri,
+            "hosted explicit LV2 bundle path discovery");
+        const auto multiple=discoverPaths({scopedRoot.getFullPathName(),
+            siblingRoot.getFullPathName()});
+        hostedCheck(static_cast<bool>(multiple.getProperty("ok",{}))
+            &&multiple.getProperty("plugins",{}).getArray()!=nullptr
+            &&multiple.getProperty("plugins",{}).getArray()->size()==2,
+            "hosted multiple explicit LV2 roots return their bundles only");
+        const auto initial=f.snapshot();
+        const auto initialMixer=initial.getProperty("mixer",{});
+        const auto initialHosted=initial.getProperty("hostedInstrument",{});
+        hostedCheck(!static_cast<bool>(initialHosted.getProperty("selected",true)),"hosted initially empty");
+
+        auto invalidLoad=hostedAction("load",[](juce::DynamicObject& o){
+            o.setProperty("format","VST3");
+            o.setProperty("identifier","synthetic:missing.vst3");
+            o.setProperty("uniqueId",static_cast<juce::int64>(7));
+        });
+        hostedCheck(!static_cast<bool>(invalidLoad.getProperty("ok",true))
+            &&!invalidLoad.getProperty("error",{}).toString().isEmpty(),"unavailable hosted plugin rejected");
+        hostedCheck(toneCreated.load()==0&&toneLive.load()==0,"unavailable plugin creates no instance");
+        const auto expired=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedInstrument");o.setProperty("action","load");
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+        });
+        hostedCheck(!static_cast<bool>(expired.getProperty("ok",true))
+            &&expired.getProperty("error",{}).toString().contains("expired"),"expired hosted command rejected");
+        const auto stale=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedInstrument");o.setProperty("action","load");
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))+99);
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        hostedCheck(!static_cast<bool>(stale.getProperty("ok",true))
+            &&stale.getProperty("error",{}).toString().contains("generation"),"stale hosted generation rejected");
+        const auto malformed=hostedAction("load",[](juce::DynamicObject& o){
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            o.setProperty("state","not-base64!!!");
+        });
+        hostedCheck(!static_cast<bool>(malformed.getProperty("ok",true))
+            &&malformed.getProperty("error",{}).toString().contains("state is invalid"),"malformed hosted load state rejected");
+        hostedCheck(toneCreated.load()==0,"rejected load creates no runtime");
+        auto unchanged=f.snapshot();
+        hostedCheck(juce::JSON::toString(unchanged.getProperty("mixer",{}))
+            ==juce::JSON::toString(initialMixer),"rejected hosted loads preserve mixer");
+        hostedCheck(juce::JSON::toString(unchanged.getProperty("hostedInstrument",{}))
+            ==juce::JSON::toString(initialHosted),"rejected hosted loads preserve hosted state");
+
+        auto load=[&](){
+            return hostedAction("load",[](juce::DynamicObject& o){
+                o.setProperty("format","VST3");
+                o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+                o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            });
+        };
+        const auto loaded=load();
+        hostedCheck(static_cast<bool>(loaded.getProperty("ok",{})),
+            loaded.getProperty("error",{}).toString().toRawUTF8());
+        hostedCheck(toneCreated.load()==1&&toneLive.load()==1,"hosted load creates one instance");
+        auto afterLoad=f.snapshot();
+        hostedCheck(afterLoad.getProperty("mixer",{}).getProperty("inputs",{}).getArray()!=nullptr
+            &&afterLoad.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                .getProperty("sourceMode",{}).toString()=="hosted-instrument",
+            "hosted load selects hosted-instrument source");
+        hostedCheck(static_cast<bool>(afterLoad.getProperty("hostedInstrument",{}).getProperty("selected",false))
+            &&afterLoad.getProperty("hostedInstrument",{}).getProperty("status",{}).toString()=="ready",
+            "hosted load publishes ready identity");
+        stripResult(f);
+        f.pump(4096,0.75f,-0.5f);
+        hostedCheck(std::abs(f.audio.getSample(0,block-1)-rawLeft*0.25f)<1e-5f
+            &&std::abs(f.audio.getSample(1,block-1)-rawRight*0.25f)<1e-5f,
+            "hosted source replaces hardware input on monitor path");
+        // MIDI input is forwarded to the hosted instrument on the audio callback.
+        f.midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{100}),0);
+        f.audio.clear();
+        f.p->processBlock(f.audio,f.midi);f.midi.clear();
+        hostedCheck(toneNoteOns.load()>=1,"hosted instrument receives MIDI note");
+        // Zero allocation/deletion/locking on our audio callback path.
+        {
+            const auto before=operations;watching=true;
+            f.process(0.75f,-0.5f);
+            watching=false;
+            hostedCheck(operations==before,"hosted instrument callback zero allocation/free");
+            hostedCheck(toneDestroyed.load()==0,"hosted active instance not deleted on callback");
+        }
+        // Master take and aligned DRY/WET stems through trim/fader.
+        const auto masterPath=f.historyRoot.getChildFile("hosted-take.wav");
+        const int frames=2048;
+        auto run=runProcessorMaster(f,frames,0.75f,-0.5f,masterPath);
+        hostedCheck(run.takeLeft.size()==static_cast<std::size_t>(frames)
+            &&run.monitorLeft.size()==static_cast<std::size_t>(frames),"hosted take frame count");
+        const float expectedWetL=rawLeft*0.5f,expectedWetR=rawRight*0.5f;
+        const float expectedPerfL=expectedWetL*0.5f,expectedPerfR=expectedWetR*0.5f;
+        for(int i=0;i<frames;++i){
+            hostedCheck(std::abs(run.takeLeft[static_cast<std::size_t>(i)]-expectedPerfL)<1e-6f
+                &&std::abs(run.takeRight[static_cast<std::size_t>(i)]-expectedPerfR)<1e-6f,
+                "hosted performed master equals WET*fader*masterGain");
+            hostedCheck(std::abs(run.monitorLeft[static_cast<std::size_t>(i)]-expectedPerfL)<1e-6f
+                &&std::abs(run.monitorRight[static_cast<std::size_t>(i)]-expectedPerfR)<1e-6f,
+                "hosted monitor equals performed path");
+        }
+        auto decodeStem=[&](const juce::File& file){
+            const auto bytes=readMasterFile(file);
+            aion::WavData data;
+            masterCheck(aion::decodeWavProjectFloat32(
+                std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+                48000.0,static_cast<std::uint32_t>(frames),data)==aion::WavDecodeStatus::ok,
+                "hosted stem WAV decode");
+            return data;
+        };
+        const auto dryStem=decodeStem(masterPath.getParentDirectory().getChildFile(
+            masterPath.getFileNameWithoutExtension()+".input0-dry.wav"));
+        const auto wetStem=decodeStem(masterPath.getParentDirectory().getChildFile(
+            masterPath.getFileNameWithoutExtension()+".input0-wet.wav"));
+        hostedCheck(dryStem.left.size()==static_cast<std::size_t>(frames),"hosted dry stem frames");
+        for(int i=0;i<frames;++i){
+            hostedCheck(std::abs(dryStem.left[static_cast<std::size_t>(i)]-rawLeft)<1e-6f
+                &&std::abs(dryStem.right[static_cast<std::size_t>(i)]-rawRight)<1e-6f,
+                "hosted DRY stem is pre-trim source");
+            hostedCheck(std::abs(wetStem.left[static_cast<std::size_t>(i)]-expectedWetL)<1e-6f
+                &&std::abs(wetStem.right[static_cast<std::size_t>(i)]-expectedWetR)<1e-6f,
+                "hosted WET stem is post-trim before fader");
+        }
+        // Existing input FX chain processes hosted WET; mute affects performed
+        // master/monitor but leaves aligned stems carrying the wet signal.
+        const auto fxReply=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");
+            o.setProperty("inputId",0);o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","native:drive");o.setProperty("enabled",true);
+            o.setProperty("preset","tube-warmth");
+        });
+        hostedCheck(static_cast<bool>(fxReply.getProperty("ok",{})),"hosted input FX placement");
+        hostedCheck(static_cast<bool>(f.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("mute",true);
+        }).getProperty("ok",{})),"hosted mute applied");
+        f.pump(4096,0.75f,-0.5f);
+        hostedCheck(std::abs(f.audio.getSample(0,block-1))<1e-7f
+            &&std::abs(f.audio.getSample(1,block-1))<1e-7f,"hosted mute silences monitor while input present");
+        const auto mutedPath=f.historyRoot.getChildFile("hosted-muted.wav");
+        auto mutedRun=runProcessorMaster(f,frames,0.75f,-0.5f,mutedPath);
+        float maxMuted=0.0f;
+        for(int i=0;i<frames;++i){
+            maxMuted=std::max(maxMuted,std::abs(mutedRun.takeLeft[static_cast<std::size_t>(i)]));
+            maxMuted=std::max(maxMuted,std::abs(mutedRun.takeRight[static_cast<std::size_t>(i)]));
+            maxMuted=std::max(maxMuted,std::abs(mutedRun.monitorLeft[static_cast<std::size_t>(i)]));
+            maxMuted=std::max(maxMuted,std::abs(mutedRun.monitorRight[static_cast<std::size_t>(i)]));
+        }
+        hostedCheck(maxMuted<1e-6f,"hosted muted performed master is silent");
+        const auto mutedDryBytes=readMasterFile(mutedPath.getParentDirectory().getChildFile(
+            mutedPath.getFileNameWithoutExtension()+".input0-dry.wav"));
+        const auto mutedWetBytes=readMasterFile(mutedPath.getParentDirectory().getChildFile(
+            mutedPath.getFileNameWithoutExtension()+".input0-wet.wav"));
+        aion::WavData mutedDry,mutedWet;
+        masterCheck(aion::decodeWavProjectFloat32(
+            std::span<const std::uint8_t>(mutedDryBytes.data(),mutedDryBytes.size()),
+            48000.0,static_cast<std::uint32_t>(frames),mutedDry)==aion::WavDecodeStatus::ok
+            &&aion::decodeWavProjectFloat32(
+                std::span<const std::uint8_t>(mutedWetBytes.data(),mutedWetBytes.size()),
+                48000.0,static_cast<std::uint32_t>(frames),mutedWet)==aion::WavDecodeStatus::ok,
+            "hosted muted stems decode");
+        bool wetDiffers=false;
+        for(int i=0;i<frames;++i){
+            hostedCheck(std::abs(mutedDry.left[static_cast<std::size_t>(i)]-rawLeft)<1e-6f
+                &&std::abs(mutedDry.right[static_cast<std::size_t>(i)]-rawRight)<1e-6f,
+                "hosted muted DRY stem still carries source");
+            hostedCheck(std::abs(mutedWet.left[static_cast<std::size_t>(i)]-expectedWetL)>1e-4f
+                ||std::abs(mutedWet.right[static_cast<std::size_t>(i)]-expectedWetR)>1e-4f,
+                "hosted WET stem carries input FX chain");
+            wetDiffers=true;
+        }
+        hostedCheck(wetDiffers&&mutedWet.left.size()==static_cast<std::size_t>(frames),
+            "hosted input FX wet stem exact frames");
+        // Clear FX and unmute for state/crash tests.
+        const auto clearFx=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");
+            o.setProperty("inputId",0);o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","empty");
+        });
+        hostedCheck(static_cast<bool>(clearFx.getProperty("ok",{})),"hosted input FX cleared");
+        hostedCheck(static_cast<bool>(f.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("mute",false);
+        }).getProperty("ok",{})),"hosted unmuted");
+        f.pump(4096,0.75f,-0.5f);
+
+        // Opaque state apply/reject and host-state versioned persistence.
+        const auto setTone=[&](float left,float right){
+            return hostedAction("setState",[&](juce::DynamicObject& o){
+                o.setProperty("state",toneBase64(left,right));
+            });
+        };
+        hostedCheck(static_cast<bool>(setTone(0.4f,-0.2f).getProperty("ok",{})),"hosted setState ok");
+        f.pump(4096,0.75f,-0.5f);
+        hostedCheck(std::abs(f.audio.getSample(0,0)-0.4f*0.5f*0.5f)<1e-5f
+            &&std::abs(f.audio.getSample(1,0)+0.2f*0.5f*0.5f)<1e-5f,
+            "hosted setState changes rendered instrument audio");
+        const auto badState=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedInstrument");o.setProperty("action","setState");
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            std::vector<std::uint8_t> bytes(3,0x11);
+            const auto encoded=aion::encodeHostedStateBase64(bytes);
+            o.setProperty("state",juce::String::fromUTF8(encoded.data(),static_cast<int>(encoded.size())));
+        });
+        hostedCheck(!static_cast<bool>(badState.getProperty("ok",true)),"invalid plugin state rejected");
+        f.pump(4096,0.75f,-0.5f);
+        hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.1f)<1e-5f
+            &&std::abs(f.audio.getSample(1,block-1)+0.05f)<1e-5f,
+            "invalid plugin state leaves active audio unchanged");
+        juce::MemoryBlock saved;
+        f.p->getStateInformation(saved);
+        auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(savedXml!=nullptr,"hosted state XML");
+        auto* mixerXml=savedXml? savedXml->getChildByName("MixerState"):nullptr;
+        auto* hostedXml=savedXml? savedXml->getChildByName("HostedInstrumentState"):nullptr;
+        masterCheck(mixerXml!=nullptr&&mixerXml->getIntAttribute("version")==3,
+            "Hosted integration keeps MixerState v3");
+        masterCheck(hostedXml!=nullptr&&hostedXml->getIntAttribute("version")==1,
+            "HostedInstrumentState v1 present");
+        masterCheck(hostedXml&&hostedXml->getStringAttribute("format")=="VST3"
+            &&hostedXml->getStringAttribute("identifier")==juce::String(HostedTonePlugin::identity.identifier)
+            &&hostedXml->getStringAttribute("name")=="Aion Test Tone"
+            &&hostedXml->getStringAttribute("uniqueId")==juce::String(static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId))
+            &&hostedXml->getStringAttribute("state")==toneBase64(0.4f,-0.2f),
+            "hosted identity and opaque state persisted");
+        const auto goodXml=std::make_unique<juce::XmlElement>(*savedXml);
+        auto rejectedRestore=[&](juce::XmlElement& bad,const char* why){
+            juce::MemoryBlock xmlBlock;
+            AionProcessor::copyXmlToBinary(bad,xmlBlock);
+            f.p->setStateInformation(xmlBlock.getData(),static_cast<int>(xmlBlock.getSize()));
+            const auto state=f.snapshot();
+            hostedCheck(static_cast<bool>(state.getProperty("hostedInstrument",{}).getProperty("selected",false))
+                &&state.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                    .getProperty("sourceMode",{}).toString()=="hosted-instrument",why);
+            f.pump(4096,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.1f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.05f)<1e-5f,why);
+        };
+        {
+            auto bad=std::make_unique<juce::XmlElement>(*goodXml);
+            bad->getChildByName("HostedInstrumentState")->setAttribute("version",2);
+            rejectedRestore(*bad,"future hosted state version rejected atomically");
+        }
+        {
+            auto bad=std::make_unique<juce::XmlElement>(*goodXml);
+            bad->getChildByName("HostedInstrumentState")->setAttribute("state","@@@");
+            rejectedRestore(*bad,"malformed hosted state XML rejected atomically");
+        }
+        {
+            auto bad=std::make_unique<juce::XmlElement>(*goodXml);
+            bad->getChildByName("HostedInstrumentState")->setAttribute("identifier","synthetic:missing.vst3");
+            rejectedRestore(*bad,"unavailable hosted state restore rejected atomically");
+        }
+        {
+            auto bad=std::make_unique<juce::XmlElement>(*goodXml);
+            bad->removeChildElement(bad->getChildByName("HostedInstrumentState"),true);
+            rejectedRestore(*bad,"hosted source without identity rejected atomically");
+        }
+        // Legacy hardware state without hosted section restores and unloads the plugin.
+        {
+            auto legacy=std::make_unique<juce::XmlElement>(*goodXml);
+            legacy->removeChildElement(legacy->getChildByName("HostedInstrumentState"),true);
+            legacy->getChildByName("MixerState")->getChildByName("InputStrip")->setAttribute("sourceMode","stereo");
+            juce::MemoryBlock xmlBlock;
+            AionProcessor::copyXmlToBinary(*legacy,xmlBlock);
+            f.p->setStateInformation(xmlBlock.getData(),static_cast<int>(xmlBlock.getSize()));
+            f.pump(4096,0.75f,-0.5f);
+            const auto state=f.snapshot();
+            hostedCheck(!static_cast<bool>(state.getProperty("hostedInstrument",{}).getProperty("selected",true)),
+                "legacy hardware state clears hosted selection");
+            hostedCheck(state.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                .getProperty("sourceMode",{}).toString()=="stereo","legacy hardware source restored");
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.75f*0.5f*0.5f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.5f*0.5f*0.5f)<1e-5f,
+                "hardware input path restored unchanged after unload");
+            hostedCheck(toneDestroyed.load()>=1&&toneLive.load()==0,
+                "unloaded hosted instance deleted off audio");
+        }
+        // Restore saved hosted state through the production host-state path.
+        {
+            juce::MemoryBlock xmlBlock;
+            AionProcessor::copyXmlToBinary(*goodXml,xmlBlock);
+            f.p->setStateInformation(xmlBlock.getData(),static_cast<int>(xmlBlock.getSize()));
+            hostedCheck(toneLive.load()==1&&toneCreated.load()>=2,
+                "hosted state restore recreates plugin identity/state");
+            f.pump(4096,0.75f,-0.5f);
+            const auto state=f.snapshot();
+            hostedCheck(static_cast<bool>(state.getProperty("hostedInstrument",{}).getProperty("selected",false))
+                &&state.getProperty("hostedInstrument",{}).getProperty("sourceMode",{}).toString()=="hosted-instrument",
+                "hosted state restore reselects hosted source");
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.1f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.05f)<1e-5f,
+                "hosted state restore renders saved opaque state");
+        }
+        // Crash/failure fail-closed: no hardware substitution, zeros until reload.
+        {
+            toneFailProcess=true;
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1))<1e-7f
+                &&std::abs(f.audio.getSample(1,block-1))<1e-7f,
+                "failed hosted plugin latches silence without hardware substitution");
+            auto state=f.snapshot();
+            hostedCheck(state.getProperty("hostedInstrument",{}).getProperty("status",{}).toString()=="failed"
+                &&!static_cast<bool>(state.getProperty("hostedInstrument",{}).getProperty("available",true)),
+                "failed hosted plugin reports failed status");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1))<1e-7f,
+                "failed hosted plugin remains fail-closed");
+            toneFailProcess=false;
+            hostedCheck(static_cast<bool>(setTone(0.4f,-0.2f).getProperty("ok",{})),
+                "hosted reload after failure accepted");
+            f.pump(4096,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.1f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.05f)<1e-5f,
+                "hosted state reload recovers audio after failure");
+            (void)f.snapshot(); // Message service retires the failed instance off audio.
+            hostedCheck(toneLive.load()==1&&toneMaxLive.load()<=2,
+                "bounded hosted instance handoff count");
+        }
+        // Unload returns to hardware source; old instance deleted only on message service.
+        {
+            const int destroyedBefore=toneDestroyed.load();
+            const auto unloaded=hostedAction("unload",{});
+            hostedCheck(static_cast<bool>(unloaded.getProperty("ok",{})),"hosted unload accepted");
+            f.process(0.75f,-0.5f);
+            hostedCheck(toneDestroyed.load()==destroyedBefore,
+                "hosted unload does not delete plugin on audio callback");
+            auto state=f.snapshot();
+            hostedCheck(!static_cast<bool>(state.getProperty("hostedInstrument",{}).getProperty("selected",true))
+                &&state.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                    .getProperty("sourceMode",{}).toString()=="stereo",
+                "hosted unload returns explicit hardware source");
+            hostedCheck(toneDestroyed.load()==destroyedBefore+1&&toneLive.load()==0,
+                "retired hosted plugin deleted on message service");
+            f.pump(4096,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.75f*0.5f*0.5f)<1e-5f,
+                "hardware source after hosted unload");
+        }
+        // Save/load hosted project archive through the shared project transaction.
+        {
+            const auto projectRoot=f.historyRoot.getChildFile("hosted-project");
+            masterCheck(projectRoot.createDirectory().wasOk(),"hosted project fixture dir");
+            const auto archive=projectRoot.getChildFile("hosted.aionp");
+            const auto restore=load();
+            hostedCheck(static_cast<bool>(restore.getProperty("ok",{})),"hosted project source load");
+            hostedCheck(static_cast<bool>(setTone(0.4f,-0.2f).getProperty("ok",{})),"hosted project state load");
+            f.pump(4096,0.75f,-0.5f);
+            auto snapshot=f.snapshot();
+            auto save=f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","project");o.setProperty("action","save");
+                o.setProperty("path",archive.getFullPathName());
+                o.setProperty("overwrite",false);o.setProperty("projectName","Hosted Project");
+                o.setProperty("generation",static_cast<int>(snapshot.getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            });
+            masterCheck(static_cast<bool>(save.getProperty("ok",{})),
+                save.getProperty("error",{}).toString().toRawUTF8());
+            const auto saveWanted=static_cast<int>(save.getProperty("requestId",{}));
+            for(unsigned n=0;n<20000;++n){
+                f.p->processBlock(f.flush,f.midi);f.midi.clear();
+                snapshot=f.snapshot();
+                if(static_cast<int>(snapshot.getProperty("projectSaveRequest",{}))==saveWanted
+                    &&!static_cast<bool>(snapshot.getProperty("projectSaveBusy",true)))break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            masterCheck(snapshot.getProperty("projectSaveState",{}).toString()=="saved",
+                "hosted project archive saved");
+            const auto beforeOpenCreated=toneCreated.load();
+            const int beforeOpenLive=toneLive.load();
+            auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+                projectRoot.getChildFile("restore-recent.json"),projectRoot.getChildFile("restore-recovery"));
+            restored->setPlayConfigDetails(2,2,48000,block);
+            restored->prepareToPlay(48000,block);
+            juce::AudioBuffer<float> restoreAudio(2,block);
+            juce::MidiBuffer restoreMidi;
+            auto restorePump=[&](float left,float right){
+                for(int i=0;i<block;++i){restoreAudio.setSample(0,i,left);restoreAudio.setSample(1,i,right);}
+                restored->processBlock(restoreAudio,restoreMidi);restoreMidi.clear();
+            };
+            auto snapshotOf=[&](AionProcessor& processor){
+                return processor.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            };
+            auto openRequest=[&](AionProcessor& processor){
+                auto request=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+                request.getDynamicObject()->setProperty("path",archive.getFullPathName());
+                return processor.request({request});
+            };
+            auto waitOpen=[&](AionProcessor& processor,const juce::var& reply,const char* why){
+                const int wanted=static_cast<int>(reply.getProperty("requestId",{}));
+                juce::var state;
+                for(unsigned n=0;n<20000;++n){
+                    restorePump(0.75f,-0.5f);
+                    state=snapshotOf(processor);
+                    if(static_cast<int>(state.getProperty("projectOpenRequest",{}))==wanted
+                        &&!static_cast<bool>(state.getProperty("projectOpenBusy",true)))return state;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                masterCheck(false,why);return state;
+            };
+            // Unavailable plugin during project open fails closed before commit.
+            restorePump(0.75f,-0.5f);
+            auto missingFactoryOpen=openRequest(*restored);
+            auto missingState=waitOpen(*restored,missingFactoryOpen,
+                "project open without hosted plugin terminal");
+            hostedCheck(missingState.getProperty("projectOpenState",{}).toString()=="failed",
+                "unavailable hosted project open rejected");
+            hostedCheck(!static_cast<bool>(missingState.getProperty("hostedInstrument",{}).getProperty("selected",true))
+                &&missingState.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                    .getProperty("sourceMode",{}).toString()=="stereo",
+                "rejected hosted project open preserves prior session");
+            installFactory(*restored);
+            auto validOpen=openRequest(*restored);
+            auto opened=waitOpen(*restored,validOpen,"project open with hosted plugin terminal");
+            hostedCheck(opened.getProperty("projectOpenState",{}).toString()=="opened",
+                (juce::String("hosted project open: ")+opened.getProperty("projectOpenStatus",{}).toString()).toRawUTF8());
+            hostedCheck(toneCreated.load()>beforeOpenCreated&&toneLive.load()==beforeOpenLive+1,
+                "hosted project open creates plugin instance");
+            hostedCheck(static_cast<bool>(opened.getProperty("hostedInstrument",{}).getProperty("selected",false))
+                &&opened.getProperty("hostedInstrument",{}).getProperty("identifier",{}).toString()
+                    ==juce::String(HostedTonePlugin::identity.identifier),
+                "hosted project open restores identity/source");
+            for(unsigned n=0;n<80;++n)restorePump(0.75f,-0.5f);
+            hostedCheck(std::abs(restoreAudio.getSample(0,block-1)-0.1f)<1e-5f
+                &&std::abs(restoreAudio.getSample(1,block-1)+0.05f)<1e-5f,
+                "hosted project open renders restored state audio");
+            // Restore previous fixture cleanup: destroy restored processor before removing root.
+            restored.reset();
+        }
+    }
+    std::cout<<"PASS: hosted InputId 0 VST3/LV2 owner plumbing, stereo routing, stems, state, failure and project open at "<<block<<'\n';
+    return 0;
+}
+int hostedInstrumentCoreTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted core block size");
+    // Core validation/base64 helpers.
+    {
+        aion::HostedInstrumentState state{};
+        hostedCheck(aion::validHostedInstrumentState(state)&&aion::emptyHostedInstrumentState(state),
+            "empty hosted state valid");
+        state.plugin=HostedTonePlugin::identity;
+        state.state={1,2,3,4,5};
+        hostedCheck(aion::validHostedInstrumentState(state),"hosted identity/state valid");
+        const auto encoded=aion::encodeHostedStateBase64(state.state);
+        std::vector<std::uint8_t> decoded;
+        hostedCheck(encoded=="AQIDBAU="&&aion::decodeHostedStateBase64(encoded,decoded)
+            &&decoded==state.state,"hosted base64 round trip");
+        hostedCheck(!aion::decodeHostedStateBase64("A===",decoded)
+            &&!aion::decodeHostedStateBase64("!!!!",decoded)
+            &&!aion::decodeHostedStateBase64("AQI",decoded)
+            &&!aion::decodeHostedStateBase64("AB==",decoded),"hosted malformed base64 rejected");
+        auto invalid=state;invalid.plugin.format="AU";
+        hostedCheck(!aion::validHostedInstrumentState(invalid),"unsupported hosted format rejected");
+        invalid=state;invalid.plugin.identifier.clear();
+        hostedCheck(!aion::validHostedInstrumentState(invalid),"empty hosted identifier rejected");
+        invalid=state;invalid.plugin.name="bad\x01name";
+        hostedCheck(!aion::validHostedInstrumentState(invalid),"hosted identity control character rejected");
+        invalid=state;invalid.plugin.format.clear();invalid.plugin.identifier.clear();
+        invalid.plugin.name.clear();invalid.plugin.manufacturer.clear();invalid.plugin.pluginVersion.clear();
+        invalid.plugin.uniqueId=0;
+        hostedCheck(!aion::validHostedInstrumentState(invalid),"partial hosted identity rejected");
+    }
+    // Interleaved publish between pending-swap observation and swap: the newest
+    // runtime must remain active across subsequent blocks. A revision-gated
+    // handoff sampled before this publish would see an empty pending exchange on
+    // the next block and retire the newest runtime, producing silence.
+    {
+        aion::HostedInstrumentHost host;
+        host.setTestFactory([](const aion::HostedPluginIdentity& identity,juce::String& error)
+                ->std::unique_ptr<juce::AudioPluginInstance>{
+            if(!aion::sameHostedPluginIdentity(identity,HostedTonePlugin::identity)){
+                error="Hosted instrument unavailable";return {};
+            }
+            return std::make_unique<HostedTonePlugin>();
+        },{HostedTonePlugin::identity});
+        auto makeRuntime=[&](float left,float right){
+            ToneState state{left,right};
+            std::vector<std::uint8_t> bytes(sizeof(state));
+            std::memcpy(bytes.data(),&state,sizeof(state));
+            std::vector<std::uint8_t> captured;
+            juce::String error;
+            auto runtime=host.createRuntime(HostedTonePlugin::identity,bytes,true,48000.0,&captured,error);
+            hostedCheck(runtime!=nullptr,error.isNotEmpty()?error.toRawUTF8():"hosted handoff runtime");
+            return runtime;
+        };
+        host.publish(makeRuntime(0.25f,-0.125f));
+        struct PendingPublish {
+            aion::HostedInstrumentHost* host=nullptr;
+            std::unique_ptr<aion::HostedRuntime> runtime;
+        } interleaved{&host,makeRuntime(0.5f,-0.25f)};
+        const auto publishBeforeSwap=[](void* raw) noexcept {
+            auto* pending=static_cast<PendingPublish*>(raw);
+            pending->host->publish(std::move(pending->runtime));
+        };
+        host.setBeforePendingSwapHookForTest(publishBeforeSwap,&interleaved);
+        host.beginBlock();
+        host.setBeforePendingSwapHookForTest(nullptr);
+        host.beginBlock(); // Must not retire the newest runtime on an empty pending exchange.
+        float left=0.0f,right=0.0f;
+        const bool rendered=host.render(&left,&right,1,nullptr,0,0);
+        hostedCheck(rendered&&std::abs(left-0.5f)<1e-6f&&std::abs(right+0.25f)<1e-6f,
+            "interleaved publish between revision observation and swap keeps newest runtime active");
+        hostedCheck(host.hasRuntime()&&!host.activeFailed(),
+            "newest hosted runtime remains loaded after interleaved publish");
+        host.publish({});
+        host.beginBlock();
+        float clearedLeft=0.0f,clearedRight=0.0f;
+        hostedCheck(!host.hasRuntime()&&!host.render(&clearedLeft,&clearedRight,1,nullptr,0,0),
+            "explicit empty publish clears active hosted runtime on the next block");
+        host.drainRetired();
+    }
+    auto settings=[](float trim,float fader,float pan,bool mute){
+        aion::MixerSettings s{};
+        s.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        s.input.trim=trim;s.input.fader=fader;s.input.pan=pan;s.input.mute=mute;
+        return s;
+    };
+    // Armed-loop WET capture uses the hosted source through the same complete
+    // capture/finalization conditioner as hardware input; compare with a
+    // reference engine fed the identical raw value on the hardware path.
+    {
+        aion::Engine reference;
+        auto referenceSettings=settings(0.5f,0.25f,5.0f,true);
+        referenceSettings.input.sourceMode=aion::InputSourceMode::stereo;
+        reference.prepare(48000.0,4096u*64u);
+        reference.setMonitoring(true);
+        reference.configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+        reference.setAutoPlay(false);
+        reference.setTarget(1.0f);
+        reference.configureMixer(referenceSettings);
+        feedEngine(reference,block,2048,0.0f,0.0f);
+        const auto expected=exportEngineLoop(reference,block,1024,rawLeft,rawRight);
+        float expectedEnergy=0;
+        for(std::size_t i=0;i<expected.first.size();++i)
+            expectedEnergy+=std::abs(expected.first[i])+std::abs(expected.second[i]);
+        hostedCheck(expectedEnergy>1.0f,"hosted armed-loop reference carries signal");
+        aion::Engine engine;
+        engine.prepare(48000.0,4096u*64u);
+        ConstantHostedSource source;
+        engine.setHostedInstrumentSource(&source);
+        engine.setMonitoring(true);
+        engine.setTarget(1.0f);
+        engine.configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+        engine.setAutoPlay(false);
+        engine.configureMixer(settings(0.5f,0.25f,5.0f,true));
+        feedEngine(engine,block,2048,0.0f,0.0f);
+        const std::uint32_t frames=1024;
+        const auto captured=exportEngineLoop(engine,block,frames,0.9f,-0.9f);
+        hostedCheck(source.begins>0&&source.renders>0&&source.ends==source.begins,
+            "hosted core begin/render/end balanced");
+        double maxDifference=0;
+        for(std::uint32_t i=0;i<frames;++i){
+            maxDifference=std::max(maxDifference,
+                std::abs(static_cast<double>(captured.first[i])-expected.first[i]));
+            maxDifference=std::max(maxDifference,
+                std::abs(static_cast<double>(captured.second[i])-expected.second[i]));
+        }
+        hostedCheck(maxDifference<1e-6,"armed loop captures hosted WET independent of fader/mute/hardware");
+        // Hosted source unavailable: capture/monitor fail closed (zeros), never
+        // substitute the hardware input.
+        source.available=false;
+        std::vector<float> l(static_cast<std::size_t>(block)),r(static_cast<std::size_t>(block));
+        float* channels[2]{l.data(),r.data()};
+        engine.enqueueLoop({aion::LoopAction::record,1,3,engine.generation(),0,0});
+        for(int i=0;i<2048;i+=block){
+            std::fill(l.begin(),l.end(),0.9f);std::fill(r.begin(),r.end(),-0.9f);
+            engine.process(channels,2,block);
+            hostedCheck(std::abs(l[static_cast<std::size_t>(block-1)])<1e-6f,
+                "unavailable hosted core source fails closed without hardware");
+        }
+        engine.enqueueLoop({aion::LoopAction::clear,1,4,engine.generation(),0,0});
+        engine.process(nullptr,0,0);
+    }
+    // Missing source pointer fails closed too.
+    {
+        aion::Engine engine;
+        engine.configureMixer(settings(1.0f,1.0f,5.0f,false));
+        engine.prepare(48000.0,4096u*32u);
+        engine.setMonitoring(true);engine.setTarget(1.0f);
+        std::vector<float> l(static_cast<std::size_t>(block)),r(static_cast<std::size_t>(block));
+        float* channels[2]{l.data(),r.data()};
+        engine.process(channels,2,0);
+        for(int n=0;n<20;++n){
+            std::fill(l.begin(),l.end(),0.7f);std::fill(r.begin(),r.end(),-0.7f);
+            engine.process(channels,2,block);
+        }
+        hostedCheck(std::abs(l[static_cast<std::size_t>(block-1)])<1e-7f
+            &&std::abs(r[static_cast<std::size_t>(block-1)])<1e-7f,
+            "missing hosted source pointer fails closed");
+    }
+    std::cout<<"PASS: hosted core armed-loop WET capture, fail-closed source and state validation at "<<block<<'\n';
+    return 0;
+}

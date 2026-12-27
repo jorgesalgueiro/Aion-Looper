@@ -22,6 +22,7 @@
 #define AION_MASTER_RECORD_TESTS_EMBEDDED
 #include "MasterRecordTests.cpp"
 #undef AION_MASTER_RECORD_TESTS_EMBEDDED
+#include "HostedInstrumentTests.cpp"
 static void check(bool b, const char *why) {
     if (!b) {
         std::cerr << why << '\n';
@@ -2888,10 +2889,23 @@ int main(int argc, char **argv) {
         if(result)return result;
         const auto droneResult=droneProcessorTests(block);
         if(droneResult)return droneResult;
-        return masterRecordProcessorTests(block);
+        const auto masterResult=masterRecordProcessorTests(block);
+        if(masterResult)return masterResult;
+        if(const auto hostedCore=hostedInstrumentCoreTests(block))return hostedCore;
+        return hostedInstrumentProcessorTests(block);
     }
-    if (argc >= 2 && juce::String(argv[1]) == "--master-record")
-        return masterRecordProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--hosted-instrument") {
+        const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
+        if(const auto result=hostedInstrumentCoreTests(block))return result;
+        return hostedInstrumentProcessorTests(block);
+    }
+    if (argc >= 2 && juce::String(argv[1]) == "--master-record") {
+        const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
+        if(const auto result=hostedInstrumentCoreTests(block))return result;
+        const auto result=masterRecordProcessorTests(block);
+        if(result)return result;
+        return hostedInstrumentProcessorTests(block);
+    }
     if (argc >= 2 && juce::String(argv[1]) == "--reaper-export")
         return reaperExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;

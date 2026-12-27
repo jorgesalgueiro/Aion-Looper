@@ -236,6 +236,10 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     }
     trackerPlayback->beginBlock(frame,loops);
     inputMixer.begin();
+    if(hostedInstrumentSource)hostedInstrumentSource->beginBlock();
+    const bool hostedInput=inputMixer.usesHostedInstrument();
+    int hostedChunkStart=0,hostedChunkEnd=0;
+    bool hostedValid=false;
     serviceAfxInstall();
     serviceArpPreparations();
     serviceDelayEdits();
@@ -386,8 +390,25 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         midi->tick(midiContext,nonRealtime);
         if(nonRealtime)loops.completeOfflineEdits();
         serviceAfxValues(frame);
-        const float left = count > 0 && channels[0] && std::isfinite(channels[0][i]) ? channels[0][i] : 0.0f;
-        const float right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
+        float left=0.0f,right=0.0f;
+        if(hostedInput){
+            if(i>=hostedChunkEnd){
+                hostedChunkStart=i;
+                const int chunk=std::min(frames-i,hostedBlockFrames);
+                hostedValid=hostedInstrumentSource!=nullptr
+                    &&hostedInstrumentSource->render(hostedLeft.data(),hostedRight.data(),chunk,
+                        midiEvents.data(),midiEvents.size(),static_cast<std::uint32_t>(i));
+                hostedChunkEnd=i+chunk;
+            }
+            if(hostedValid){
+                const auto index=static_cast<std::size_t>(i-hostedChunkStart);
+                left=std::isfinite(hostedLeft[index])?hostedLeft[index]:0.0f;
+                right=std::isfinite(hostedRight[index])?hostedRight[index]:0.0f;
+            }
+        }else{
+            left = count > 0 && channels[0] && std::isfinite(channels[0][i]) ? channels[0][i] : 0.0f;
+            right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
+        }
         inputPeak = std::max(inputPeak, std::max(std::abs(left), std::abs(right)));
         const auto taps = inputMixer.process(left,right);
         liveInput->push(left,right);
@@ -515,6 +536,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         else break; // Closed/slow editor: retry later, never wait.
     }
     (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,trackerPlayback->view(),lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts,inputMixer.view(),inputMixer.inputMeterReading(),inputMixer.recordMeterReading()});
+    if(hostedInstrumentSource)hostedInstrumentSource->endBlock();
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

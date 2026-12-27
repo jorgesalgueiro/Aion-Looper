@@ -999,7 +999,7 @@ def main(argv=None):
         return entry
     input_parser('get', 'Read the InputId 0 strip and FX preset metadata', input_id=False)
     input_set = input_parser('set', 'Set InputId 0 strip fields')
-    input_set.add_argument('--source', choices=('stereo', 'mono-left', 'mono-right'))
+    input_set.add_argument('--source', choices=('stereo', 'mono-left', 'mono-right', 'hosted-instrument'))
     input_set.add_argument('--trim', type=float)
     input_set.add_argument('--fader', type=float)
     input_set.add_argument('--pan', type=float)
@@ -1038,6 +1038,21 @@ def main(argv=None):
     input_move.add_argument('--direction', choices=('up', 'down'), required=True)
     input_delete = input_parser('delete-preset', 'Delete a saved InputId 0 FX preset')
     input_delete.add_argument('--preset-id', type=int, required=True)
+    hosted = commands.add_parser('hosted', help='InputId 0 native VST3/LV2 hosted instrument owner')
+    hosted_commands = hosted.add_subparsers(dest='hosted_action', required=True)
+    hosted_commands.add_parser('formats', help='List supported hosted plugin formats')
+    hosted_discover = hosted_commands.add_parser('discover', help='Discover installed VST3/LV2 plugin identities')
+    hosted_discover.add_argument('--path', action='append', dest='paths',
+                                 help='Optional explicit plugin file or directory (repeatable, max 8)')
+    hosted_commands.add_parser('get', help='Read hosted instrument identity, availability and state')
+    hosted_load = hosted_commands.add_parser('load', help='Load a plugin by stable identity and route it as InputId 0')
+    hosted_load.add_argument('--format', choices=('VST3', 'LV2'), required=True)
+    hosted_load.add_argument('--identifier', required=True)
+    hosted_load.add_argument('--unique-id', type=int, required=True)
+    hosted_load.add_argument('--state', help='Optional opaque plugin state (base64)')
+    hosted_state = hosted_commands.add_parser('set-state', help='Apply opaque plugin state atomically to the loaded plugin')
+    hosted_state.add_argument('--state', required=True)
+    hosted_commands.add_parser('unload', help='Unload the hosted instrument and return InputId 0 to hardware input')
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1575,6 +1590,27 @@ def main(argv=None):
             elif args.input_action == 'move-preset':
                 request['presetId'] = args.preset_id
                 request['direction'] = args.direction
+    elif args.command == 'hosted':
+        action = args.hosted_action
+        if action in ('formats', 'discover', 'get'):
+            request = {'operation': 'hostedInstrument', 'action': action}
+            if action == 'discover' and args.paths:
+                request['paths'] = args.paths
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'hostedInstrument',
+                       'action': {'load': 'load', 'set-state': 'setState', 'unload': 'unload'}[action],
+                       'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+            if action == 'load':
+                request.update(format=args.format, identifier=args.identifier,
+                               uniqueId=args.unique_id)
+                if args.state is not None:
+                    request['state'] = args.state
+            elif action == 'set-state':
+                request['state'] = args.state
     elif args.command == 'chainpreset':
         action = args.chain_preset_action
         if action == 'list':

@@ -18,7 +18,7 @@
 #include <thread>
 static_assert(std::atomic<float>::is_always_lock_free, "Audio parameter loads must be lock-free");
 static_assert(std::atomic<bool>::is_always_lock_free, "MIDI input readiness must be lock-free");
-namespace aion {class DeviceCallbackBinding;class LocalCommandServer;}
+namespace aion {class DeviceCallbackBinding;class LocalCommandServer;class HostedInstrumentHost;struct HostedRuntime;}
 struct LoadPreparation;
 struct DevicePlaybackObservation {
     aion::CallbackClockStamp callback{};
@@ -569,6 +569,10 @@ public:
     // ordinary sampler service. The test hooks drive the same completion path
     // without a dialog.
     void cancelSamplerChooser();
+    // Native hosted-instrument test seam only; never exposed through IPC or state.
+    void setHostedInstrumentTestFactoryForTest(
+        std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
+        std::vector<aion::HostedPluginIdentity> identities={});
     void setSamplerPickerPathForTest(const juce::String& path) {samplerPickerPathForTest=path;}
     void setSamplerPickerBeforeLockHookForTest(std::function<void()> hook) {samplerPickerBeforeLockHook=std::move(hook);}
     void setSamplerFxAfterDelayStageHookForTest(std::function<void()> hook) {samplerFxAfterDelayStageHook=std::move(hook);}
@@ -598,6 +602,7 @@ private:
     friend struct AionLoadProcessorTestAccess;
  friend struct AionSamplerProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionDroneProcessorTestAccess; // Native test access only; no RPC or product control.
+    friend struct AionHostedInstrumentTestAccess; // Native hosted-instrument test access only.
     OutputLatencyReader outputLatencyReader; // Never invoked in processBlock or IPC.
     ProcessorClockReader processorClockReader=nullptr;
     aion::DeviceCallbackBinding* controlledDeviceClockOwner=nullptr; // Immutable controlled IO seam; never IPC.
@@ -613,6 +618,17 @@ private:
     aion::MixerSettings mixerSettings; // Message-owned accepted mixer state; audio applies via queue.
     bool midiMixerRetry=false; // INPUT-strip MIDI intent awaiting a free audio mixer queue slot.
     aion::InputFxLibrary inputFxLibrary; // Message-owned FX-only preset library; never on audio callback.
+    aion::HostedInstrumentState hostedInstrumentState; // Message-owned identity/state; never on audio callback.
+    juce::String hostedInstrumentError; // Last message-owned load/restore error; never audio.
+    std::unique_ptr<aion::HostedInstrumentHost> hostedInstrument; // JUCE instances; audio only begins/renders/ends.
+    juce::var hostedInstrumentSnapshot(bool includeState);
+    bool hostedInstrumentRequest(const juce::var&,juce::DynamicObject&);
+    bool effectiveInputAvailable();
+    bool applyHostedInstrumentState(const aion::HostedInstrumentState& next,aion::MixerSettings nextMixer,
+        bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,juce::String& error);
+    void serviceHostedInstrument() noexcept;
+    void saveHostedInstrument(juce::ValueTree&);
+    static bool readHostedInstrument(const juce::ValueTree&,aion::HostedInstrumentState&,juce::String&);
     std::atomic<bool> vst3ProgramOverflow{false}; // Bounded wrapper input failed; reject its whole next callback.
     std::atomic<bool> midiInputReady{false}; // Device queries stay off processBlock.
     std::array<aion::MidiEvent,256> midiEvents{};
@@ -787,6 +803,7 @@ private:
     // D2b31-1 detached staging and one deferred effects/Arp bank. No live
     // APVTS/MIDI/FX/name mutation happens before the core install is accepted.
     std::unique_ptr<ProjectOpenStaged> projectOpenStaged;
+    std::unique_ptr<aion::HostedRuntime> projectOpenHostedRuntime;
     std::uint32_t projectOpenBankRequest=0;
     bool projectOpenBankSubmitted=false,projectOpenBankDrain=false;
     bool projectOpenInstalled=false;
@@ -1548,6 +1565,7 @@ public:
         aion::MidiSettings midi{};
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
+        aion::HostedInstrumentState hostedInstrument{};
         DroneSession drone{};
         SamplerSession sampler{};
         SamplerArchive samplerClips{};

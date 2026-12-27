@@ -1,3 +1,47 @@
+# Owner next-task order - 27 December 2026
+
+Finish the currently owned hosted-instrument task including necessary repairs first.
+After guarded acceptance and push, the independent planner must assign these in
+order via deepchat.txt with exact raw archiving. Skip already accepted stages.
+Use local candidate patches under build/agent-automation/owner-master-shared-fx-20261227/
+as source material only. Review any master/fx advisory reports there. Reconcile
+against current main without replacing newer work. Never import handoff files.
+Both checked reports require repair. For each stage the independent planner
+must include its patch and report path and the following repair scope in the
+next deepchat.txt. Require evidence for each finding or a reviewed reason it
+no longer applies. Keep repairs on this stage until accepted, then guarded
+commit and push to GitHub before advancing. Never publish an unreviewed patch.
+- master/audit-report.json (6 findings). Protect active recording and save state
+  against duplicate starts. Preserve the last completed take across failed starts.
+  Keep chooser cancellation on the UI thread during device changes. Restore GUI
+  export via existing EXP MASTER and applicable stem controls with no redesign.
+  Require explicit safe overwrite handling for all outputs and clear invalid
+  paths/status after cancellation or failure. Test these cases and playback.
+- fx/audit-report.json (5 findings). Reconcile pending edits, accepted replies
+  and stale polls in sampler links, panels and repeat controls. Share drone and
+  sampler command queues and metadata logic while isolating each track's state.
+  Unify drive mapping and supported effects. Reuse verified ordering and preset
+  helpers for inputs while retaining placement limits and unsupported slots.
+  Cover fast clicks, stale snapshots, rejected edits and real WebView Reverse
+  repaint at 64/128. Keep the loop reference and saved projects intact.
+1. master.patch (6470625) immediate MASTER REC until explicit stop. Verify audio,
+   routing, export, UI feedback, timing and bounded recording ownership.
+2. fx.patch (ebe2edd) Echo's shared FX foundation and sampler Reverse repaint fix.
+   Go owns integration and continued shared module work. Use loop tracks as the
+   reference for input, drone and sampler. Share catalog, letter order/membership,
+   colored links, regular control factories, return navigation and preset logic.
+   Keep per-track state and capability adapters, no live-input Reverse, separate
+   destructive sample reversal, extensible .afx definitions. Preserve saved IDs,
+   settings and explicit empty chains. Use loop defaults for new samplers only
+   or missing chain data. Bypass cannot erase links. LIVE uses matching links.
+   Preserve UI except explicit owner fixes. Prioritize low latency, musical sound
+   and responsive stable controls. No callback allocations or per-poll rebuilds.
+Then carry forward remaining owner preview issues from the master candidate notes
+in build/agent-automation/owner-preview-feedback-1798363662651023300/priority.txt.
+Use focused slices, one writer, all applicable deterministic checks, independent
+fresh audio/state/concurrency review and guarded push for each. Analysis is
+advisory only. Never accept isolated patches without final integration checks.
+
 # Owner next-task priority - 25 December 2026
 Finish and independently resolve the currently owned EXP ALL sampler-stem task first (run 6a07903cdd464328aa0fb9bac9efc949). After its guarded acceptance/push, the NEXT app assignment is the owner-approved sampler regular effects chain, including Reverse, with the same loop-track UI, controls, chain presets and full/global presets. Detailed scope and acceptance: build/agent-automation/queued-sampler-effects-chain.txt. The independent handoff planner must put that assignment into deepchat.txt after exact raw archiving of the old handoff. Do not edit the active worker handoff concurrently or interrupt its current candidate. Keep necessary checks, fresh independent review, privacy, ownership, RAM and guarded-publish checks; continue automation. This is explicit approval of sampler UI reuse, not unrelated redesign.
 

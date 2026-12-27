@@ -768,7 +768,43 @@ and physical-device checks are not established by software regressions.
   naming/order beside drone stems, overwrite conflict, sampler publish rollback,
   sampler header finalize failure, cancel, device release and zero callback
   allocation/free, plus direct ring wrap and Engine mask validation. Honest
-  limits: hosted/external instrument tracks still have no native stem path, so
-  EXP ALL is not complete; mastering/normalization, `.trk` replay, common
-  multi-export timeline and physical device/listening/OS-dialog checks remain
-  separate. Stems use the existing master-take float32 WAV writer.
+  limits: hosted/external instrument tracks still have no independent track
+  identity or separate stem path, so EXP ALL is not complete; mastering/
+  normalization, `.trk` replay, common multi-export timeline and physical
+  device/listening/OS-dialog checks remain separate. Stems use the existing
+  master-take float32 WAV writer.
+
+## InputId 0 hosted VST3/LV2 source foundation — candidate 27 December 2026
+
+- The single approved InputId 0 strip can select a native hosted instrument
+  source (`hosted-instrument`) instead of hardware stereo/mono pair. JUCE VST3
+  and LV2 format implementations perform off-audio discovery and stable identity
+  lookup (format + file/URI + uniqueId) on the message owner; instance
+  creation, state capture/restore, reprepare at the stopped prepare boundary,
+  and destruction happen outside the audio callback. The audio callback consumes
+  one lock-free pending handoff, renders stereo into the existing input path
+  and retires replaced runtimes for message-owner deletion; missing, failed or
+  exception-throwing plugins produce silence and never substitute hardware.
+- Hosted output enters the same approved routing: DRY is pre-trim source; WET is
+  post-trim and existing input FX; fader/pan/mute feed the performed master;
+  armed-loop capture and aligned `input0-dry/wet` RECORD MASTER/EXP INPUT/EXP ALL
+  stems consume the same taps. Raw incoming MIDI channel events are forwarded
+  to the active plugin on the callback. Tests use an in-process JUCE
+  `AudioPluginInstance` test seam through the production host/state/audio path,
+  not external plugin binaries; real plugin editors, parameter automation,
+  per-input hosted MIDI learn, latency compensation, out-of-process crash
+  isolation and physical device/listening acceptance remain separate/unported.
+- `HostedInstrumentState` version 1 stores identity and bounded base64 opaque
+  state separately from MixerState v3. Malformed/future XML, malformed state,
+  unavailable plugin identity and project opens lacking the persisted identity
+  reject atomically without replacing the live session; legacy state without the
+  section restores hardware input unchanged. Shared `hostedInstrument` CLI
+  requests and snapshots expose the same owner with generation and five-second
+  expiry fences; no speculative Plugins tab or visible control is added.
+- Live plugin state capture boundary: state is captured only at runtime creation
+  (`load`, `setState`, host state restore and project open). Plugin-internal
+  changes made later during live processing or editing are not recaptured into
+  `HostedInstrumentState` on save; a safe off-audio recapture path is not yet
+  implemented. The pending runtime handoff is an unconditional audio-owner
+  exchange (no stale revision gate), so an interleaved publish cannot retire the
+  newest runtime or silence hosted input.

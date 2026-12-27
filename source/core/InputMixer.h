@@ -25,7 +25,7 @@ namespace aion {
 // input strip; device/channel indices are never identities. All processing and
 // meter taps are bounded, allocation-free and lock-free on the audio owner.
 inline constexpr std::uint32_t primaryInputId=0;
-enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
+enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2,hostedInstrument=3};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
 // This slice implements native:eq, native:compressor, native:delay,
@@ -331,7 +331,8 @@ inline bool validMixerSettings(const MixerSettings& s) noexcept {
     if(!std::isfinite(s.monitorLevel)||s.monitorLevel<0.0f||s.monitorLevel>2.0f)return false;
     if(s.input.inputId!=primaryInputId)return false;
     if(s.input.sourceMode!=InputSourceMode::stereo&&s.input.sourceMode!=InputSourceMode::monoLeft
-        &&s.input.sourceMode!=InputSourceMode::monoRight)return false;
+        &&s.input.sourceMode!=InputSourceMode::monoRight
+        &&s.input.sourceMode!=InputSourceMode::hostedInstrument)return false;
     if(!std::isfinite(s.input.trim)||s.input.trim<0.0f||s.input.trim>2.0f)return false;
     if(!std::isfinite(s.input.fader)||s.input.fader<0.0f||s.input.fader>2.0f)return false;
     if(!std::isfinite(s.input.pan)||s.input.pan<0.0f||s.input.pan>10.0f)return false;
@@ -592,7 +593,8 @@ public:
         switch(settings.input.sourceMode){
         case InputSourceMode::monoLeft:dryLeft=dryRight=left;break;
         case InputSourceMode::monoRight:dryLeft=dryRight=right;break;
-        case InputSourceMode::stereo:break;
+        case InputSourceMode::stereo:
+        case InputSourceMode::hostedInstrument:break;
         }
         advance();
         // Zero-latency DRY path: DRY remains untouched; WET is post trim/FX.
@@ -710,6 +712,7 @@ public:
     const InputTapSample& lastTaps() const noexcept {return last;}
     bool solo() const noexcept {return settings.input.solo;}
     bool captureWet() const noexcept {return settings.input.loopCaptureTap==LoopCaptureTap::wet;}
+    bool usesHostedInstrument() const noexcept {return settings.input.sourceMode==InputSourceMode::hostedInstrument;}
     float monitorLevel() const noexcept {return monitorLevelCurrent;}
 private:
     struct EffectRuntime {

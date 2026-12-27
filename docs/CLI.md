@@ -1024,7 +1024,13 @@ and the FX-only preset library. Existing version-1 empty chains, version-2 FX ch
 without MixerState still load (with an empty preset library). Unknown or
 malformed effect or preset state is refused without replacing the session. The
 schema can gain backend IDs later; the current backend list is a supported
-implementation boundary, not a permanent effect-file catalog.
+implementation boundary, not a permanent effect-file catalog. Hosted plugin
+identity and opaque plugin state live in a separate versioned
+`HostedInstrumentState` section (`version=1`, `format`, `identifier`, `name`,
+`manufacturer`, `pluginVersion`, `uniqueId`, base64 `state`) so existing
+MixerState v1-v3 files stay unchanged. Malformed/future sections and unavailable
+plugins reject the complete host/project restore before any live mixer, plugin
+or audio mutation; the previous session remains intact and fail-closed.
 
 ### Input FX preset library (FX-only)
 
@@ -1081,6 +1087,7 @@ snapshot; every other action sends exactly one existing native request.
 ```sh
 python tools/aion.py input get
 python tools/aion.py input set --trim 0.5 --fader 1.25 --pan 7 --mute on --solo on --source mono-left --capture dry
+python tools/aion.py input set --source hosted-instrument
 python tools/aion.py input monitor 0.75
 python tools/aion.py input chain QD
 python tools/aion.py input fx --slot 0 --backend native:eq --enabled on --parameters '{"p1Freq":1200,"p1Gain":6}'
@@ -1101,7 +1108,10 @@ python tools/aion.py input delete-preset --preset-id 1
 
 `set` accepts any subset of `--source`, `--trim`, `--fader`, `--pan`, `--mute`,
 `--solo` and `--capture`; `--mute`, `--solo` and `fx --enabled` take `on`/`off`.
-`--capture` selects the loop-capture tap (`dry`/`wet`). Mutating commands accept
+`--capture` selects the loop-capture tap (`dry`/`wet`). `--source` accepts
+`stereo`, `mono-left`, `mono-right` or `hosted-instrument` (the last requires a
+loaded hosted instrument, otherwise the native owner rejects it atomically).
+Mutating commands accept
 `--input-id` (default 0); only InputId 0 exists, and any other ID is rejected by
 the native owner with its existing `Unsupported input ID` error. `monitor`,
 `get` and `presets` carry no input ID. Ranges, preset names, slots and backends
@@ -1109,6 +1119,56 @@ are validated by the native owner; a rejected request changes nothing and the
 CLI reports its error unchanged, never success. The read-only input
 `equalizer`/`compressor` `action:"curve"` request still has no dedicated CLI
 surface; use `request` for it. Loop FX commands are unchanged.
+
+### Native VST3/LV2 hosted instrument for InputId 0
+
+InputId 0 can use a hosted stereo instrument instead of the hardware pair. Plugin
+discovery and instance ownership run through JUCE VST3/LV2 format managers off
+the audio callback. Only instruments are selectable; the stable identity is
+format + `identifier` (JUCE file/URI) + `uniqueId` plus descriptive metadata.
+`load` switches the strip source to `hosted-instrument` atomically after the new
+instance is created, prepared and optionally restored off audio; `setState`
+applies validated base64 opaque state by creating and preparing a fresh instance
+before publishing it; `unload` explicitly returns the strip to `stereo`. The
+audio callback consumes one lock-free handoff, renders through the existing
+DRY -> trim/input FX -> WET -> fader/pan/mute -> performed master path, writes
+armed-loop WET and RECORD MASTER/EXP INPUT/EXP ALL DRY/WET stems, and retires
+old instances to the message owner for deletion off audio. Missing, unavailable
+or failed instruments output silence (never hardware substitution); unavailable
+or malformed saved plugin state invalidates the whole restore atomically.
+
+```sh
+python tools/aion.py hosted formats
+python tools/aion.py hosted discover --path "C:/Program Files/Common Files/VST3"
+python tools/aion.py hosted get
+python tools/aion.py hosted load --format VST3 --identifier "C:/Plugins/MySynth.vst3" --unique-id 1234567
+python tools/aion.py hosted set-state --state "AQIDBAU="
+python tools/aion.py hosted unload
+python tools/aion.py input set --source hosted-instrument
+```
+
+Live plugin state capture boundary: the opaque state stored in
+`HostedInstrumentState`, returned by `hosted get`, and saved with host/project
+state is captured only when the runtime is created by `load`, `setState`, host
+state restore or project open. Later live parameter/UI/MIDI changes inside the
+plugin are not recaptured into that blob, so saving a session does not preserve
+plugin-internal edits made after the last load/setState. Recapture is not done on
+the message thread while the instance is active on audio; a safe off-audio
+recapture path remains future work.
+
+Mutating hosted commands and mixer requests require the current audio
+`generation`; hosted commands also require a fresh `expiresAt` within five
+seconds. `get` and snapshot `hostedInstrument` report identity, selected/ready/
+failed status and state byte count without dumping the blob; `get` includes the
+base64 state. No speculative Plugins tab or visible control is added by this
+foundation. Incoming MIDI channel events are forwarded to the active instrument
+on the audio callback. MIDI learn/note routing to instrument parameters, plugin
+editors, parameter automation UI, latency compensation and loading a plugin
+outside these CLI/state paths remain unported. The host catches load/state and
+C++ callback exceptions and latches silence, but a native hard crash/segfault
+inside an untrusted plugin binary is not process-isolated; deterministic tests
+use an in-process JUCE `AudioPluginInstance` through the same production owner
+path, not external plugin binaries or physical audio devices.
 
 ### Native sampler FX chains and chain presets
 

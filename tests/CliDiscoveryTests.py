@@ -315,6 +315,80 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertEqual(rejected['error'], 'Invalid WAV filename')
                 self.assertEqual(len(calls), 2)
 
+    def test_hosted_instrument_commands_use_shared_generation_and_expiry_fence(self):
+        calls = []
+        base_snapshot = {'ok': True, 'generation': 61, 'hostedInstrument': {
+            'selected': False, 'format': '', 'identifier': '', 'uniqueId': 0,
+            'stateBytes': 0, 'status': 'empty'}}
+
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return base_snapshot
+            if request.get('action') == 'discover' and request.get('paths') == ['C:/bad']:
+                return {'ok': False, 'error': 'Hosted plugin discovery failed'}
+            if request.get('action') == 'load' and request.get('identifier') == 'missing.vst3':
+                return {'ok': False, 'error': 'Hosted instrument unavailable'}
+            return {'ok': True, **request, 'hostedInstrument': base_snapshot['hostedInstrument']}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                calls.clear()
+                formats = API.main(['--root', directory, '--instance', 'healthy', 'hosted', 'formats'])
+                self.assertTrue(formats['ok'], formats)
+                self.assertEqual(calls, [{'operation': 'hostedInstrument', 'action': 'formats'}])
+
+                calls.clear()
+                discovered = API.main(['--root', directory, '--instance', 'healthy',
+                                       'hosted', 'discover', '--path', 'C:/plugins'])
+                self.assertTrue(discovered['ok'], discovered)
+                self.assertEqual(calls, [{'operation': 'hostedInstrument', 'action': 'discover',
+                                          'paths': ['C:/plugins']}])
+
+                calls.clear()
+                got = API.main(['--root', directory, '--instance', 'healthy', 'hosted', 'get'])
+                self.assertTrue(got['ok'], got)
+                self.assertEqual(calls, [{'operation': 'hostedInstrument', 'action': 'get'}])
+
+                for command, expected in (
+                        (['hosted', 'load', '--format', 'VST3', '--identifier', 'tone.vst3',
+                          '--unique-id', '1095327566', '--state', 'AQID'],
+                         {'action': 'load', 'format': 'VST3', 'identifier': 'tone.vst3',
+                          'uniqueId': 1095327566, 'state': 'AQID'}),
+                        (['hosted', 'set-state', '--state', 'BAUG'],
+                         {'action': 'setState', 'state': 'BAUG'}),
+                        (['hosted', 'unload'], {'action': 'unload'})):
+                    calls.clear()
+                    result = API.main(['--root', directory, '--instance', 'healthy', *command])
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0], {'operation': 'snapshot'})
+                    request = calls[1]
+                    self.assertEqual(request['operation'], 'hostedInstrument')
+                    self.assertEqual(request['generation'], 61)
+                    self.assertIsInstance(request['expiresAt'], int)
+                    self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                    for key, value in expected.items():
+                        self.assertEqual(request[key], value)
+
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'hosted', 'load', '--format', 'LV2',
+                                    '--identifier', 'missing.vst3', '--unique-id', '7'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(refused['error'], 'Hosted instrument unavailable')
+                self.assertEqual(len(calls), 2)
+
+                calls.clear()
+                input_set = API.main(['--root', directory, '--instance', 'healthy',
+                                      'input', 'set', '--source', 'hosted-instrument'])
+                self.assertTrue(input_set['ok'], input_set)
+                self.assertEqual(calls[1]['operation'], 'mixer')
+                self.assertEqual(calls[1]['action'], 'set')
+                self.assertEqual(calls[1]['sourceMode'], 'hosted-instrument')
+
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],
                                 env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),
