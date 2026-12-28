@@ -1,8 +1,8 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Sampler default regular FX chain for new and legacy-missing samplers
-ACTIVE ASSIGNMENT: Give new and legacy-missing samplers the regular loop default FX chain derived from shared regular metadata while preserving explicitly empty and custom saved chains, showing all matching links immediately and keeping initial playback neutral. Reuse the shared regular FX panels, links, chain presets and non-destructive sampler Reverse rather than adding sampler-only widgets or changing stable IDs.
+FEATURE IDENTITY: Drone playback glitch and lingering-sound repair integration (owner preview feedback item 1)
+ACTIVE ASSIGNMENT: Review and integrate the reviewed native drone repair candidate from build/echo-drone-968375e/drone-repair.patch and evidence.md against current main without binary imports, preserving newer accepted work. Reconcile against current source, reproduce the recorded release/stop/retrigger/loop/mute/solo/preset/FX tail issues, repair any conflict or stale-signal recurrence, and stop at a candidate for fresh independent audio/state/concurrency review and guarded push. Carry forward the remaining owner preview queue without starting it in this slice.
 ACCEPTANCE CHECKLIST:
-- New and legacy-missing samplers receive the regular loop default chain with all supported links visible on first paint and after reload
-- Explicitly empty and custom saved sampler chains remain unchanged and round-trip through project and host state
-- Native sampler initial playback stays neutral and existing full/chain preset, bypass, Reverse and link behavior remains intact
-- Focused Node, native UI and mouse/audio regressions pass at 64 and 128 samples with fresh independent audio/state/concurrency review before guarded commit and push
+- Reproduce and verify the drone release/stop/retrigger/loop/mute/solo/preset/FX tail defects with retained before/after evidence, preserving legitimate musical decay rather than suppressing tails.
+- Integrate only reviewed text/source changes from the candidate patch, preserving newer main work, stable IDs, saved custom patches and existing drone/loop/input/sampler ownership contracts.
+- Verify quiet Goth Pad sustained level/headroom and real-time bounded behavior with focused 64/128 checks plus applicable Windows/Linux validation.
+- Fresh independent audio/state/concurrency review finds no regression, weakened check or protected path change before guarded commit/push.

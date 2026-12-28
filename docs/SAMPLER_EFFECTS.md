@@ -44,11 +44,19 @@ WebView2 environment construction and restore the caller's
 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` value afterwards rather than leaving a
 process-wide environment mutation.
 
+New samplers and legacy state whose sampler chain data is missing receive the
+regular loop default chain restricted to the sampler-supported effects:
+`QCTFODBKZG` (derived from the shared loop default order). Every effect starts
+disabled, so initial playback remains exact neutral bypass while all matching
+links are shown immediately. Explicitly empty chains (`order=""`, including
+`chainReset`) and custom saved chains remain unchanged.
+
 `SamplerState` version 2 persists each sampler's `Chain` child. Version-1
-projects and older host state without sampler FX load with the empty exact-bypass
-chain. Malformed version/fields reject whole-state atomically. Snapshot
-`samplerFullPresets` marks factory full presets unavailable when they require
-unsupported active effects, matching native rejection.
+projects and older host state without sampler FX load with that neutral default
+chain; explicit empty saved chains stay empty. Malformed version/fields reject
+whole-state atomically. Snapshot `samplerFullPresets` marks factory full presets
+unavailable when they require unsupported active effects, matching native
+rejection.
 
 ## GUI and presets
 

@@ -27,8 +27,22 @@ inline constexpr bool samplerEffectSupported(char code) noexcept {
     return samplerSupportedEffectCodes.find(code) != std::string_view::npos;
 }
 
+// New samplers and legacy state missing chain data receive the regular loop
+// default chain restricted to the sampler-supported effect set. Explicitly
+// empty chains remain exact bypass and custom saved chains stay verbatim.
+inline constexpr SignalChain defaultSamplerSignalChain() noexcept {
+    SignalChain chain;
+    chain.codes = {};
+    chain.size = 0;
+    for (const char code : defaultSignalChain)
+        if (samplerEffectSupported(code) && chain.size < chain.codes.size())
+            chain.codes[chain.size++] = code;
+    return chain;
+}
+inline constexpr SignalChain defaultSamplerChain = defaultSamplerSignalChain();
+
 struct SamplerFxSettings {
-    SignalChain chain{{}, 0}; // Empty is exact bypass.
+    SignalChain chain = defaultSamplerChain; // Explicitly cleared empty stays exact bypass.
     EqSettings equalizer{};
     CompressorSettings compressor{};
     DriveBank drives = defaultDriveBank();

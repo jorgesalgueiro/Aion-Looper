@@ -51,6 +51,13 @@
         ordered(order,index){
             return [...new Set(String(order??''))].filter(letter=>index.has(letter));
         },
+        // Default chain derived from the shared regular loop order for the
+        // supported metadata set (new/legacy-missing samplers).
+        defaultOrder(index){
+            return index&&typeof index.has==='function'
+                ?[...defaultChainOrder].filter(letter=>index.has(letter)).join('')
+                :defaultChainOrder;
+        },
         orderedCatalog(definitions=catalog,order=defaultChainOrder){
             const text=String(order??'');
             return [...text].map(letter=>definitions.find(meta=>meta.letter===letter)).filter(Boolean)
@@ -177,6 +184,7 @@
             const {kind,noun,plural,index}=options;
             const snapshot=options.snapshot,current=options.current,rpc=options.rpc,notify=options.notify,equalizer=options.equalizer;
             const inlineWidth=kind==='sampler';
+            const fallbackOrder=kind==='sampler'?trackFx.defaultOrder(index):'';
             const effectFallback=kind==='sampler'?noun+' FX edit failed':noun+' effect edit failed';
             const scopes=new Map(),replies=new Map(),queues=new Map(),intents=new Map();
             let intentSerial=0;
@@ -295,7 +303,8 @@
             const displayChain=id=>applyIntents(id,view(id).chain);
             const orderFor=(id,model,chainView=view(id))=>{
                 if(chainView.optimistic&&typeof chainView.chain?.order==='string')return chainView.chain.order;
-                return String(model?.signalChain??chainView.chain?.order??model?.chain?.order??'');
+                const order=model?.signalChain??chainView.chain?.order??model?.chain?.order;
+                return order==null?fallbackOrder:String(order);
             };
             const enqueue=(id,task,intent)=>{
                 const gen=generation();

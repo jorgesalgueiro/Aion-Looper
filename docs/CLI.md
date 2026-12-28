@@ -569,7 +569,8 @@ bus after clip interpolation/rate/loop/start and the non-destructive chain
 Reverse flag, before the per-track FX chain and before gain ramp/volume/pan/
 mute/solo. WET is the actual post-FX output before that same gain/pan/mute/solo
 stage, so present sampler effects produce distinct aligned DRY/WET pairs while
-an empty chain remains the exact source-bus pair. Sampler volume, pan, mute and
+an empty or neutral default (all-disabled) chain remains the exact source-bus
+pair. Sampler volume, pan, mute and
 solo remain live-output controls and still write full-length unaffected source
 stems, matching the loop/input remixable-stem contract. EXP ALL beyond these
 sampler tracks and hosted instrument tracks, mastering/normalization, `.trk`
@@ -1209,8 +1210,10 @@ non-destructive pre-FX source toggle and remains independent of the destructive
 sample-clip `reverse` transform. Delay exact-repeat/shape changes and Reverb
 preset/shape changes prepare replacement storage off the audio callback and
 commit through a bounded handoff, while normal live edits apply on the next
-coherent audio snapshot. `SamplerState` version 2 persists the chain; older v1
-projects load with the empty exact-bypass chain. GUI sampler cards expose the
+coherent audio snapshot. `SamplerState` version 2 persists the chain; new
+samplers and legacy state missing chain data load the neutral default chain
+`QCTFODBKZG` derived from the regular loop default order, while explicitly empty
+and custom saved chains round-trip unchanged. GUI sampler cards expose the
 same FX button, FULL PRESET, CHAIN PRESET, editable chain field, colored
 hyperlinks and bypass checkboxes plus named per-sampler Effects Controls tabs
 and back-to-source navigation as regular loop tracks, with sampler targets and

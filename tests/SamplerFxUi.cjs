@@ -33,6 +33,8 @@ const vm=require('node:vm');
  assert.deepEqual(Array.from(shared.ordered('',second)),[]);
  const metadata=shared.index(shared.trackSupportedLetters);
  assert.deepEqual([...metadata.keys()].sort(),['B','C','D','F','G','K','O','Q','T','Z']);
+ assert.equal(shared.defaultOrder(metadata),'QCTFODBKZG','sampler default order derives from shared regular loop default and supported metadata');
+ assert.equal(shared.defaultOrder(),shared.defaultChainOrder,'default order helper falls back to the shared loop default');
  for(const meta of metadata.values()){
   const loop=sharedWindow.AionEffectCatalog.find(entry=>entry.letter===meta.letter)||
    (meta.letter==='O'?shared.overdrive:null);
@@ -356,6 +358,24 @@ const vm=require('node:vm');
  assert.equal(linkContainer.children[2].children[0].disabled,true);
  assert.equal(linkContainer.children[3].dataset.unavailable,'true');
  assert.equal(linkContainer.children[2].children[1].disabled,true);
+ // Legacy-missing sampler chain data derives the neutral default chain from
+ // shared regular metadata and shows every matching link immediately.
+ const derivedDefault=shared.defaultOrder(metadata);
+ const legacyChain=makeChain();
+ delete legacyChain.order;
+ for(const key of ['equalizer','compressor','delay','reverb','dusk','zigZ','griz'])legacyChain[key].enabled=false;
+ for(const drive of legacyChain.drives)drive.enabled=false;
+ legacyChain.reverse=false;
+ context.snapshot.samplers[9]={id:9,name:'Legacy Sampler',chainRevision:0,chain:structuredClone(legacyChain)};
+ const legacyLinks=make();
+ fx.renderSamplerFxLinks(9,{querySelector:s=>s.includes('data-sampler-fx-links')?legacyLinks:null,scrollIntoView(){}},context.snapshot.samplers[9]);
+ assert.deepEqual(legacyLinks.children.map(h=>h.children[0].dataset.samplerFx),['reverse',...derivedDefault]);
+ assert(legacyLinks.children.slice(1).every(h=>!h.dataset.unavailable&&h.children[1].dataset.placed==='true'&&!h.children[0].disabled&&!h.children[0].checked),'legacy-missing sampler shows every neutral matching link');
+ // Explicitly empty chain data stays empty instead of gaining the default.
+ context.snapshot.samplers[8]={id:8,name:'Empty Sampler',signalChain:'',chainRevision:0,chain:{...structuredClone(legacyChain),order:''}};
+ const emptyLinks=make();
+ fx.renderSamplerFxLinks(8,{querySelector:s=>s.includes('data-sampler-fx-links')?emptyLinks:null,scrollIntoView(){}},context.snapshot.samplers[8]);
+ assert.deepEqual(emptyLinks.children.map(h=>h.children[0].dataset.samplerFx),['reverse']);
  console.log('PASS: sampler FX shared metadata, optimistic replies/intents, bypass link preservation, rejected rollback, serialized revisions, honest preset catalogs, named scope and markup');
  const markupSource=fs.readFileSync(path.join(root,'resources/native/loop-view.js'),'utf8');
  const markupCtx={window:{}};vm.createContext(markupCtx);
@@ -363,6 +383,12 @@ const vm=require('node:vm');
  const markup=markupCtx.window.AionSamplerMarkup([{id:0,name:'Lead',volume:.8,pan:5,speed:1,looping:true,hasClip:true,clipFrames:8,clipSampleRate:8000,signalChain:'QCDB',chain:{reverse:true}}]);
  for(const token of ['data-sampler-fx-toolbar="0"','data-sampler-fx-open="0"','data-sampler-full-preset="0"','data-sampler-chain-preset="0"','data-sampler-chain="0"','data-sampler-mixin-link="0"','data-sampler-fx-links="0"','data-sampler-reverse="0"'])assert(markup.includes(token),'sampler markup retains '+token);
  assert.equal(markup.includes('data-sampler-chain="0" maxlength="256" value="QCDB"'),true);
+ const sharedMarkupCtx={window:{AionTrackFx:shared}};vm.createContext(sharedMarkupCtx);
+ vm.runInContext(markupSource,sharedMarkupCtx);
+ const derivedMarkup=sharedMarkupCtx.window.AionSamplerMarkup([{id:0,name:'Legacy',volume:.8,pan:5,speed:1,looping:true,hasClip:false,clipFrames:0,clipSampleRate:0}]);
+ assert(derivedMarkup.includes('data-sampler-chain="0" maxlength="256" value="QCTFODBKZG"'),'legacy-missing sampler markup derives the default chain from shared metadata');
+ const explicitEmptyMarkup=sharedMarkupCtx.window.AionSamplerMarkup([{id:1,name:'Empty',volume:.8,pan:5,speed:1,looping:true,hasClip:false,clipFrames:0,clipSampleRate:0,signalChain:''}]);
+ assert(explicitEmptyMarkup.includes('data-sampler-chain="1" maxlength="256" value=""'),'explicit empty sampler markup stays empty');
  console.log('PASS: sampler card markup keeps reference controls and adds shared FX toolbar hooks');
   // Focused bootstrap-order regression: production calls createSamplerUi()
   // before the shared equalizer const is initialized. Evaluate the complete

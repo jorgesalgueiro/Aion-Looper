@@ -208,6 +208,9 @@ let socket;
         };
         const initial=await snapshot();
         assert(initial.samplers[0].state==='empty'&&initial.samplers[1].state==='empty','Sampler pointer test starts from empty pads');
+        const defaultSamplerChain='QCTFODBKZG';
+        assert(initial.samplers.every(s=>s.signalChain===defaultSamplerChain&&s.chain?.order===defaultSamplerChain),'New samplers start with the regular loop default FX chain derived for samplers');
+        assert(initial.samplers.every(s=>!s.chain.reverse&&!s.chain.equalizer.enabled&&!s.chain.compressor.enabled&&!s.chain.delay.enabled&&!s.chain.reverb.enabled&&!s.chain.dusk.enabled&&!s.chain.zigZ.enabled&&!s.chain.griz.enabled&&s.chain.drives.every(d=>!d.enabled)),'Default sampler chains start neutral with all effects bypassed');
         await evaluate(`document.querySelectorAll('.main-tab-btn')[2].click()`);
         assert(await evaluate(`document.getElementById('ws-tracker').classList.contains('active')&&document.querySelector('#samplers-content .sampler-track').getBoundingClientRect().height>0`),'Sampler pads are visible in the existing SONG TRACKER tab');
         {
@@ -227,7 +230,8 @@ let socket;
             assert(controls?.existing&&controls.fx==='FX','Sampler cards retain existing controls and add the FX button: '+JSON.stringify(controls));
             assert(controls.fullOptions.length>1&&controls.fullOptions.some(o=>o.value&&!o.disabled)&&controls.fullOptions.some(o=>o.disabled),'Sampler FULL PRESET selector keeps catalog names and unavailable guards: '+JSON.stringify(controls.fullOptions.slice(0,8)));
             assert(controls.chainOptions.some(o=>o.value==='factory:Master Glue'&&!o.disabled),'Sampler CHAIN PRESET selector lists shared factory orders: '+JSON.stringify(controls.chainOptions.slice(0,4)));
-            assert(controls.chain===''&&controls.links.length===1&&controls.links[0].letter==='reverse'&&controls.links[0].text==='Rvers','Empty sampler chain renders chain field and Rvers link');
+            assert(controls.chain===defaultSamplerChain&&controls.links.length===11&&controls.links[0].letter==='reverse'&&controls.links[0].text==='Rvers'&&controls.links.slice(1).map(l=>l.letter).join('')===defaultSamplerChain,'Default sampler chain shows all matching links immediately on first paint: '+JSON.stringify(controls));
+            assert(controls.links.slice(1).every(l=>l.placed==='true'&&!l.disabled&&!l.linkDisabled&&l.checked===false),'Default sampler effect links are placed, enabled and neutral');
             const chainField='#sampler-track-0 [data-sampler-chain="0"]';
             await click(chainField);
             await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(chainField)});e.select();})()`);
@@ -519,6 +523,14 @@ let socket;
         await wait(s=>s.projectOpenState==='opened'&&!s.projectOpenBusy,'Sampler pointer project open completes',12000);
         const reopened=await wait(s=>s.samplers[0].hasClip&&s.samplers[0].name==='Pad Left'&&Math.abs(s.samplers[0].volume-0.42)<1e-6&&s.samplers[0].pan===4&&!s.samplers[0].playing&&s.samplers[1].hasClip&&s.samplers[1].name==='Pad Right'&&Math.abs(s.samplers[1].volume-0.55)<1e-6&&s.samplers[1].pan===8,'Project open restores sampler metadata and stops old take');
         assert(reopened.samplers[0].clipId!==oldClip.samplers[0].clipId,'Project open republishes restored sampler PCM with a fresh identity');
+        assert(reopened.samplers[0].signalChain===''&&reopened.samplers[0].chain?.order===''&&reopened.samplers[1].signalChain===defaultSamplerChain&&reopened.samplers[1].chain?.order===defaultSamplerChain,'Project reopen preserves explicit empty and default sampler chains');
+        let reopenedChainDom=null;
+        for(let n=0;n<160;++n){
+            reopenedChainDom=await evaluate(`(()=>{const dom=id=>{const root=document.getElementById('sampler-track-'+id);if(!root)return null;const q=s=>root.querySelector(s);const links=q('[data-sampler-fx-links="'+id+'"]');return {chain:q('[data-sampler-chain="'+id+'"]')?.value,letters:[...(links?.children||[])].map(h=>h.querySelector('input')?.dataset?.samplerFx),placed:[...(links?.children||[])].slice(1).every(h=>h.querySelector('button')?.dataset?.placed==='true'&&!h.querySelector('input')?.disabled)};};return {d0:dom(0),d1:dom(1)};})()`);
+            if(reopenedChainDom.d0?.chain===''&&reopenedChainDom.d0.letters.length===1&&reopenedChainDom.d0.letters[0]==='reverse'&&reopenedChainDom.d1?.chain===defaultSamplerChain&&reopenedChainDom.d1.letters.join('')==='reverse'+defaultSamplerChain&&reopenedChainDom.d1.placed)break;
+            await delay(40);
+        }
+        assert(reopenedChainDom?.d0?.chain===''&&reopenedChainDom.d0.letters.join('')==='reverse'&&reopenedChainDom.d1?.chain===defaultSamplerChain&&reopenedChainDom.d1.letters.join('')==='reverse'+defaultSamplerChain&&reopenedChainDom.d1.placed,'Reopened project repaints explicit empty and default sampler chain links: '+JSON.stringify(reopenedChainDom));
         await waitPad(0,d=>d.name==='Pad Left'&&d.volume==='0.42'&&d.pan==='4'&&d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 0 reconciles restored metadata');
         await waitPad(1,d=>d.name==='Pad Right'&&d.volume==='0.55'&&d.pan==='8'&&d.state==='stopped'&&d.status==='READY'&&d.action==='PLAY','Pad 1 reconciles restored metadata');
         const afterOpen=await capturePcm('restored project silence');

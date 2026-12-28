@@ -627,8 +627,12 @@ static int samplerProcessorTests(int block) {
     check(!static_cast<bool>(samplerState(2)["hasClip"]) && energy(2) < 1e-6,
           "Older state without sampler bank retires previous sampler audio");
     check(samplerState(0)["name"].toString() == "Sampler 1"
-              && std::abs(double(samplerState(0)["volume"]) - 0.8) < 1e-6,
-          "Older state without sampler bank loads reference defaults");
+              && std::abs(double(samplerState(0)["volume"]) - 0.8) < 1e-6
+              && samplerState(0)["signalChain"].toString() == "QCTFODBKZG"
+              && samplerState(0)["chain"]["order"].toString() == "QCTFODBKZG"
+              && !static_cast<bool>(samplerState(0)["chain"]["equalizer"]["enabled"])
+              && !static_cast<bool>(samplerState(0)["chain"]["reverse"]),
+          "Older state without sampler bank loads reference defaults and neutral default chain");
     auto malformed = tree.createCopy();
     malformed.getChildWithName("SamplerState").setProperty("version", 9, nullptr);
     juce::MemoryBlock malformedState;
@@ -1070,10 +1074,24 @@ static int samplerProcessorTests(int block) {
             check(false, why);
             return fxSnap();
         };
+        std::string expectedDefaultOrder;
+        for (const char code : aion::defaultSignalChain)
+            if (aion::samplerEffectSupported(code)) expectedDefaultOrder.push_back(code);
+        check(expectedDefaultOrder == "QCTFODBKZG",
+              "Sampler default order derives from shared regular loop default metadata");
         auto chainGet = fxCmd(R"({"operation":"sampler","action":"chainGet","id":0})");
-        check(static_cast<bool>(chainGet["ok"]) && field(chainGet["chain"], "order").toString().isEmpty()
-                  && !static_cast<bool>(field(chainGet["chain"], "reverse")),
-              "Sampler chain starts as exact empty bypass");
+        const auto initialChain = chainGet["chain"];
+        check(static_cast<bool>(chainGet["ok"])
+                  && field(initialChain, "order").toString() == juce::String(expectedDefaultOrder)
+                  && static_cast<bool>(field(field(initialChain, "equalizer"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "compressor"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "delay"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "reverb"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "dusk"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "zigZ"), "enabled")) == false
+                  && static_cast<bool>(field(field(initialChain, "griz"), "enabled")) == false
+                  && !static_cast<bool>(field(initialChain, "reverse")),
+              "New sampler starts with the regular loop default chain, neutral and bypassed");
         auto initialRevision = static_cast<juce::int64>(chainGet["chainRevision"]);
         const auto reject = [&](const char* json, const char* why) {
             const auto before = fxState();
@@ -1102,8 +1120,8 @@ static int samplerProcessorTests(int block) {
                   && static_cast<juce::int64>(reply["chainRevision"]) > initialRevision,
               "Valid sampler chain order publishes a new revision");
         check(fxState()["signalChain"].toString() == "QCD"
-                  && fxSnap()["samplers"][1]["signalChain"].toString().isEmpty(),
-              "Sampler chain targets stay isolated");
+                  && fxSnap()["samplers"][1]["signalChain"].toString() == juce::String(expectedDefaultOrder),
+              "Sampler chain targets stay isolated while untouched sampler keeps its default");
         // Isolate the audio behaviour: load the existing fixture tone and play.
         auto* loadFx = new juce::DynamicObject();
         loadFx->setProperty("operation", "sampler");
@@ -1286,12 +1304,31 @@ static int samplerProcessorTests(int block) {
                   && static_cast<int>(restoredState["chain"]["equalizer"]["preset"]) == 2
                   && !static_cast<bool>(restoredState["hasClip"]),
               "Host state restore carries sampler chain while retiring transient audio");
+        // Explicitly empty chains must roundtrip as empty instead of regaining
+        // the default chain.
+        reply = fxCmd(R"({"operation":"sampler","action":"chainReset","id":0})");
+        check(static_cast<bool>(reply["ok"]) && fxState()["signalChain"].toString().isEmpty()
+                  && fxState()["chain"]["order"].toString().isEmpty(),
+              "Sampler chain reset produces an explicit empty chain");
+        juce::MemoryBlock emptySamplerState;
+        fxp->getStateInformation(emptySamplerState);
+        check(static_cast<bool>(fxCmd(
+                  R"({"operation":"sampler","action":"chainSet","id":0,"order":"G","effect":"griz","enabled":true})")["ok"]),
+              "Sampler chain mutated after explicit empty save");
+        fxp->setStateInformation(emptySamplerState.getData(), static_cast<int>(emptySamplerState.getSize()));
+        for (unsigned n = 0; n < 4; ++n) fxPump();
+        const auto restoredEmpty = fxState();
+        check(restoredEmpty["signalChain"].toString().isEmpty()
+                  && restoredEmpty["chain"]["order"].toString().isEmpty()
+                  && !static_cast<bool>(restoredEmpty["chain"]["griz"]["enabled"])
+                  && !static_cast<bool>(restoredEmpty["chain"]["reverse"]),
+              "Explicitly empty sampler chain roundtrips unchanged through host state");
         auto stateXml = fxp->getXmlFromBinary(savedSamplerState.getData(), static_cast<int>(savedSamplerState.getSize()));
         check(stateXml != nullptr, "Sampler FX state is XML");
         auto stateTree = juce::ValueTree::fromXml(*stateXml);
         check(stateTree.isValid() && stateTree.getChildWithName("SamplerState").getProperty("version").toString() == "2",
               "Sampler FX state writes version 2");
-        // Older v1 state without Chain fields still loads with exact bypass defaults.
+        // Older v1 state without Chain fields loads the neutral default chain.
         auto legacyTree = stateTree.createCopy();
         auto legacyRoot = legacyTree.getChildWithName("SamplerState");
         legacyRoot.setProperty("version", 1, nullptr);
@@ -1303,9 +1340,31 @@ static int samplerProcessorTests(int block) {
         fxp->copyXmlToBinary(*legacyTree.createXml(), legacyState);
         fxp->setStateInformation(legacyState.getData(), static_cast<int>(legacyState.getSize()));
         for (unsigned n = 0; n < 4; ++n) fxPump();
-        check(fxState()["signalChain"].toString().isEmpty()
-                  && !static_cast<bool>(fxState()["chain"]["reverse"]),
-              "Legacy v1 sampler state loads with empty bypass chain");
+        const auto legacyStateSnapshot = fxState();
+        check(legacyStateSnapshot["signalChain"].toString() == juce::String(expectedDefaultOrder)
+                  && legacyStateSnapshot["chain"]["order"].toString() == juce::String(expectedDefaultOrder)
+                  && !static_cast<bool>(legacyStateSnapshot["chain"]["equalizer"]["enabled"])
+                  && !static_cast<bool>(legacyStateSnapshot["chain"]["reverse"]),
+              "Legacy v1 sampler state loads the neutral default chain");
+        auto missingChainTree = stateTree.createCopy();
+        auto missingChainRoot = missingChainTree.getChildWithName("SamplerState");
+        for (int i = 0; i < missingChainRoot.getNumChildren(); ++i) {
+            auto sampler = missingChainRoot.getChild(i);
+            if (sampler.hasType("Sampler") && static_cast<int>(sampler.getProperty("id")) == 0) {
+                auto chain = sampler.getChildWithName("Chain");
+                if (chain.isValid()) sampler.removeChild(chain, nullptr);
+            }
+        }
+        juce::MemoryBlock missingChainState;
+        fxp->copyXmlToBinary(*missingChainTree.createXml(), missingChainState);
+        fxp->setStateInformation(missingChainState.getData(), static_cast<int>(missingChainState.getSize()));
+        for (unsigned n = 0; n < 4; ++n) fxPump();
+        const auto missingChainSnapshot = fxState();
+        check(missingChainSnapshot["signalChain"].toString() == juce::String(expectedDefaultOrder)
+                  && missingChainSnapshot["chain"]["order"].toString() == juce::String(expectedDefaultOrder)
+                  && !static_cast<bool>(missingChainSnapshot["chain"]["griz"]["enabled"])
+                  && !static_cast<bool>(missingChainSnapshot["chain"]["reverse"]),
+              "Legacy-missing v2 sampler Chain loads the neutral default chain");
         auto malformedTree = stateTree.createCopy();
         malformedTree.getChildWithName("SamplerState").setProperty("version", 9, nullptr);
         juce::MemoryBlock malformedState;
@@ -1430,10 +1489,13 @@ static int samplerProcessorTests(int block) {
               "Rejected replacement fixture plays");
         pumpPair(*active, *control, 4);
         for (FxHarness* harness : {active.get(), control.get()}) {
+            // The default chain already prepares the default feedback Delay
+            // ring, so use exact repeats (not in the prepared ring) to exercise
+            // the active Delay replacement handoff.
             const auto reply = commandFx(*harness,
-                R"({"operation":"sampler","action":"chainSet","id":0,"order":"D","effect":"delay","enabled":true,"preset":1})");
+                R"({"operation":"sampler","action":"chainSet","id":0,"order":"D","effect":"delay","enabled":true,"preset":1,"repeatMode":"exact","repeatCount":3})");
             check(static_cast<bool>(reply["ok"]) && static_cast<bool>(reply["queued"]),
-                  "Rejected replacement fixture queues active Delay");
+                  "Rejected replacement fixture queues exact-repeat Delay replacement");
         }
         auto delayReady = [&](const juce::var& snap) {
             const auto s = snap["samplers"][0];
@@ -1504,9 +1566,9 @@ static int samplerProcessorTests(int block) {
         pumpFx(*author);
         pumpFx(*author);
         const auto authorDelay = commandFx(*author,
-            R"({"operation":"sampler","action":"chainSet","id":0,"order":"DB","effect":"delay","enabled":true,"preset":1})");
+            R"({"operation":"sampler","action":"chainSet","id":0,"order":"DB","effect":"delay","enabled":true,"preset":1,"repeatMode":"exact","repeatCount":5})");
         check(static_cast<bool>(authorDelay["ok"]) && static_cast<bool>(authorDelay["queued"]),
-              "Restore failure fixture queues author Delay");
+              "Restore failure fixture queues author exact-repeat Delay replacement");
         auto authorDelayReady = [&](const juce::var& snap) {
             const auto s = snap["samplers"][0];
             return s["signalChain"].toString() == "DB"
@@ -2203,6 +2265,12 @@ static int samplerProcessorTests(int block) {
         saveProject(grizProject);
 
         openProject(emptyProject, "First project open (empty chain) admitted");
+        const auto emptyProjectReopened = projectSnap();
+        check(emptyProjectReopened["samplers"][0]["signalChain"].toString().isEmpty()
+                  && emptyProjectReopened["samplers"][0]["chain"]["order"].toString().isEmpty()
+                  && !static_cast<bool>(emptyProjectReopened["samplers"][0]["chain"]["reverse"])
+                  && emptyProjectReopened["samplers"][1]["signalChain"].toString() == "QCTFODBKZG",
+              "Project roundtrip preserves explicit empty and default sampler chains");
         openProject(grizProject, "Second project open (Griz chain) admitted");
         const auto reopened = projectWait([](const juce::var& value) {
             return static_cast<bool>(value["samplers"][0]["hasClip"])

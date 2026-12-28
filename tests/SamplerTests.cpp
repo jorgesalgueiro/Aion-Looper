@@ -86,7 +86,8 @@ static void samplerFxTests() {
 
         // Shared-kernel FX chain with actual DRY/WET sampler stems. DRY is the
         // pre-FX source after chain Reverse; WET is the post-FX output. A second
-        // sampler stays exact bypass so its pair remains source-identical.
+        // sampler with the disabled default chain stays exact bypass so its pair
+        // remains source-identical.
         auto fxEngine = std::make_unique<aion::Engine>();
         aion::SamplerBank::FxBank fx{};
         fx[0].chain = aion::normalizedSignalChain("QCTFODBKZG");
@@ -153,7 +154,7 @@ static void samplerFxTests() {
             configure(settings[0]);
             settings[0].chain = aion::normalizedSignalChain(std::string(1, code));
             settings[0].revision = 1;
-            settings[1].revision = 1; // exact empty chain
+            settings[1].revision = 1; // disabled default chain stays exact dry
             settings[2].chain = aion::normalizedSignalChain(std::string(1, code));
             settings[2].revision = 1; // same letter, disabled bypass
             isolated->publishSamplerFx(settings);
@@ -217,7 +218,7 @@ static void samplerFxTests() {
                 check(sourceError < 1e-7, (prefix + " DRY remains exact source bus").c_str());
                 check(dryEnergy > 1e-6 && wetEnergy > 1e-6, (prefix + " stems stay audible").c_str());
                 check(diff > 1e-4, (prefix + " effect changes sampler WET").c_str());
-                check(bypassDiff < 1e-7, (prefix + " empty/disabled chains stay identical").c_str());
+                check(bypassDiff < 1e-7, (prefix + " default-disabled chains stay identical").c_str());
             };
             measure("prepare", false);
             measure("reprepare", true);
@@ -385,7 +386,8 @@ static void samplerFxReverbBypassTests() {
             std::uint64_t frame = 0;
             const auto warm = renderPair(*active, *control, 24u * static_cast<unsigned>(block), frame);
             check(warm.finite && warm.wetDifferenceA > 1e-3, "Chain-reset warmup builds Reverb history");
-            const aion::SamplerFxSettings reset{};
+            aion::SamplerFxSettings reset{};
+            reset.chain = aion::SignalChain{{}, 0}; // chainReset explicit empty bypass
             publish(*active, reset, 2);
             publish(*control, reset, 2);
             const auto cleared = renderPair(*active, *control, 8u * static_cast<unsigned>(block), frame);
@@ -404,6 +406,25 @@ static void samplerFxReverbBypassTests() {
 static void samplerTests() {
     // Stable inventory: ten samplers, IDs 0..9, matching the reference manager.
     check(aion::samplerCapacity == 10, "Sampler inventory is ten stable IDs");
+    {
+        std::string expectedDefault;
+        for (const char code : aion::defaultSignalChain)
+            if (aion::samplerEffectSupported(code)) expectedDefault.push_back(code);
+        const aion::SamplerFxSettings defaults{};
+        check(expectedDefault == "QCTFODBKZG", "Sampler default derives from shared loop default and supported letters");
+        check(defaults.chain.text() == expectedDefault,
+              "New sampler starts with the derived regular loop default chain");
+        check(!defaults.equalizer.enabled && !defaults.compressor.enabled
+                  && !defaults.drives[0].enabled && !defaults.drives[1].enabled && !defaults.drives[2].enabled
+                  && !defaults.delay.enabled && !defaults.reverb.enabled && !defaults.dusk.enabled
+                  && !defaults.zigZ.enabled && !defaults.griz.enabled && !defaults.reverse,
+              "Default sampler chain starts neutral with every effect bypassed");
+        check(aion::validSamplerFxSettings(defaults), "Default sampler chain settings are valid");
+        aion::SamplerFxSettings cleared{};
+        cleared.chain = aion::SignalChain{{}, 0};
+        check(aion::validSamplerFxSettings(cleared) && cleared.chain.text().empty(),
+              "Explicitly empty sampler chain remains valid exact bypass");
+    }
     for (int block : {64, 128}) {
         {
             auto engine = std::make_unique<aion::Engine>();

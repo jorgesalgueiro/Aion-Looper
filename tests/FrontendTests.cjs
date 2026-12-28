@@ -1840,6 +1840,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert(trackFx&&trackFx.defaultChainOrder==='QCATFODBVKZG','shared track metadata exposes the loop default order');
   const trackIndex=trackFx.index(trackFx.trackSupportedLetters);
   assert.deepEqual([...trackIndex.keys()].sort(),['B','C','D','F','G','K','O','Q','T','Z'],'single supported-set builder covers every regular target');
+  assert.equal(trackFx.defaultOrder(trackIndex),'QCTFODBKZG','sampler default order derives from shared loop default and supported letters');
+  assert.equal(trackFx.defaultOrder(),'QCATFODBVKZG','default order helper retains the shared loop default when unfiltered');
   for(const meta of trackIndex.values()){
    const loop=catalog.find(entry=>entry.letter===meta.letter)||(meta.letter==='O'?trackFx.overdrive:null);
    assert(loop,'loop reference entry exists for '+meta.letter);

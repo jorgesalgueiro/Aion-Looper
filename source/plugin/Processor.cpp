@@ -13342,6 +13342,9 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
         auto next = model.fx;
         if (action == "chainReset") {
             next = aion::SamplerFxSettings{};
+            // chainReset remains the explicit empty/bypass chain; the default
+            // chain is only seeded for new or legacy-missing samplers.
+            next.chain = aion::SignalChain{{}, 0};
         } else if (action == "fullPreset") {
             const auto nameValue = request.getProperty("name", {});
             if (!nameValue.isString()) {
@@ -13904,8 +13907,9 @@ bool AionProcessor::readSamplers(const juce::ValueTree& state, SamplerSession& r
             if (!droneBoolean(sampler.getProperty("looping"), flag)) return false;
             model.looping = flag;
         }
-        // Version 2 adds the isolated native FX chain. Older v1 entries keep
-        // the default (empty exact bypass) chain. Any present Chain must be strict.
+        // Version 2 adds the isolated native FX chain. Older v1 entries and v2
+        // entries without Chain data receive the default sampler chain above;
+        // any present Chain (including an explicit empty order) must be strict.
         if (version == 1) {
             if (sampler.getNumChildren() != 0) return false;
         } else {

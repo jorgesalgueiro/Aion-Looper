@@ -22172,4 +22172,26 @@ ACCEPTANCE CHECKLIST:
 - Re-run build/agent-automation/native-ui-smoke-input-fx.ps1 and reach all 20 loop cards with no startup exceptions or console errors.
 - Pass node tests/SamplerFxUi.cjs, tests/FrontendTests.cjs, tests/FxNavigationTests.cjs and tests/LiveDronesSamplersSourceTests.cjs against the repaired candidate.
 - Complete the coordinator incremental Windows build and the retained Windows/Linux 64/128, MouseWorkflow 64/128 and full-preset UI/standalone gates that native-ui-smoke blocked.
-- Obtain fresh independent audio/state/concurrency review evidence for the repaired candidate before guarded commit and push.
+- Obtain fresh independent audio/state/concurrency review evidence for the repaired candidate before guarded commit and push.TASK TYPE: implementation
+FEATURE IDENTITY: Sampler default regular FX chain for new and legacy-missing samplers
+ACTIVE ASSIGNMENT: Give new and legacy-missing samplers the regular loop default FX chain derived from shared regular metadata while preserving explicitly empty and custom saved chains, showing all matching links immediately and keeping initial playback neutral. Reuse the shared regular FX panels, links, chain presets and non-destructive sampler Reverse rather than adding sampler-only widgets or changing stable IDs.
+ACCEPTANCE CHECKLIST:
+- New and legacy-missing samplers receive the regular loop default chain with all supported links visible on first paint and after reload
+- Explicitly empty and custom saved sampler chains remain unchanged and round-trip through project and host state
+- Native sampler initial playback stays neutral and existing full/chain preset, bypass, Reverse and link behavior remains intact
+- Focused Node, native UI and mouse/audio regressions pass at 64 and 128 samples with fresh independent audio/state/concurrency review before guarded commit and pushTASK TYPE: implementation
+FEATURE IDENTITY: Sampler default regular FX chain for new and legacy-missing samplers
+STATUS: candidate ready for deterministic validation
+SOURCE CHECKPOINT: 968375e + working tree changes (not committed)
+OUTCOME: New and legacy-missing (v1 or v2 missing Chain) samplers receive neutral default chain QCTFODBKZG derived from shared loop default filtered to sampler-supported effects. All effects start disabled; explicit empty chains (chainReset/order="") and custom saved chains round-trip unchanged through host state and projects. Frontend derives fallback order and markup from shared AionTrackFx metadata; shared panels/links/presets/Reverse and stable IDs unchanged.
+CHANGED: source/core/SamplerFxSettings.h, source/plugin/Processor.cpp, resources/native/equalizer.js, resources/native/loop-view.js, docs/SAMPLER_EFFECTS.md, docs/CLI.md, tests/SamplerTests.cpp, tests/SamplerProcessorTests.cpp, tests/SamplerFxUi.cjs, tests/FrontendTests.cjs, tests/MouseWorkflow.cjs, tests/NativeUiSmoke.cjs.
+VALIDATED: logs under build/agent-automation/runs/agent-sampler-default-20261228/logs (core sampler, processor sampler 64/128, SamplerFxUi, FrontendTests, LiveDronesSamplersSourceTests, FxNavigationTests, JS syntax).
+REMAINING: full deterministic acceptance, Windows/Linux 64/128, native UI/mouse workflow, fresh independent audio/state/concurrency review. No listening/device/OS-dialog claims.TASK TYPE: implementation
+FEATURE IDENTITY: Sampler default regular FX chain for new and legacy-missing samplers (native-ui-smoke failure with persisted explicit-empty standalone state)
+ACTIVE ASSIGNMENT: Repair only the failed native-ui-smoke gate without changing the explicit-empty round-trip contract. In build/agent-automation/native-ui-smoke-input-fx.ps1 isolate %APPDATA%/Aion-Looper/Aion-Looper.settings like tools/TestAfxStandalone.ps1 by backing up its bytes, removing filterState before launch, and restoring in finally. Update tests/NativeUiSmoke.cjs and any tracked standalone smoke wrappers/tests such as tools/TestCountInUi.ps1 and build/agent-automation/test_native_ui_smoke_gate.py so a dirty profile with saved v2 empty sampler chains and a fresh profile are both deterministic. Keep fresh-state default-chain assertions and do not weaken or delete checks.
+ACCEPTANCE CHECKLIST:
+- native-ui-smoke passes deterministically with existing v2 explicit-empty filterState and with absent filterState, restoring the original settings bytes.
+- Fresh Standalone still shows QCTFODBKZG neutral default chain and links before and after reload.
+- Restored explicit-empty and saved custom sampler chains round-trip unchanged through standalone state, reload and project reopen.
+- Focused sampler core/processor 64/128, mouse-sampler 64/128, SamplerFxUi, FrontendTests and JS syntax checks pass.
+- Full deterministic validation passes and fresh independent audio/state/concurrency review finds no weakened check or protected path change.
