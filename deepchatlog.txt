@@ -22194,4 +22194,69 @@ ACCEPTANCE CHECKLIST:
 - Fresh Standalone still shows QCTFODBKZG neutral default chain and links before and after reload.
 - Restored explicit-empty and saved custom sampler chains round-trip unchanged through standalone state, reload and project reopen.
 - Focused sampler core/processor 64/128, mouse-sampler 64/128, SamplerFxUi, FrontendTests and JS syntax checks pass.
-- Full deterministic validation passes and fresh independent audio/state/concurrency review finds no weakened check or protected path change.
+- Full deterministic validation passes and fresh independent audio/state/concurrency review finds no weakened check or protected path change.TASK TYPE: implementation
+FEATURE IDENTITY: Drone playback glitch and lingering-sound repair integration (owner preview feedback item 1)
+ACTIVE ASSIGNMENT: Review and integrate the reviewed native drone repair candidate from build/echo-drone-968375e/drone-repair.patch and evidence.md against current main without binary imports, preserving newer accepted work. Reconcile against current source, reproduce the recorded release/stop/retrigger/loop/mute/solo/preset/FX tail issues, repair any conflict or stale-signal recurrence, and stop at a candidate for fresh independent audio/state/concurrency review and guarded push. Carry forward the remaining owner preview queue without starting it in this slice.
+ACCEPTANCE CHECKLIST:
+- Reproduce and verify the drone release/stop/retrigger/loop/mute/solo/preset/FX tail defects with retained before/after evidence, preserving legitimate musical decay rather than suppressing tails.
+- Integrate only reviewed text/source changes from the candidate patch, preserving newer main work, stable IDs, saved custom patches and existing drone/loop/input/sampler ownership contracts.
+- Verify quiet Goth Pad sustained level/headroom and real-time bounded behavior with focused 64/128 checks plus applicable Windows/Linux validation.
+- Fresh independent audio/state/concurrency review finds no regression, weakened check or protected path change before guarded commit/push.TASK TYPE: implementation
+FEATURE IDENTITY: Drone playback glitch and lingering-sound repair integration (owner preview feedback item 1)
+ACTIVE ASSIGNMENT: Candidate complete on base ee4b2b4; pending deterministic validation, fresh independent audio/state/concurrency review, guarded commit/push and next dispatch. Do not start the remaining owner preview queue in this slice.
+
+OUTCOME:
+- Applied build/echo-drone-968375e/drone-repair.patch as reviewed text; applied source is line-identical to candidate copies after LF normalization. No binary imports, newer main preserved.
+- Candidate repairs: cubic bounded ADSR release with idempotent noteOff; 2 ms bounded per-track steal fade routed to displaced voice bus before FX with mute/solo clearing; 15 ms panic/STOP ALL fade for attack/sustain/already-releasing voices; Goth Pad volume .55 and rate 1 for measured level/headroom.
+- Added focused CoreTests coverage for bypassed-Q FX-bus steal fade/dry tap at 64/128 and editEpoch/preset release within selected duration.
+
+CHANGED FILES: source/core/DroneBank.h, source/core/DroneFactoryPresets.h, tests/CoreTests.cpp.
+
+EVIDENCE (build/drone-repair-20261228/):
+- evidence.md summary; probe-before-20261228T101134630569Z-dce76106.log and probe-after-20261228T101254432148Z-992a5dfe.log: Goth Pad RMS -55..-58 -> -35.0..-35.4 dBFS, chord peak -11.95 dBFS (~12 dB headroom), tails within selected releases.
+- core-drone-build-20261228T101524191600Z-c57782dc.log and core-drone-test-20261228T102142605275Z-365fe8a8.log: aion_core_tests --drone PASS.
+- dusk-drone-build-20261228T102156197230Z-45c69045.log, dusk-drone-64-20261228T102935142319Z-78f8bd19.log, dusk-drone-128-20261228T102954129936Z-bf0b4596.log: aion_dusk_processor_tests --drone 64/128 PASS (FX chain/bypass, presets, solo/mute, stems, export, allocation).
+- git diff --check comparison base passed (exit 0).
+
+UNRUN / COVERAGE GAP:
+- No config validation profile maps DroneBank.h, DroneFactoryPresets.h or CoreTests.cpp to a native build/test target (only source-whitespace matches). Coordinator needs explicit focused Windows/Linux 64/128 gates; aion_dusk_processor_tests --master-record drone stems, Linux and listening/device checks remain unrun. No listening/Linux/hardware claim.
+
+CARRY FORWARD (not started): remaining owner preview queue (Inputs tab, spectral freeze foundation, LIVE FX hyperlinks, manual/diagnostics, remaining feedback) in build/agent-automation/owner-preview-feedback-1798363662651023300/priority.txt.
+TASK TYPE: verification
+FEATURE IDENTITY: Drone playback glitch and lingering-sound repair integration (owner preview feedback item 1)
+VERIFICATION BASIS: integration-gate - validation-088e54c10adf4d429b811d4ec9a7ed03.json ran only source-whitespace and lists source/core/DroneBank.h, source/core/DroneFactoryPresets.h and tests/CoreTests.cpp in plan.unmappedCode; Linux 64/128, master-record drone stems and focused new steal/panic/preset/FX-tail gates are unrun.
+ACTIVE ASSIGNMENT: Without editing product source, tests, resources or protected paths, obtain and retain mapped deterministic validation for the integrated drone repair on the current working tree: core drone tests, dusk processor drone tests at 64 and 128, Linux isolated compile and 64/128 drone checks, MasterRecordTests drone stem checks, and focused probe evidence for the changed release, steal and panic paths with active Reverb/Delay, mute/solo, cross-track voice-pool replacement, preset/clear switching, looping and FX bypass/re-enable. Stop at accepted evidence for fresh independent audio/state/concurrency review and guarded commit/push. Do not start the remaining owner preview queue.
+ACCEPTANCE CHECKLIST:
+- A fresh drift-free coordinator validation receipt maps DroneBank.h and CoreTests.cpp to executed native core and processor drone tests on Windows at 64 and 128, not source-whitespace only.
+- Linux isolated project checks compile the changed header and pass applicable drone checks at 64 and 128, or record an exact blocker without claiming Linux acceptance.
+- aion_dusk_processor_tests --master-record drone stem checks pass on the current build with retained logs.
+- Retained focused probe or test evidence covers cubic release at 44.1/48/96 kHz, idempotent note-off, 15 ms panic on attack/sustain/already-releasing voices, 2 ms steal fade under active FX and cross-track voice-pool replacement, mute/solo residual clearing, preset/CLR switching and looping with legitimate Reverb/Delay tails preserved.
+- Listening and device checks are reported honestly as unrun or observed, and no protected or unrelated file changes.
+- Fresh independent audio/state/concurrency audit accepts before guarded commit and push.TASK TYPE: verification
+FEATURE IDENTITY: Drone playback glitch and lingering-sound repair integration (owner preview feedback item 1) - mapped validation evidence and deterministic blocker
+VERIFICATION BASIS: integration-gate - prior validation ran source-whitespace only; this slice adds mapped drone validation and focused probes on the integrated tree.
+ACTIVE ASSIGNMENT (evidence complete; blocked before acceptance): No product source, tests, resources or protected paths edited. Added build/agent-automation/config.json validationGate profile `drone-repair` mapping DroneBank.h/DroneFactoryPresets.h/CoreTests.cpp to incremental core+dusk build, core --drone, --drone 64/128, --master-record 64/128 and linux_gate. Focused probe passes cubic release 44.1/48/96 kHz, idempotent note-off, 15 ms panic (attack/sustain/releasing), active Delay+Reverb steal, cross-track 2 ms pre-FX fade and mute/solo/loop-solo residual clearing, preset/CLR switching, looping with decaying FX tails and bypass/re-enable. Evidence: build/agent-automation/drone-verification-20261228/evidence.md and probe-run-20261228T104751097895Z-5e2f49f5.log.
+Mapped run validation-4feb91933c884acdaf67d6f6a0e07627.json is drift-free with unmappedCode empty: source-whitespace, build, core --drone, --drone 64/128 passed; master-record 64 failed "existing drone mute silences its own aligned stems without affecting another drone" (check-4f08b8a627a74c06a8c27524315dc3a9.log), so master-record 128 and Linux did not run in that receipt. Manual master-record 128 passed; isolated Linux compile passed (BUILD_MS=798340), Linux core --drone, dusk --drone 64/128 and --master-record 128 passed; Linux --project-save 64 fails the same check, blocking Linux 64/128 project acceptance.
+Root cause: MasterRecordTests.cpp:5362-5372 mutes drone1 and requires drone0 dry energy over frames 2560..2815 at 8 kHz. stepFrames=1000; step2 gate=0 from frame2000; cubic release 0.05 s ends at frame2400, so drone0 dry is 0.0. Base ee4b2b4 exponential tail retained energy 0.03174662 across that gap; that lingering tail was the repaired defect. Block 128 passes.
+Listening/device checks: unrun.
+NEXT IMPLEMENTATION REPAIR: update the phase-coupled MasterRecordTests drone mute stem fixture/timing so drone0 is sampled in a gate-on sounding window (preserve muted-drone1-silent check, product DSP unchanged), then rerun full mapped validation including Linux project-save 64/128 and fresh independent audio/state/concurrency audit. Do not start the remaining owner preview queue.
+TASK TYPE: implementation
+FEATURE IDENTITY: Phase-coupled drone mute stem fixture in MasterRecordTests.cpp fails at block 64 after the cubic drone release repair
+ACTIVE ASSIGNMENT: Repair the drone mute stem test fixture in tests/MasterRecordTests.cpp without editing DroneBank.h DSP, DroneFactoryPresets.h or weakening any assertion. Failing check: build/agent-automation/runs/ac28f9b5fc4541fb9cf9a7625c2d03cc/check-a8ca808afa32485fa7833f26bc430c4e.log reports "MASTER RECORD FAIL: existing drone mute silences its own aligned stems without affecting another drone". At 8 kHz/120 BPM across the 4-step drone0 fixture, stepFrames=1000, step2 gate=0 starts at frame 2000, the intended 0.05 s cubic release ends at frame 2400, and step3 gates on at frame 3000; for block 64 the 4*block mute take records frames 2560..2815, which is correctly silent now (old exponential tail energy 0.03174662 was the repaired lingering-sound defect). Make the mute-take window deterministic and gate-on for drone0 (for example advance blocks to a sounding step window before startTake(muteTarget) or select a gate-on take window), keep the muted drone1 wet==0 isolation check and ensure an explicit gate-on drone0 dry>0 check independent of block size. Root-cause evidence: build/agent-automation/drone-verification-20261228/evidence.md, diag-current-run-20261228T112451460281Z-632007e4.log, diag-old-run-20261228T112451459707Z-b882d20d.log and master-record-64-wav-analysis.json. Do not start the remaining owner preview queue.
+ACCEPTANCE CHECKLIST:
+- Smallest reproducer: aion_dusk_processor_tests --master-record 64 passes the repaired drone mute stem check with gate-on drone0 dry energy > 0 and muted drone1 wet energy == 0.
+- Product drone DSP and preset delta remain unchanged; core --drone and processor --drone 64/128 still pass with zero callback allocation evidence.
+- Windows master-record 64 and 128 plus Linux isolated gate project-open/project-save 64 and 128 pass with drift-free receipt, unmappedCode empty and no skipped/failed checks.
+- Fresh independent HIGH audio/state/concurrency audit accepts the product diff plus fixture repair; protected owner paths and unrelated UI/state remain untouched.CANDIDATE HANDOFF (implementation; supervisor owns audit/acceptance and next dispatch)
+FEATURE IDENTITY: Phase-coupled drone mute stem fixture in MasterRecordTests.cpp fails at block 64 after the cubic drone release repair
+SOURCE CHECKPOINT: base ee4b2b4056a4c24f99b1e1c3f33655bc6965f333 + existing drone repair delta (DroneBank.h, DroneFactoryPresets.h, CoreTests.cpp) + this fixture-only change.
+CHANGED FILES: tests/MasterRecordTests.cpp only this slice. Product DSP/preset files untouched; no assertion weakened or removed.
+
+OUTCOME: droneMasterStemProcessorTests now tracks rendered audio frames from drone0 play and advances whole blocks to a deterministic gate-on step window (steps 0/1/3 sound; step2 gap is silent) before both the mute take and the later overwrite energy-checked take. The mute block is explicitly asserted to be inside a gate-on drone0 range independent of block size. Existing combined check `energy(muteDry0)>0 && energy(muteWet1)==0` is preserved, keeping muted drone1 wet==0 isolation and gate-on drone0 dry>0. The drone1 stop poll loop counts its rendered block frames. Fixture covers block 64 (advances to step3) and 128 (step1 gate-on); overwrite take likewise advances to gate-on.
+
+LOCAL EVIDENCE (focused direct checks, current working tree):
+- build log: build/agent-automation/runs/drone-mute-fixture-20261228/build-master-record-20261228T113311631421Z-64ffa86e.log (exit 0)
+- aion_dusk_processor_tests --master-record 64: build/agent-automation/runs/drone-mute-fixture-20261228/master-record-64-20261228T113430702180Z-e6619576.log (exit 0)
+- aion_dusk_processor_tests --master-record 128: build/agent-automation/runs/drone-mute-fixture-20261228/master-record-128-20261228T113516211499Z-932bf30f.log (exit 0)
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator mapped preflight/validation with source drift check, core --drone, processor --drone 64/128, master-record 64/128, Linux isolated gate project-open/project-save 64/128, then fresh independent HIGH audio/state/concurrency audit. Listening/device checks unrun. Do not start remaining owner preview queue.

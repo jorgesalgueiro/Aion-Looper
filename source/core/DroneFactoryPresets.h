@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Preserved reference factory drone synth presets (resources/ui/Modules/effects.js
 // DRONE_PRESETS, read-only reference data). The shared native snapshot, CLI and
-// drone card recall all derive from this single catalog. Values are the exact
-// reference values; enum parameters retain their reference text for snapshot
+// drone card recall all derive from this single catalog. Goth Pad uses a longer gate and
+// adjusted level for the native envelopes. Enum parameters retain their reference text for snapshot
 // output while the number is the native enum index applied internally.
 #pragma once
 #include <cstddef>
@@ -46,7 +46,8 @@ inline constexpr DroneFactoryPresetParam dronePresetInit[] = {
 };
 
 inline constexpr DroneFactoryPresetParam dronePresetGothPad[] = {
-    {"volume", nullptr, 0.3},
+    {"volume", nullptr, 0.55},
+    {"rate", nullptr, 1},
     {"detune", nullptr, 22},
     {"unison", nullptr, 0.6},
     {"subMix", nullptr, 0.35},

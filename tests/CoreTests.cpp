@@ -120,6 +120,77 @@ static void hostTransportTests() {
     std::cout<<"PASS: optional host validation, preroll, meter/cycle, loss/reset and coherent bounded snapshots at 64/128\n";
 }
 static void droneTests() {
+    for (double rate : {44100.0, 48000.0, 96000.0}) {
+        aion::DroneAdsr env;
+        env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);
+        env.noteOn();
+        for (int i=0; i<rate*0.05; ++i) env.tick();
+        const float initial=env.level;
+        for (int i=0; i<rate*0.5; ++i) {
+            env.noteOff();
+            const auto prior=env.level;
+            const auto level=env.tick();
+            check(level<=prior && level>=0,"Release falls monotonically even with repeated gate-off");
+            if (i==static_cast<int>(rate*0.25)) check(level>initial*0.1f,"Release retains its musical decay");
+        }
+        check(!env.active() && env.level==0,"Dry release reaches silence within the selected duration");
+    }
+    for (unsigned block : {64u,128u}) {
+        for (bool withFx : {false, true}) {
+            auto bank=std::make_unique<aion::DroneBank>();
+            auto settings=std::make_unique<aion::DroneBank::Settings>();
+            bank->prepare(48000);
+            auto& pad=(*settings)[0];
+            pad.playing=true;pad.volume=1;pad.stepsCount=1;pad.steps[0]=0.28f;
+            pad.gates[0]=1;pad.vels[0]=1;pad.rate=32;pad.release=5;pad.attack=0.002f;
+            pad.osc1Type=pad.osc2Type=pad.subType=0;
+            pad.detune=pad.noiseMix=pad.unison=pad.subMix=0;pad.cutoff=4000;
+            // A bypassed Q keeps the FX bus path active to exercise its steal fade,
+            // dry tap and stem accounting without altering the voice output.
+            if (withFx) pad.fx.chain=aion::SignalChain{{'Q'},1};
+            bank->publish(*settings);
+            aion::DroneBank::Sample prior{};
+            float edge=0, ordinary=0;
+            for (unsigned f=0; f<96000; ++f) {
+                if (f%block==0) bank->beginBlock();
+                aion::DroneBank::Sample dry{};
+                const auto out=bank->renderWithDry(f,0,dry);
+                check(out.left==dry.left && out.right==dry.right,"Steal fade follows the dry track");
+                if (f>=24000) {
+                    auto& peak=f%3000==0 ? edge : ordinary;
+                    peak=std::max({peak,std::abs(out.left-prior.left),std::abs(out.right-prior.right)});
+                }
+                prior=out;
+            }
+            check(ordinary>0 && edge<=ordinary*2 && bank->activeVoices(0)==aion::droneVoicesPerTrack,
+                  "Replacing a sustained voice does not create an isolated amplitude jump");
+            pad.playing=false;++pad.stopEpoch;bank->publish(*settings);bank->beginBlock();
+            for (unsigned f=96000; f<96720; ++f) bank->render(f);
+            check(bank->activeVoices()==0,"Panic fades long and already-releasing voices within 15 ms");
+        }
+        // Preset/edit changes retire sounding pads within the selected release
+        // instead of leaving an exponential tail; gated-off steps stay silent.
+        auto bank=std::make_unique<aion::DroneBank>();
+        auto settings=std::make_unique<aion::DroneBank::Settings>();
+        bank->prepare(48000);
+        auto& pad=(*settings)[0];
+        pad.playing=true;pad.volume=1;pad.stepsCount=1;pad.steps[0]=0.5f;
+        pad.gates[0]=1;pad.vels[0]=1;pad.rate=32;pad.release=0.25f;pad.attack=0.002f;
+        pad.osc1Type=pad.osc2Type=pad.subType=0;
+        pad.detune=pad.noiseMix=pad.unison=pad.subMix=0;pad.cutoff=4000;
+        bank->publish(*settings);
+        bank->beginBlock();
+        for (unsigned f=0; f<block; ++f) bank->render(f);
+        check(bank->activeVoices(0)==1,"Edit release fixture has one sounding voice");
+        pad.gates[0]=0;++pad.editEpoch;
+        bank->publish(*settings);
+        std::uint64_t frame=block;
+        while (frame<block+12800) {
+            bank->beginBlock();
+            for (unsigned i=0; i<block; ++i) bank->render(frame++);
+        }
+        check(bank->activeVoices(0)==0,"Preset or edit changes retire pads within the selected release");
+    }
     // Tuning meanings: a4 retunes A4, rootHz pins C2, default stays 440.
     check(std::abs(aion::droneFrequency(21,69.0)-528.0)<1e-9,"A4 reference retunes A4");
     check(std::abs(aion::droneFrequency(23,36.0)-111.0)<1e-9,"rootHz pins C2");

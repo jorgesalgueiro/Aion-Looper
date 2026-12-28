@@ -381,16 +381,24 @@ private:
 struct DroneAdsr {
     enum Stage : std::uint8_t { idle = 0, attack, decay, sustain, release };
     std::uint8_t stage = idle;
-    float level = 0, attackIncrement = 0.01f, decayCoefficient = 0.999f, sustainLevel = 0.8f, releaseCoefficient = 0.999f;
+    float level = 0, attackIncrement = 0.01f, decayCoefficient = 0.999f, sustainLevel = 0.8f;
+    float releaseStart = 0;
+    double releaseStep = 0, releasePhase = 0;
     void configure(float a, float d, float s, float r, double sampleRate) noexcept {
         const double sr = sampleRate > 0 ? sampleRate : 48000.0;
         attackIncrement = static_cast<float>(1.0 / (std::max(0.002f, a) * sr));
         decayCoefficient = static_cast<float>(std::exp(-1.0 / (std::max(0.005f, d) * sr * 0.35)));
         sustainLevel = std::clamp(s, 0.0f, 1.0f);
-        releaseCoefficient = static_cast<float>(std::exp(-1.0 / (std::max(0.005f, r) * sr * 0.35)));
+        releaseStep = 1.0 / (std::max(0.005f, r) * sr);
     }
     void noteOn() noexcept { stage = attack; }
-    void noteOff() noexcept { if (stage != idle) stage = release; }
+    void noteOff() noexcept {
+        // The sequencer may repeat note-off every sample after the gate closes.
+        if (stage == idle || stage == release) return;
+        releaseStart = level;
+        releasePhase = 1;
+        stage = release;
+    }
     float tick() noexcept {
         switch (stage) {
             case attack:
@@ -403,8 +411,11 @@ struct DroneAdsr {
                 break;
             case sustain: level = sustainLevel; break;
             case release:
-                level *= releaseCoefficient;
-                if (level < 1e-5f) { level = 0; stage = idle; }
+                // Cubic fall retains the initial analog-like slope but reaches
+                // silence smoothly at the requested time, even mid-attack.
+                releasePhase = std::max(0.0, releasePhase - releaseStep);
+                level = static_cast<float>(releaseStart * releasePhase * releasePhase * releasePhase);
+                if (level < 1e-7f) { level = 0; stage = idle; }
                 break;
             default: level = 0; break;
         }
@@ -458,7 +469,7 @@ struct DroneVoice {
     DroneAdsr amp{};
     DroneFilter filter{};
     double leftGain = 0.7, rightGain = 0.7;
-    double amplitude = 0;
+    double amplitude = 0, lastSample = 0;
     double detune1 = 0, detune2 = 0, detune3 = 0;
     std::uint32_t noiseState = 0x1234567u;
     double pink0 = 0, pink1 = 0, pink2 = 0, brown = 0;
@@ -510,6 +521,8 @@ public:
     void reset() noexcept {
         storagePrepared = false;
         voices.fill({});
+        fadingSteals = false;
+        fadeFrames = static_cast<unsigned>(std::clamp(rate * 0.002, 1.0, 2048.0));
         tracks.fill({});
         serialCounter = 0;
         blockSettings = Settings{};
@@ -862,7 +875,12 @@ private:
                 track.stopEpoch = settings.stopEpoch;
                 track.running = false;
                 track.nextStepFrame = 0;
-                releaseTrack(d);
+                // Panic must also retire long, already-releasing pads without a hard cut.
+                for (auto& voice : voices) {
+                    if (!voice.active || voice.track != d) continue;
+                    voice.amp.noteOff();
+                    voice.amp.releaseStep = std::max(voice.amp.releaseStep, 1.0 / (0.015 * rate));
+                }
                 track.releasePending = false;
                 setStage(d, track, stageStopped);
                 track.intent = settings.playing;
@@ -989,6 +1007,12 @@ private:
                 }
                 if (!voice.amp.active()) voice.active = false;
             }
+            mixStealFades([&](unsigned d, double l, double r) {
+                left += l;
+                right += r;
+                if (dryOut && d == dryTrack) { dryLeft += l; dryRight += r; }
+                if (captureStems && stemSelected(stemMask, d)) { stemLeft[d] += l; stemRight[d] += r; }
+            });
             if (dryOut) *dryOut = {static_cast<float>(dryLeft), static_cast<float>(dryRight)};
             if (captureStems) {
                 for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -1013,6 +1037,10 @@ private:
             bus.right += static_cast<float>(out * voice.rightGain);
             if (!voice.amp.active()) voice.active = false;
         }
+        mixStealFades([&](unsigned d, double l, double r) {
+            droneBus[d].left += static_cast<float>(l);
+            droneBus[d].right += static_cast<float>(r);
+        });
         // Each drone's chain processes only its own bus, then the buses sum.
         float left = 0, right = 0;
         for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -1313,6 +1341,8 @@ private:
         unsigned stepIndex = 0;
         double nextStepFrame = 0;
         double driftPhase = 0;
+        double stolenLeft = 0, stolenRight = 0;
+        unsigned fadeRemaining = 0;
         Stage stage = stageStopped;
         bool intent = false;      // Last observed settings.playing.
         double targetFrame = 0;    // Grid boundary for an armed start or scheduled stop.
@@ -1369,6 +1399,35 @@ private:
         }
         track.stepIndex = (index + 1) % steps;
     }
+    // A replacement may have a different pan or even belong to another
+    // drone. Fade the displaced sample on its original bus, before FX.
+    bool fadingSteals = false;
+    unsigned fadeFrames = 1;
+    void retireVoice(const DroneVoice& voice) noexcept {
+        auto& t = tracks[voice.track];
+        const double remaining = static_cast<double>(t.fadeRemaining) / fadeFrames;
+        t.stolenLeft = t.stolenLeft * remaining + voice.lastSample * voice.leftGain;
+        t.stolenRight = t.stolenRight * remaining + voice.lastSample * voice.rightGain;
+        t.fadeRemaining = fadeFrames;
+        fadingSteals = true;
+    }
+    template<class Mix>
+    void mixStealFades(Mix mix) noexcept {
+        if (!fadingSteals) return;
+        fadingSteals = false;
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            auto& t = tracks[d];
+            if (!t.fadeRemaining) continue;
+            const auto& settings = blockSettings[d];
+            if (settings.muted || loopSolo || (blockSoloId >= 0 && blockSoloId != static_cast<int>(d))) {
+                t.fadeRemaining = 0;
+                continue;
+            }
+            const double gain = static_cast<double>(settings.volume) * t.fadeRemaining / fadeFrames;
+            mix(d, t.stolenLeft * gain, t.stolenRight * gain);
+            if (--t.fadeRemaining) fadingSteals = true;
+        }
+    }
     DroneVoice* allocateVoice(unsigned track) noexcept {
         unsigned owned = 0;
         DroneVoice* oldestOwned = nullptr;
@@ -1377,11 +1436,10 @@ private:
             ++owned;
             if (!oldestOwned || voice.serial < oldestOwned->serial) oldestOwned = &voice;
         }
-        if (owned >= droneVoicesPerTrack && oldestOwned) { oldestOwned->active = false; return oldestOwned; }
+        if (owned >= droneVoicesPerTrack && oldestOwned) return oldestOwned;
         for (auto& voice : voices) if (!voice.active) return &voice;
         DroneVoice* oldest = nullptr;
         for (auto& voice : voices) if (!oldest || voice.serial < oldest->serial) oldest = &voice;
-        if (oldest) oldest->active = false;
         return oldest;
     }
     void triggerVoice(unsigned track, double frequency, double durationSeconds, double accent) noexcept {
@@ -1389,6 +1447,7 @@ private:
         if (!voice) return;
         const auto& settings = blockSettings[track];
         const double sr = rate;
+        if (voice->active) retireVoice(*voice);
         *voice = DroneVoice{};
         voice->active = true;
         voice->track = track;
@@ -1502,7 +1561,8 @@ private:
         }
         const double envelope = v.amp.tick();
         if (frame >= v.releaseFrame) v.amp.noteOff();
-        return filtered * envelope * v.amplitude;
+        v.lastSample = filtered * envelope * v.amplitude;
+        return v.lastSample;
     }
     void releaseTrack(unsigned track) noexcept {
         for (auto& voice : voices) if (voice.active && voice.track == track) voice.amp.noteOff();

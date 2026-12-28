@@ -5184,6 +5184,7 @@ static void droneMasterStemProcessorTests(int block){
         p->processBlock(flush,midi);midi.clear();
         return waitState("saved","drone master take finalizes");
     };
+    int renderedFrames=0;
     auto processBlocks=[&](int frames,bool watchAllocation){
         for(int n=0;n<frames;n+=block){
             audio.clear();
@@ -5197,6 +5198,21 @@ static void droneMasterStemProcessorTests(int block){
             (void)watchAllocation;p->processBlock(audio,midi);midi.clear();
            #endif
         }
+        renderedFrames+=frames;
+    };
+    // Drone0's four 1000-frame steps gate on for steps 0/1/3 and gate off for
+    // step2. Keep each energy-checked take inside a gate-on step at either block.
+    constexpr int droneStepFrames=1000; // (60/120)*(4/16)*8000 frames at rate 16.
+    constexpr int droneLoopFrames=4*droneStepFrames;
+    auto advanceToGateOnDroneWindow=[&](int frames){
+        for(unsigned guard=0;guard<1000;++guard){
+            const int phase=renderedFrames%droneLoopFrames;
+            if((phase<2*droneStepFrames&&phase+frames<=2*droneStepFrames)
+                ||(phase>=3*droneStepFrames&&phase+frames<=droneLoopFrames))
+                return true;
+            processBlocks(block,false);
+        }
+        return false;
     };
     auto decodeStem=[&](const juce::File& file,int frames,const char* why){
         const auto bytes=readMasterFile(file);
@@ -5360,10 +5376,16 @@ static void droneMasterStemProcessorTests(int block){
     // Existing drone mute remains part of the native pre-FX bus: a muted active
     // drone still gets full-length aligned stems, but they are silent.
     masterCheck(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":1,"value":true})")["ok"]),"drone1 mute active");
+    const int shortFrames=4*block;
+    masterCheck(advanceToGateOnDroneWindow(shortFrames),
+        "drone mute take advances to a deterministic gate-on window");
+    const int mutePhase=renderedFrames%droneLoopFrames;
+    masterCheck((mutePhase<2*droneStepFrames&&mutePhase+shortFrames<=2*droneStepFrames)
+        ||(mutePhase>=3*droneStepFrames&&mutePhase+shortFrames<=droneLoopFrames),
+        "drone mute take window is gate-on for drone0 independent of block size");
     const auto muteTarget=root.getChildFile("drone-mute.wav");
     startTake(muteTarget,false);
     waitState("recording","drone mute take records",true);
-    const int shortFrames=4*block;
     processBlocks(shortFrames,false);
     const auto muteSaved=stopTake();
     const auto muteDry0=decodeStem(stemFile(muteSaved,"droneId",0,"dry"),shortFrames,"mute drone0 dry decodes");
@@ -5377,6 +5399,7 @@ static void droneMasterStemProcessorTests(int block){
     bool drone1Stopped=false;
     for(unsigned n=0;n<20000&&!drone1Stopped;++n){
         audio.clear();p->processBlock(audio,midi);midi.clear();
+        renderedFrames+=block;
         const auto observed=snapshot();
         const auto drones=observed.getProperty("drones",{});
         if(drones.isArray()&&drones.size()>1
@@ -5423,6 +5446,8 @@ static void droneMasterStemProcessorTests(int block){
         &&conflictDroneDry.loadFileAsString()=="previous-drone-dry"
         &&txDir.getNumberOfChildFiles(juce::File::findFiles)==1,
         "refused drone stem conflict leaves previous files and no temporaries");
+    masterCheck(advanceToGateOnDroneWindow(shortFrames),
+        "drone overwrite take advances to a deterministic gate-on window");
     startTake(conflictTarget,true);
     waitState("recording","drone overwrite take records",true);
     processBlocks(shortFrames,true);
