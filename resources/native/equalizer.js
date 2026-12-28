@@ -17,6 +17,629 @@
         {key:'griz',backend:'native:griz',letter:'G',name:'Griz',panel:'AionGrizPanel',toggle:'Griz',color:'gray'}
     ]);
     window.AionEffectCatalog=catalog;
+    // Shared regular-track metadata, catalog membership, chain lookup and the
+    // revision-fenced drone/sampler command adapter. Definitions only: panels,
+    // editable settings, intents, queues and optimistic replies stay isolated
+    // per target kind and per track.
+    const driveSlots=Object.freeze({T:0,O:1,F:2});
+    const driveSchemas=Object.freeze({T:'distortion',O:'overdrive',F:'fuzz'});
+    const reverbFields=Object.freeze(['volume','mix','duration','decay','damp','predelay']);
+    const defaultChainOrder='QCATFODBVKZG';
+    const knownChainCodes='BVDTFOCKQAZGH';
+    const trackSupportedLetters='QCDTFBKZGO';
+    const entryMeta=meta=>Object.freeze({...meta,
+        panelKey:meta.panelKey||meta.key,
+        schema:meta.schema||driveSchemas[meta.letter]||meta.key,
+        driveIndex:driveSlots[meta.letter]});
+    const overdrive=entryMeta({key:'overdrive',backend:'native:drive',letter:'O',name:'Overdrive',
+        panel:'AionDrivePanel',panelKey:'drive',toggle:'Odrv',color:'red'});
+    const trackFx={
+        defaultChainOrder,
+        knownChainCodes,
+        trackSupportedLetters,
+        overdrive,
+        driveIndex(meta){return driveSlots[typeof meta==='string'?meta:meta?.letter];},
+        schemaName(meta){return meta?(driveSchemas[meta.letter]||meta.key):'';},
+        index(supported,definitions=catalog){
+            const allowed=String(supported??'');
+            const result=new Map();
+            for(const meta of definitions)
+                if(allowed.includes(meta.letter))result.set(meta.letter,entryMeta(meta));
+            if(allowed.includes('O')&&!result.has('O'))result.set('O',overdrive);
+            return result;
+        },
+        ordered(order,index){
+            return [...new Set(String(order??''))].filter(letter=>index.has(letter));
+        },
+        orderedCatalog(definitions=catalog,order=defaultChainOrder){
+            const text=String(order??'');
+            return [...text].map(letter=>definitions.find(meta=>meta.letter===letter)).filter(Boolean)
+                .concat(definitions.filter(meta=>!text.includes(meta.letter)));
+        },
+        orderPattern(definitions=catalog,max=16){
+            return new RegExp('^['+definitions.map(meta=>meta.letter).join('')+']{0,'+max+'}$');
+        },
+        toggleMeta(meta){
+            const canonical=catalog.find(entry=>entry.key===meta?.key)||(meta?.letter==='O'?overdrive:null);
+            return {label:meta?.toggle||canonical?.toggle||String(meta?.letter||''),
+                color:meta?.color||canonical?.color||'#888'};
+        },
+        entry(chain,meta){
+            if(!chain||!meta)return null;
+            const slot=driveSlots[meta.letter];
+            return slot===undefined?chain[meta.key==='eq'?'equalizer':meta.key]
+                :chain.drives?.[slot];
+        },
+        schema(meta,schemas=window.AionEffectUiSchemas){
+            if(!meta)return null;
+            if(meta.letter==='B'){
+                const presets=window.AionReverbPresetNames;
+                return Array.isArray(presets)?{names:reverbFields,presets}:null;
+            }
+            return schemas?.[driveSchemas[meta.letter]||meta.key]||null;
+        },
+        parameterIndex(schema,position,length){
+            if(!schema||!Array.isArray(schema.names)||position<0||position>=schema.names.length)return -1;
+            const index=Array.isArray(schema.indices)?schema.indices[position]:position;
+            return Number.isInteger(index)&&index>=0&&index<length?index:-1;
+        },
+        state(meta,chain,enabledOverride){
+            const entry=trackFx.entry(chain,meta),schema=trackFx.schema(meta);
+            if(!entry||!schema||!Array.isArray(schema.names)||!Array.isArray(entry.values))return null;
+            const values=Object.fromEntries(schema.names.map((name,position)=>{
+                const index=trackFx.parameterIndex(schema,position,entry.values.length);
+                return [name,index<0?0:Number(entry.values[index])];
+            }));
+            const enabled=enabledOverride===undefined?!!entry.enabled:!!enabledOverride;
+            if(meta.letter==='B'){
+                const presetIndex=Number(entry.preset??0);
+                return {enabled,engine:'convolution',room:entry.room??'studio',
+                    preset:presetIndex>0?(schema.presets[presetIndex-1]||''):'',values,plate:{}};
+            }
+            const presetIndex=Number(entry.preset??0);
+            return {...entry,enabled,
+                preset:Array.isArray(schema.presets)&&presetIndex>0?(schema.presets[presetIndex-1]||''):'',
+                values};
+        },
+        chainPresetCatalog(snapshot,options={}){
+            const index=options.index,plural=options.plural||'tracks';
+            const entries=[],seen=new Set();
+            const canonical=order=>{
+                const text=String(order??'').toUpperCase();
+                if(!text||text.length>16)return false;
+                for(const letter of text)if(!knownChainCodes.includes(letter))return false;
+                return new Set(text).size===text.length;
+            };
+            const unsupportedOf=order=>[...new Set([...String(order??'').toUpperCase()].filter(letter=>
+                knownChainCodes.includes(letter)&&!index.has(letter)))];
+            const source=Array.isArray(snapshot?.chainPresets)?snapshot.chainPresets:[];
+            for(const preset of source){
+                if(!preset||preset.kind==='user'||preset.id!=null)continue;
+                const name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
+                if(!name)continue;
+                const canonicalOrder=canonical(order),unsupported=unsupportedOf(order);
+                const reason=!canonicalOrder?'unsupported chain order'
+                    :(unsupported.length?`unsupported effects ${unsupported.join('/')}`:'');
+                entries.push({kind:'factory',value:'factory:'+name,name,order,label:'[CHAIN] '+name,
+                    disabled:!!reason,
+                    title:reason?`Unavailable on ${plural}: ${reason}`:`Chain order only: ${order}; keep current effect settings`});
+            }
+            const userSources=[];
+            if(Array.isArray(snapshot?.mixer?.chainPresets))userSources.push(...snapshot.mixer.chainPresets);
+            for(const preset of source)if(preset&&(preset.kind==='user'||(preset.kind!=='factory'&&preset.id!=null)))userSources.push(preset);
+            for(const preset of userSources){
+                if(!preset)continue;
+                const presetId=Number(preset.id),name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
+                if(!name||!Number.isInteger(presetId)||presetId<1||presetId>0xfffffffe||seen.has(presetId))continue;
+                seen.add(presetId);
+                const canonicalOrder=canonical(order),unsupported=unsupportedOf(order);
+                const reason=!canonicalOrder?'chain needs repeated or unsupported letters'
+                    :(unsupported.length?`unsupported effects ${unsupported.join('/')}`:'');
+                entries.push({kind:'user',value:'user:'+String(presetId),id:presetId,name,order,
+                    label:'[CHAIN] '+name,disabled:!!reason,
+                    title:reason?`Unavailable on ${plural}: ${reason}`:`User chain preset: order only, keep effect settings (${order})`});
+            }
+            return entries;
+        },
+        samplerFullPresetEntries(snapshot){
+            const source=Array.isArray(snapshot?.samplerFullPresets)?snapshot.samplerFullPresets
+                :(Array.isArray(snapshot?.fullPresets)?snapshot.fullPresets.map(entry=>({
+                    name:entry?.name,available:false,reason:'Sampler full preset catalog unavailable'})):[]);
+            const entries=[];
+            for(const entry of source){
+                const name=String(entry?.name??'');
+                if(!name)continue;
+                const available=!!entry?.available;
+                entries.push({value:name,
+                    label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',
+                    disabled:!available,
+                    title:available?'Load Complete Sampler FX Preset'
+                        :String(entry?.reason||'Unavailable in this native build')});
+            }
+            return entries;
+        },
+        syncOptions(select,entries,placeholder){
+            const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title||'',!!entry.disabled]));
+            if(select.dataset.catalogKey===key)return false;
+            select.dataset.catalogKey=key;
+            const placeholderOption=document.createElement('option');
+            placeholderOption.value='';placeholderOption.textContent=placeholder;
+            select.replaceChildren(placeholderOption);
+            for(const entry of entries){
+                const option=document.createElement('option');
+                option.value=entry.value;option.textContent=entry.label;
+                option.title=entry.title||'';option.disabled=!!entry.disabled;
+                select.append(option);
+            }
+            return true;
+        },
+        createAdapter(options){
+            const {kind,noun,plural,index}=options;
+            const snapshot=options.snapshot,current=options.current,rpc=options.rpc,notify=options.notify,equalizer=options.equalizer;
+            const inlineWidth=kind==='sampler';
+            const effectFallback=kind==='sampler'?noun+' FX edit failed':noun+' effect edit failed';
+            const scopes=new Map(),replies=new Map(),queues=new Map(),intents=new Map();
+            let intentSerial=0;
+            const generation=()=>snapshot()?.generation;
+            const isAlive=()=>options.isAlive?!!options.isAlive():true;
+            const chainKey=chain=>JSON.stringify(chain??null);
+            const literalInfo=id=>{
+                const model=current(id),chain=model?.chain??null;
+                let revision;
+                if(Number.isSafeInteger(model?.chainRevision))revision=model.chainRevision;
+                else if(Number.isSafeInteger(chain?.revision))revision=chain.revision;
+                return {model,chain,revision};
+            };
+            const withEnvelope=(payload,gen)=>{
+                const request={operation:kind,...payload};
+                if(kind==='sampler'){request.generation=gen;request.expiresAt=Date.now()+3000;}
+                return request;
+            };
+            const intentMap=id=>{
+                let map=intents.get(id);
+                if(!map){map=new Map();intents.set(id,map);}
+                return map;
+            };
+            const setIntent=(id,letter,value)=>{
+                const map=intentMap(id);
+                const intent={id,letter,value:!!value,generation:generation(),serial:++intentSerial};
+                map.set(letter,intent);
+                return intent;
+            };
+            const settleIntent=intent=>{
+                if(!intent)return;
+                const map=intents.get(intent.id);
+                if(map?.get(intent.letter)===intent){
+                    map.delete(intent.letter);
+                    if(!map.size)intents.delete(intent.id);
+                }
+            };
+            const dropIntents=id=>{intents.delete(id);};
+            const view=id=>{
+                const info=literalInfo(id);
+                const literal={chain:info.chain,revision:info.revision,optimistic:false};
+                const reply=replies.get(id);
+                if(!reply)return literal;
+                const gen=generation();
+                if(reply.generation!==gen){replies.delete(id);dropIntents(id);return literal;}
+                const snapKey=chainKey(info.chain),revision=info.revision;
+                if(revision!==undefined){
+                    if(revision>reply.revision){replies.delete(id);dropIntents(id);return literal;}
+                    if(snapKey===reply.chainKey&&revision===reply.revision){
+                        replies.delete(id);
+                        return {chain:info.chain,revision,optimistic:false};
+                    }
+                    if(revision<reply.revision)
+                        return {chain:reply.chain,revision:reply.revision,optimistic:true};
+                    replies.delete(id);dropIntents(id);return literal;
+                }
+                if(snapKey===reply.chainKey){
+                    replies.delete(id);
+                    return {chain:info.chain,revision:reply.revision,optimistic:false};
+                }
+                if(snapKey===reply.baseKey||(reply.olderKeys&&reply.olderKeys.includes(snapKey)))
+                    return {chain:reply.chain,revision:reply.revision,optimistic:true};
+                replies.delete(id);dropIntents(id);return literal;
+            };
+            const cacheReply=(id,generationValue,reply)=>{
+                if(!reply?.chain||!Number.isSafeInteger(reply.chainRevision))return;
+                const info=literalInfo(id),snapKey=chainKey(info.chain),replyKey=chainKey(reply.chain);
+                const prior=replies.get(id);
+                let baseChain=info.chain,baseKey=snapKey,olderKeys=[];
+                if(prior&&prior.generation===generationValue){
+                    if(snapKey===prior.baseKey||snapKey===prior.chainKey||(prior.olderKeys&&prior.olderKeys.includes(snapKey))){
+                        baseChain=prior.baseChain;baseKey=prior.baseKey;
+                        olderKeys=[...(prior.olderKeys||[])];
+                        if(prior.chainKey!==replyKey&&!olderKeys.includes(prior.chainKey))olderKeys.push(prior.chainKey);
+                    }
+                }
+                if(olderKeys.length>32)olderKeys=olderKeys.slice(olderKeys.length-32);
+                if(info.revision!==undefined&&info.revision>=reply.chainRevision&&snapKey===replyKey){
+                    replies.delete(id);return;
+                }
+                replies.set(id,{generation:generationValue,chain:reply.chain,revision:reply.chainRevision,
+                    baseChain,baseKey,chainKey:replyKey,olderKeys});
+            };
+            const applyIntents=(id,chain)=>{
+                const map=intents.get(id);
+                if(!map?.size||!chain)return chain;
+                const gen=generation();
+                let clone=null,drives=null,stale=false;
+                const ensureClone=()=>{if(!clone)clone={...chain};return clone;};
+                for(const [letter,intent] of [...map]){
+                    if(intent.generation!==gen){map.delete(letter);stale=true;continue;}
+                    if(letter==='R'){
+                        if(!!chain.reverse!==intent.value){const copy=ensureClone();copy.reverse=intent.value;}
+                        continue;
+                    }
+                    const meta=index.get(letter);if(!meta)continue;
+                    const slot=driveSlots[letter];
+                    if(slot!==undefined){
+                        const holder=chain.drives?.[slot];
+                        if(holder&&!!holder.enabled!==intent.value){
+                            if(!drives)drives=[...(chain.drives||[])];
+                            drives[slot]={...holder,enabled:intent.value};
+                        }
+                    }else{
+                        const prop=meta.key==='eq'?'equalizer':meta.key;
+                        const holder=chain[prop];
+                        if(holder&&!!holder.enabled!==intent.value){
+                            const copy=ensureClone();copy[prop]={...holder,enabled:intent.value};
+                        }
+                    }
+                }
+                if(stale&&!map.size)intents.delete(id);
+                if(drives){const copy=ensureClone();copy.drives=drives;}
+                return clone||chain;
+            };
+            const displayChain=id=>applyIntents(id,view(id).chain);
+            const orderFor=(id,model,chainView=view(id))=>{
+                if(chainView.optimistic&&typeof chainView.chain?.order==='string')return chainView.chain.order;
+                return String(model?.signalChain??chainView.chain?.order??model?.chain?.order??'');
+            };
+            const enqueue=(id,task,intent)=>{
+                const gen=generation();
+                const pending=(queues.get(id)||Promise.resolve()).then(async()=>{
+                    if(!isAlive()||generation()!==gen)throw Error(`${noun} session changed; retry the edit`);
+                    return task(gen);
+                }).catch(error=>{
+                    settleIntent(intent);
+                    const message=String(error?.message??error);
+                    if(typeof notify==='function')notify(message);
+                    return {ok:false,error:message};
+                });
+                queues.set(id,pending);
+                return pending;
+            };
+            const readCurrent=async(id,gen)=>{
+                const expected=view(id).revision;
+                const read=await rpc(withEnvelope({action:'chainGet',id},gen));
+                if(!read?.ok||!Number.isSafeInteger(read.chainRevision)
+                    ||(expected!==undefined&&read.chainRevision!==expected)){
+                    if(expected!==undefined)replies.delete(id);
+                    throw Error(read?.error||`${noun} FX changed; retry the edit`);
+                }
+                return read;
+            };
+            const request=(id,build,intent,fallback)=>{
+                return enqueue(id,async gen=>{
+                    const read=await readCurrent(id,gen);
+                    const fields=typeof build==='function'?build(read.chain,read.chainRevision):build;
+                    if(!fields)throw Error(`${noun} FX edit unavailable`);
+                    if(!isAlive()||generation()!==gen)throw Error(`${noun} session changed; retry the edit`);
+                    const reply=await rpc(withEnvelope({id,expectedRevision:read.chainRevision,...fields},gen));
+                    if(!reply?.ok)throw Error(reply?.error||fallback||`${noun} FX edit failed`);
+                    cacheReply(id,gen,reply);
+                    settleIntent(intent);
+                    return reply;
+                },intent);
+            };
+            const effectRequest=(id,meta,action,data={},intent)=>{
+                return enqueue(id,async gen=>{
+                    const read=await readCurrent(id,gen),chain=read.chain;
+                    const settings=trackFx.entry(chain,meta),schema=trackFx.schema(meta);
+                    if(!settings)throw Error(`${noun} effect controls are not ready`);
+                    const request={action:'chainSet',effect:meta.letter==='B'?'reverb':(meta.key==='eq'?'equalizer':meta.key)};
+                    const slot=driveSlots[meta.letter];
+                    if(slot!==undefined){request.effect='drive';request.index=slot;}
+                    const applyPatch=patch=>{
+                        if(!schema||!Array.isArray(schema.names))throw Error(`${noun} effect controls are not ready`);
+                        if(!Array.isArray(settings.values))throw Error(`Invalid ${kind} effect values`);
+                        const values=[...settings.values];
+                        for(const [key,value] of Object.entries(patch)){
+                            const index=trackFx.parameterIndex(schema,schema.names.indexOf(key),values.length);
+                            if(index<0||!Number.isFinite(Number(value)))throw Error(`Invalid ${kind} effect parameter`);
+                            values[index]=Number(value);
+                        }
+                        request.values=values;
+                    };
+                    if(action==='toggle')request.enabled=!settings.enabled;
+                    else if(action==='enable')request.enabled=!!data.enabled;
+                    else if(action==='reset')request.reset=true;
+                    else if(action==='preset'){
+                        if(!schema||!Array.isArray(schema.presets))throw Error(`${noun} effect controls are not ready`);
+                        if(meta.letter==='B'){
+                            const name=String(data.preset??'');
+                            if(!schema.presets.includes(name))throw Error(`Unknown ${kind} reverb preset`);
+                            request.preset=name;
+                        }else{
+                            const index=schema.presets.indexOf(data.preset);
+                            if(index<0)throw Error(`Unknown ${kind} effect preset`);
+                            request.preset=index+1;
+                        }
+                    }else if(action==='engine'){
+                        if(String(data.engine)!=='convolution')throw Error(`${noun} reverb supports convolution engine only`);
+                        request.engine='convolution';
+                    }else if(action==='repeats'){
+                        request.repeatMode=data.repeatMode;request.repeatCount=data.repeatCount;
+                    }else if(action==='width'&&inlineWidth){
+                        const band=Number(data.band),edge=Number(data.edge);
+                        if(!Number.isInteger(band)||band<1||band>6||!Number.isFinite(edge))
+                            throw Error(`Invalid ${kind} EQ bandwidth edit`);
+                        request.width={band,edge};
+                    }else if(action==='width'){
+                        const band=Number(data.band),edge=Number(data.edge);
+                        if(!Number.isInteger(band)||band<1||band>6||!Number.isFinite(edge))
+                            throw Error(`Invalid ${kind} EQ bandwidth edit`);
+                        const curve=await rpc({operation:'equalizer',action:'curve',[`${kind}Id`]:id,band,edge});
+                        if(!curve?.ok||!Number.isFinite(curve.bandwidthQ))throw Error(curve?.error||'EQ bandwidth unavailable');
+                        applyPatch({[`p${band}Q`]:curve.bandwidthQ});
+                    }else if(action==='set'){
+                        applyPatch(data.values||(data.parameter!==undefined?{[data.parameter]:Number(data.value)}:{}));
+                    }else throw Error(`Unknown ${kind} effect action`);
+                    if(!isAlive()||generation()!==gen)throw Error(`${noun} session changed; retry the edit`);
+                    const reply=await rpc(withEnvelope({id,expectedRevision:read.chainRevision,...request},gen));
+                    if(!reply?.ok)throw Error(reply?.error||effectFallback);
+                    cacheReply(id,gen,reply);
+                    settleIntent(intent);
+                    return reply;
+                },intent);
+            };
+            const makeTarget=(id,meta,mount)=>{
+                const target={
+                    kind,key:meta.key,document,mount,
+                    id:name=>`${kind==='drone'?'native-drone':'native-sampler'}-${id}-${meta.letter}-${name}`,
+                    variant:{name:driveSchemas[meta.letter],code:meta.letter,color:meta.color},
+                    capabilities:{presets:true,exactRepeats:true,machineEngine:false},
+                    identity:s=>`${s?.generation}:${id}`,
+                    label:()=>`${current(id)?.name||`${noun} ${id+1}`} — ${meta.name} (${meta.letter})`,
+                    state:()=>{const chain=displayChain(id);return chain?trackFx.state(meta,chain):null;},
+                    ready:s=>!!s?.audioReady,
+                    curve:meta.key==='eq'||meta.key==='compressor'
+                        ?()=>rpc({operation:meta.key==='eq'?'equalizer':'compressor',action:'curve',[`${kind}Id`]:id})
+                        :undefined,
+                    dispatch:(action,data)=>effectRequest(id,meta,action,data),
+                    dispatchCommand:request=>effectRequest(id,meta,'repeats',request),
+                    repeatOwner:s=>{
+                        if(!s?.audioReady)return null;
+                        const chain=displayChain(id);
+                        return chain?{track:id,epoch:JSON.stringify(chain)}:null;
+                    },
+                    toggle:element=>{
+                        const desired=!!element?.checked;
+                        const intent=setIntent(id,meta.letter,desired);
+                        return effectRequest(id,meta,'enable',{enabled:desired},intent);
+                    },
+                    syncField:()=>true
+                };
+                if(kind==='drone')target.midiBound=()=>false;
+                return target;
+            };
+            const renderPanels=(id,model,config={})=>{
+                const name=config.name||model?.name||`${noun} ${id+1}`;
+                let scope=scopes.get(id);
+                if(!scope){
+                    const mount=document.createElement('div');
+                    mount.className='effects-grid';
+                    mount.style.cssText='grid-column:1 / -1;display:none';
+                    mount.dataset.fxScope=kind;
+                    if(kind==='drone')mount.dataset.droneId=String(id);else mount.dataset.samplerId=String(id);
+                    document.getElementById('fx-controls-container').append(mount);
+                    const empty=document.createElement('p');empty.textContent=config.empty||'No effects in chain';
+                    mount.append(empty);
+                    scope={mount,empty,panels:new Map(),renderedOrder:null};scopes.set(id,scope);
+                }
+                equalizer.registerScope(`${kind}-${id}`,name,scope.mount);
+                const order=orderFor(id,model);
+                const letters=trackFx.ordered(order,index);
+                const emptyText=order&&!letters.length
+                    ?(config.unsupportedEmpty||'No supported effects in this chain; chain positions are preserved')
+                    :(config.empty||'No effects in chain');
+                if(scope.empty.textContent!==emptyText)scope.empty.textContent=emptyText;
+                let changed=false;
+                for(const [letter,panel] of [...scope.panels])if(!letters.includes(letter)){
+                    panel.destroy?.();panel.module?.remove?.();scope.panels.delete(letter);changed=true;
+                }
+                for(const letter of letters){
+                    const meta=index.get(letter);if(!meta)continue;
+                    let panel=scope.panels.get(letter);
+                    if(!panel){
+                        const target=makeTarget(id,meta,scope.mount);
+                        panel=window.AionCreateEffectPanel({key:meta.panelKey||meta.key,target,rpc,
+                            current:()=>snapshot(),notify});
+                        if(panel.commandStarted||panel.commandSettled){
+                            target.dispatchCommand=request=>{
+                                panel.commandStarted?.(request);
+                                return Promise.resolve(effectRequest(id,meta,'repeats',request))
+                                    .finally(()=>panel.commandSettled?.(request));
+                            };
+                        }
+                        scope.panels.set(letter,panel);changed=true;
+                    }
+                    window.AionFxNavigation?.addReturn(panel.module,config.returnSource?.(id),
+                        `Return to ${name}`);
+                }
+                const renderedOrder=letters.join('');
+                if(changed||scope.renderedOrder!==renderedOrder){
+                    for(const letter of letters)scope.mount.append(scope.panels.get(letter).module);
+                    scope.renderedOrder=renderedOrder;
+                }
+                for(const letter of letters)scope.panels.get(letter).update();
+                if(scope.empty.hidden!==(scope.panels.size>0))scope.empty.hidden=scope.panels.size>0;
+                return scope;
+            };
+            const renderLinks=(id,root,model,info={})=>{
+                const chainView=view(id),chain=applyIntents(id,chainView.chain);
+                const order=orderFor(id,model,chainView);
+                const name=model?.name||`${noun} ${id+1}`;
+                if(kind==='drone'){
+                    const container=root?.querySelector?.('[data-drone-fx-links]');
+                    if(!container)return;
+                    if(container.dataset.order!==order){
+                        container.dataset.order=order;container.replaceChildren();
+                        for(const letter of new Set(order)){
+                            const meta=index.get(letter),holder=document.createElement('span');
+                            if(!meta){
+                                holder.style.cssText='color:#f66;white-space:nowrap;margin-right:8px';
+                                holder.dataset.droneFxUnavailable=letter;
+                                const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;
+                                toggle.setAttribute('aria-label',`${letter} is not available on drones`);
+                                const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=letter;
+                                link.disabled=true;link.style.cssText='color:inherit;text-decoration:none;border:0;background:transparent;padding:0;cursor:not-allowed;font:inherit';
+                                link.title=`${letter} is not available for drone FX; its chain position is preserved`;
+                                holder.append(toggle,link);container.append(holder);continue;
+                            }
+                            holder.style.cssText=`color:${meta.color};white-space:nowrap;margin-right:8px`;
+                            const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.droneFx=letter;
+                            toggle.addEventListener('change',()=>{
+                                const desired=!!toggle.checked;
+                                const intent=setIntent(id,letter,desired);
+                                return effectRequest(id,meta,'enable',{enabled:desired},intent);
+                            });
+                            const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.toggle;
+                            link.style.cssText='color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
+                            link.dataset.droneFxLink=letter;link.title=`Open ${meta.name} controls for ${name}`;
+                            link.addEventListener('click',()=>info.onOpen?.(letter));
+                            holder.append(toggle,link);container.append(holder);
+                        }
+                    }
+                    for(const holder of container.children||[]){
+                        const toggle=holder.children?.[0],link=holder.children?.[1];
+                        const letter=toggle?.dataset?.droneFx,meta=index.get(letter);
+                        if(!meta)continue;
+                        toggle.checked=!!trackFx.entry(chain,meta)?.enabled;
+                        const label=`Toggle ${meta.name} for ${name}`;
+                        if(toggle.getAttribute?.('aria-label')!==label)toggle.setAttribute('aria-label',label);
+                        if(link){
+                            const linkLabel=`Go to ${meta.name} controls for ${name}`;
+                            if(link.getAttribute?.('aria-label')!==linkLabel)link.setAttribute('aria-label',linkLabel);
+                            if(link.title!==`Open ${meta.name} controls for ${name}`)link.title=`Open ${meta.name} controls for ${name}`;
+                        }
+                    }
+                    return;
+                }
+                const container=root?.querySelector?.(`[data-sampler-fx-links="${id}"]`);
+                if(!container)return;
+                if(container.dataset.order!==order){
+                    container.dataset.order=order;container.replaceChildren();
+                    const addHolder=(letter,meta)=>{
+                        const holder=document.createElement('span');
+                        holder.className='sampler-fx-link';holder.style.cssText='white-space:nowrap';
+                        const toggle=document.createElement('input');toggle.type='checkbox';
+                        toggle.dataset.samplerFx=letter==='R'?'reverse':letter;
+                        const link=document.createElement('button');link.type='button';link.className='effect-link';
+                        if(!meta){
+                            holder.style.color='#f66';holder.dataset.unavailable='true';
+                            toggle.disabled=true;
+                            toggle.setAttribute('aria-label',`${id} ${letter} is not available on samplers`);
+                            toggle.title=`${letter} is not available for sampler FX; its chain position is preserved`;
+                            link.textContent=letter;link.disabled=true;
+                            link.style.cssText='color:inherit;text-decoration:none;border:0;background:transparent;padding:0;cursor:not-allowed;font:inherit';
+                            link.setAttribute('aria-label',`Sampler ${id+1} ${letter} unavailable`);
+                            holder.append(toggle,link);container.append(holder);return;
+                        }
+                        holder.style.color=meta.color;
+                        holder.dataset.letter=letter;holder.dataset.effectKey=meta.key;
+                        toggle.dataset.letter=letter;
+                        toggle.title=`Toggle ${meta.label||meta.toggle||meta.name}`;
+                        link.textContent=meta.letter==='R'?'Rvers':(meta.toggle||meta.name);
+                        link.style.cssText='color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
+                        link.dataset.samplerFxLink=letter;
+                        toggle.addEventListener('change',()=>{
+                            if(!(info.canEdit?info.canEdit():true)){
+                                if(info.onDisabled)info.onDisabled();
+                                return;
+                            }
+                            const desired=!!toggle.checked;
+                            if(letter==='R'){
+                                const intent=setIntent(id,'R',desired);
+                                return request(id,{action:'chainSet',effect:'reverse',enabled:desired},intent);
+                            }else{
+                                const intent=setIntent(id,letter,desired);
+                                return effectRequest(id,meta,'enable',{enabled:desired},intent);
+                            }
+                        });
+                        link.addEventListener('click',event=>{
+                            event?.stopPropagation?.();
+                            if(letter==='R'){
+                                if(typeof toggle.focus==='function')toggle.focus({preventScroll:true});
+                                root?.scrollIntoView?.({block:'nearest',behavior:'instant'});
+                            }else info.onOpen?.(letter);
+                        });
+                        holder.append(toggle,link);container.append(holder);
+                    };
+                    addHolder('R',{letter:'R',name:'Reverse',label:'Reverse',toggle:'Rvers',color:'white'});
+                    for(const letter of new Set(order))addHolder(letter,index.get(letter)||null);
+                }
+                const audioReady=!!snapshot()?.audioReady;
+                for(const holder of container.children||[]){
+                    const toggle=holder.children?.[0],link=holder.children?.[1];
+                    const letter=toggle?.dataset?.samplerFx;
+                    if(!letter)continue;
+                    const disabled=!audioReady;
+                    toggle.disabled=disabled||holder.dataset.unavailable==='true';
+                    if(letter==='reverse'){
+                        toggle.checked=!!chain?.reverse;
+                        toggle.setAttribute('aria-label',`Sampler ${id+1} chain Reverse`);
+                        if(link){
+                            link.setAttribute('aria-label',`Sampler ${id+1} chain Reverse`);
+                            link.disabled=disabled;
+                        }
+                        continue;
+                    }
+                    const meta=index.get(letter);if(!meta)continue;
+                    const entry=trackFx.entry(chain,meta);
+                    toggle.checked=!!entry?.enabled;
+                    toggle.dataset.placed=entry?'true':'false';
+                    toggle.setAttribute('aria-label',`Sampler ${id+1} ${meta.name} enabled`);
+                    toggle.title=`Toggle ${meta.name}`;
+                    if(link){
+                        link.disabled=disabled||!entry;
+                        link.dataset.placed=entry?'true':'false';
+                        link.title=entry?`Go to ${meta.name} controls`:`${meta.name} is not in the sampler chain`;
+                        link.setAttribute('aria-label',entry
+                            ?`Go to Sampler ${id+1} ${meta.name} controls`
+                            :`Sampler ${id+1} ${meta.name} is not in the FX chain`);
+                    }
+                }
+            };
+            const chainPresetCatalog=snap=>trackFx.chainPresetCatalog(snap===undefined?snapshot():snap,{index,plural});
+            const applyChainPreset=(id,value)=>{
+                const choice=chainPresetCatalog().find(entry=>entry.value===value);
+                if(!choice){const error=`Unknown ${kind} chain preset`;if(typeof notify==='function')notify(error);return Promise.resolve({ok:false,error});}
+                if(choice.disabled){if(typeof notify==='function')notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
+                const fields=choice.kind==='factory'
+                    ?{action:'chainPreset',preset:choice.name}
+                    :{action:'chainPresetById',presetId:choice.id};
+                return request(id,fields,null,`${noun} chain preset rejected`);
+            };
+            const prune=(ids,onRemoved)=>{
+                const keep=new Set(ids);
+                let changed=false;
+                for(const [id,scope] of [...scopes])if(!keep.has(id)){
+                    for(const panel of scope.panels.values())panel.destroy?.();
+                    scope.mount?.remove?.();
+                    scopes.delete(id);replies.delete(id);queues.delete(id);intents.delete(id);
+                    equalizer?.unregisterScope?.(`${kind}-${id}`);
+                    onRemoved?.(id);changed=true;
+                }
+                return changed;
+            };
+            return {view,cacheReply,displayChain,orderFor,request,effectRequest,target:makeTarget,
+                renderPanels,renderLinks,chainPresetCatalog,applyChainPreset,prune};
+        }
+    };
+    window.AionTrackFx=Object.freeze(trackFx);
     // Native EQ preset values, matching source/core/EqSettings.cpp. The input
     // placement stores its preset name/ID natively; this table validates names
     // before the shared regular panel sends the existing placement command.

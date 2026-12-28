@@ -1835,6 +1835,30 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['Fuzz','orange'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff'],['Griz','gray']
  ],'shared catalog carries the regular loop-track toggle labels and colours');
  assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
+ {
+  const trackFx=catalogScope.window.AionTrackFx;
+  assert(trackFx&&trackFx.defaultChainOrder==='QCATFODBVKZG','shared track metadata exposes the loop default order');
+  const trackIndex=trackFx.index(trackFx.trackSupportedLetters);
+  assert.deepEqual([...trackIndex.keys()].sort(),['B','C','D','F','G','K','O','Q','T','Z'],'single supported-set builder covers every regular target');
+  for(const meta of trackIndex.values()){
+   const loop=catalog.find(entry=>entry.letter===meta.letter)||(meta.letter==='O'?trackFx.overdrive:null);
+   assert(loop,'loop reference entry exists for '+meta.letter);
+   assert.equal(meta.letter,loop.letter);
+   assert.equal(meta.color,loop.color);
+   assert.equal(meta.toggle,loop.toggle);
+   assert.equal(meta.panelKey,meta.letter==='O'?'drive':loop.key);
+   assert.equal(trackFx.schemaName(meta),meta.letter==='T'?'distortion':meta.letter==='O'?'overdrive':meta.letter==='F'?'fuzz':meta.key);
+   assert.equal(trackFx.driveIndex(meta),meta.letter==='T'?0:meta.letter==='O'?1:meta.letter==='F'?2:undefined);
+  }
+  assert.equal(trackFx.ordered('OCQ',trackIndex).join(''),'OCQ');
+  assert.deepEqual(Array.from(trackFx.orderedCatalog(catalog).map(meta=>meta.letter)),['Q','C','T','F','O','D','B','K','Z','G'].filter(letter=>catalog.some(meta=>meta.letter===letter)));
+  const orderPattern=trackFx.orderPattern(catalog,4);
+  assert(orderPattern.test('QCDT')&&!orderPattern.test('QCDTB')&&!orderPattern.test('A'));
+  assert.equal((looper.match(/window\.AionTrackFx\.createAdapter\(/g)||[]).length,2,'drone and sampler share one regular-track adapter factory');
+  assert(!looper.includes('const sameDroneChain')&&!looper.includes('const sameSamplerChain'),'drone and sampler do not keep duplicate revision queues');
+  assert(!looper.includes("'shimmer-hall'"),'looper consumes the shared reverb preset list instead of duplicating it');
+  assert(read('reverb.js').includes('window.AionReverbPresetNames=presets'),'reverb exports the single preset list');
+ }
  const drumsPreset=catalogScope.window.AionEqPresetValues('Drums');
  assert(drumsPreset&&drumsPreset.lcFreq===30&&drumsPreset.p1Gain===-4&&drumsPreset.hcFreq===18000&&drumsPreset.p2Freq===500,'shared EQ preset values match native EQ_PRESETS overlay');
  assert.equal(catalogScope.window.AionEqPresetValues('Unknown'),null,'unknown shared EQ preset is rejected');
@@ -1982,6 +2006,8 @@ ${looper.slice(titleStart,titleEnd)}
   let rpcHandler=async request=>{calls.push(request);return {ok:true};};
   const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;},showInputFxPresetSelection:()=>{},inputFxPresetSelection:'',document:{},window:{AionEffectCatalog:inputFxCatalogStub}};
   vm.createContext(sendContext);
+  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),sendContext);
+  sendContext.window.AionEffectCatalog=inputFxCatalogStub;
   const sendMixer=vm.runInContext(sendBody+'\n'+intentBody+'\nsendMixer',sendContext);
   await sendMixer({trim:0.5});
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{operation:'mixer',action:'set',inputId:0,generation:7,trim:0.5});
@@ -2087,6 +2113,11 @@ ${looper.slice(titleStart,titleEnd)}
     setTimeout:()=>1,clearTimeout:()=>{}
    };
    vm.createContext(context);
+   const customEqPresetValues=context.window.AionEqPresetValues;
+   vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
+   context.window.AionEffectCatalog=inputFxCatalogStub;
+   context.window.AionCreateEffectPanel=()=>({update(){},destroy(){}});
+   if(customEqPresetValues)context.window.AionEqPresetValues=customEqPresetValues;
    vm.runInContext(sendBody+'\n'+orderBody+'\n'+pollBody+`
     this.__fx={
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,addPlacement:inputFxAddPlacement,

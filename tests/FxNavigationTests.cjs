@@ -40,7 +40,7 @@ module.exports=(async()=>{
    return {ok:false};
   }};
  vm.createContext(context);
- for(const name of ['equalizer','compressor','delay'])vm.runInContext(fs.readFileSync(path.join(root,`resources/native/${name}.js`),'utf8'),context);
+ for(const name of ['equalizer','compressor','delay','reverb'])vm.runInContext(fs.readFileSync(path.join(root,`resources/native/${name}.js`),'utf8'),context);
  context.window.AionEffectUiSchemas.overdrive={names:['drive','tone','volume','mix'],indices:[0,2,3,4],presets:['Clean Boost','American Sparkle'],defaults:[8,6000,.9,1]};
  context.window.AionCreateEffectPanel=({key,target})=>{
   const module=make();module.header=make();module.append(module.header);
@@ -220,6 +220,7 @@ module.exports=(async()=>{
   rpc:request=>{requests.push(JSON.parse(JSON.stringify(request)));return rpcHandler(request);}};
  vm.createContext(context);
  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
+ vm.runInContext(fs.readFileSync(path.join(root,'resources/native/reverb.js'),'utf8'),context);
  const begin=text.indexOf('            // Drone targets provision'),end=text.indexOf('            const slider =',begin);
  assert(begin>=0&&end>begin);
  vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions,droneUserPresetCatalog,saveDroneSynthPreset,applyDroneUserSynthPreset,promptSaveDroneSynthPreset,promptLoadDroneSynthPreset,noteUserPresetRevision,currentUserPresetRevision,droneExportFilename,droneExportRequest,requestDroneExport};',context);

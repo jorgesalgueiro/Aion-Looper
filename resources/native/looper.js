@@ -997,23 +997,18 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // adapters. The regular effect catalog and panel provisioning live in
         // equalizer.js; no input-only catalog or approximate slider cards exist.
         const inputFxCatalog=window.AionEffectCatalog;
+        const trackFx=window.AionTrackFx;
         function inputFxChainTitle(catalog){return `Manual FX Chain — ${catalog.map(effect=>effect.letter).join('/')}, up to four placements; other loop effects and Reverse are unavailable on inputs`;}
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
         // The regular loop-track row follows the canonical signal-chain order.
         // Filter it to the input-capable catalog so the input row keeps the same
         // familiar left-to-right effect order (Reverse stays loop-only).
-        const inputFxRegularChainOrder='QCATFODBVKZG';
-        const inputFxOrderedCatalog=[...inputFxRegularChainOrder]
-            .map(letter=>inputFxCatalog.find(effect=>effect.letter===letter)).filter(Boolean)
-            .concat(inputFxCatalog.filter(effect=>!inputFxRegularChainOrder.includes(effect.letter)));
-        const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
+        const inputFxRegularChainOrder=trackFx.defaultChainOrder;
+        const inputFxOrderedCatalog=trackFx.orderedCatalog(inputFxCatalog,inputFxRegularChainOrder);
+        const inputFxOrderPattern=trackFx.orderPattern(inputFxCatalog,4);
         // Same labels/colours as the regular loop-track toggle hyperlinks.
-        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],fuzz:['Fuzz','orange'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff'],griz:['Griz','gray']};
-        const inputFxToggleMeta=meta=>{
-            const fallback=inputFxToggleFallback[meta.key]||[String(meta.letter||''),'#888'];
-            return {label:meta.toggle||fallback[0],color:meta.color||fallback[1]};
-        };
+        const inputFxToggleMeta=meta=>trackFx.toggleMeta(meta);
         const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map(),inputFxAddIntents=new Map();
         let inputFxActive=false,inputFxRenderKey='',inputFxLinkKey='',inputFxChainPresetKey='',inputFxChainSerial=0,inputFxRejectedChain=false,inputFxLayoutGeneration=null,inputFxMutationSerial=0,inputFxSnapshotSerial=0;
         const inputFxIntentKey=(slot,backend)=>`${slot}:${backend}`;
@@ -1456,35 +1451,30 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const savedPresets=(snapshot.mixer?.presets??[]).map(p=>({name:p.name,id:p.id,kind:'saved'}));
             const userChainPresets=(snapshot.mixer?.chainPresets??[]).map(p=>({name:p.name,id:p.id,order:String(p.order??''),kind:'userChain'}));
             const presets=[...factoryPresets,...savedPresets,...userChainPresets];
-            const presetKey=JSON.stringify(presets);
+            const presetEntries=presets.map(preset=>{
+                if(preset.kind==='factory'||preset.kind==='userChain'){
+                    // Applicability mirrors what native can accept for INPUT 0:
+                    // only catalog letters and at most four placements. The
+                    // option stays listed (label/layout unchanged) but is
+                    // marked unavailable instead of offering a doomed choice.
+                    const order=String(preset.order??'').toUpperCase();
+                    const applicable=inputFxOrderPattern.test(order);
+                    const loopOnly=[...new Set([...order].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
+                    const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',order.length>4?'more than four placements':''].filter(Boolean);
+                    return {
+                        value:preset.kind==='factory'?('factory:'+preset.name):('chain:'+preset.id),
+                        label:'[CHAIN] '+preset.name,disabled:!applicable,
+                        title:applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')} (${order||'empty'})`
+                    };
+                }
+                return {value:'preset:'+preset.id,label:'[CHAIN] '+preset.name,disabled:false,
+                    title:'Order only; keep current input FX settings'};
+            });
+            const presetKey=JSON.stringify(presetEntries.map(entry=>[entry.value,entry.label,entry.title,entry.disabled]));
             if(presetKey!==inputFxChainPresetKey){
                 inputFxChainPresetKey=presetKey;
-                for(const select of [inputFxChainPreset,inputFxScopeChainPreset]){
-                    const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='CHAIN PRESET';
-                    select.replaceChildren(placeholder);
-                    for(const preset of presets){
-                        const option=document.createElement('option');
-                        if(preset.kind==='factory'||preset.kind==='userChain'){
-                            // Applicability mirrors what native can accept for INPUT 0:
-                            // only catalog letters and at most four placements. The
-                            // option stays listed (label/layout unchanged) but is
-                            // marked unavailable instead of offering a doomed choice.
-                            const order=String(preset.order??'').toUpperCase();
-                            const applicable=inputFxOrderPattern.test(order);
-                            const loopOnly=[...new Set([...order].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
-                            const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',order.length>4?'more than four placements':''].filter(Boolean);
-                            option.value=(preset.kind==='factory'?'factory:':'chain:')+preset.name;
-                            option.textContent='[CHAIN] '+preset.name;
-                            if(preset.kind==='userChain')option.value='chain:'+preset.id;
-                            option.disabled=!applicable;
-                            option.title=applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')} (${order||'empty'})`;
-                        }else{
-                            option.value='preset:'+preset.id;option.textContent='[CHAIN] '+preset.name;
-                            option.title='Order only; keep current input FX settings';
-                        }
-                        select.append(option);
-                    }
-                }
+                for(const select of [inputFxChainPreset,inputFxScopeChainPreset])
+                    trackFx.syncOptions(select,presetEntries,'CHAIN PRESET');
             }
             inputFxChainPreset.title=inputFxScopeChainPreset.title='Load chain order only; keep current effect settings';
             updateInputFxActiveCount();
@@ -2556,10 +2546,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return send({ action: 'solo', id, generation: snapshot.generation, expiresAt: Date.now() + 3000 });
             };
             // Drone targets provision the SAME regular panels as loop/input FX.
-            const droneFxCatalog = window.AionEffectCatalog.filter(meta => 'QCDTFBKZG'.includes(meta.letter))
-                .concat([{key:'overdrive',letter:'O',name:'Overdrive',toggle:'Odrv',color:'red',panelKey:'drive'}]);
-            const droneFxByLetter = new Map(droneFxCatalog.map(meta => [meta.letter,meta]));
-            const droneReverbPresetNames = ['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'];
+            const droneFxByLetter = window.AionTrackFx.index(window.AionTrackFx.trackSupportedLetters);
             // Native drone WAV export: one wet destination plus its dry sibling.
             const droneExportFilename=(drone,now)=>{
                 const number=Number(drone?.id??0)+1;
@@ -2588,7 +2575,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     })
                     .catch(e=>{const failure=String(e?.message??e);notify(failure);return {ok:false,error:failure};});
             };
-            const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map(), fxReturnRoots = new Map();
+            const fxReturnRoots = new Map();
             let droneSynthPresetTail=Promise.resolve();
             const paramRevisions = new Map();
             let userPresetRevisionState = {generation: null, revision: null};
@@ -2601,179 +2588,27 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 droneSynthPresetTail=pending;
                 return pending;
             };
-            const sameDroneChain = (left,right) => JSON.stringify(left??null) === JSON.stringify(right??null);
-            const droneFxChain = id => {
-                const snap=current(id)?.chain??null,reply=fxReplies.get(id);
-                if(!reply)return snap;
-                if(reply.generation!==snapshot?.generation){fxReplies.delete(id);return snap;}
-                // Once the polled snapshot reflects the accepted reply, stop
-                // caching it. A reply still newer than its base snapshot is used
-                // until then; any other snapshot is an external owner change.
-                if(sameDroneChain(snap,reply.chain)){fxReplies.delete(id);return snap;}
-                if(sameDroneChain(snap,reply.base))return {...reply.chain,revision:reply.revision};
-                fxReplies.delete(id);return snap;
-            };
-            const cacheDroneFxReply=(id,generation,reply)=>{
-                if(reply?.chain&&Number.isSafeInteger(reply.chainRevision)){
-                    const prior=fxReplies.get(id),snap=current(id)?.chain??null;
-                    const base=prior&&prior.generation===generation&&sameDroneChain(snap,prior.base)?prior.base:snap;
-                    fxReplies.set(id,{generation,chain:reply.chain,revision:reply.chainRevision,base});
-                }
-            };
-            const droneFxEntry = (chain,meta) => 'TOF'.includes(meta.letter)
-                ? chain?.drives?.[{T:0,O:1,F:2}[meta.letter]] : chain?.[meta.key === 'eq' ? 'equalizer' : meta.key];
-            const droneFxSchema = meta => {
-                if(!meta)return null;
-                if(meta.letter==='B')return {names:['volume','mix','duration','decay','damp','predelay'],presets:droneReverbPresetNames};
-                return window.AionEffectUiSchemas?.[{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter] || meta.key];
-            };
-            const droneFxIndex=(schema,position,length)=>{
-                if(!schema||!Array.isArray(schema.names)||position<0||position>=schema.names.length)return -1;
-                const index=Array.isArray(schema.indices)?schema.indices[position]:position;
-                return Number.isInteger(index)&&index>=0&&index<length?index:-1;
-            };
-            const droneFxRequest = (id,meta,action,data={}) => {
-                const generation=snapshot?.generation;
-                const pending=(fxQueues.get(id)||Promise.resolve()).then(async()=>{
-                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
-                    const expected=droneFxChain(id)?.revision;
-                    const read=await rpc({operation:'drone',action:'chainGet',id});
-                    if(read?.chain)read.chain={...read.chain,revision:read.chainRevision};
-                    if(!read?.ok||!Number.isSafeInteger(read.chain?.revision)
-                        ||(expected!==undefined&&read.chain.revision!==expected)){
-                        if(expected!==undefined)fxReplies.delete(id);
-                        throw Error(read?.error||'Drone FX changed; retry the edit');
-                    }
-                    const settings=droneFxEntry(read.chain,meta),schema=droneFxSchema(meta);
-                    if(!settings)throw Error('Drone effect controls are not ready');
-                    const request={operation:'drone',action:'chainSet',id,expectedRevision:read.chain.revision,
-                        effect:meta.key==='eq'?'equalizer':meta.key};
-                    if('TOF'.includes(meta.letter)){request.effect='drive';request.index={T:0,O:1,F:2}[meta.letter];}
-                    if(action==='toggle')request.enabled=!settings.enabled;
-                    else if(action==='enable')request.enabled=!!data.enabled;
-                    else if(action==='reset')request.reset=true;
-                    else if(action==='preset'){
-                        if(!schema||!Array.isArray(schema.presets))throw Error('Drone effect controls are not ready');
-                        if(meta.letter==='B'){
-                            const name=String(data.preset??'');
-                            if(!schema.presets.includes(name))throw Error('Unknown drone reverb preset');
-                            request.preset=name;
-                        }else{
-                            const index=schema.presets.indexOf(data.preset);
-                            if(index<0)throw Error('Unknown drone effect preset');
-                            request.preset=index+1;
-                        }
-                    }else if(action==='engine'){
-                        if(String(data.engine)!=='convolution')throw Error('Drone reverb supports convolution engine only');
-                        request.engine='convolution';
-                    }else if(action==='repeats'){
-                        request.repeatMode=data.repeatMode;request.repeatCount=data.repeatCount;
-                    }else{
-                        if(!schema||!Array.isArray(schema.names))throw Error('Drone effect controls are not ready');
-                        let patch=data.values || (data.parameter!==undefined?{[data.parameter]:Number(data.value)}:{});
-                        if(action==='width'){
-                            const curve=await rpc({operation:'equalizer',action:'curve',droneId:id,band:data.band,edge:data.edge});
-                            if(!curve?.ok||!Number.isFinite(curve.bandwidthQ))throw Error(curve?.error||'EQ bandwidth unavailable');
-                            patch={[`p${data.band}Q`]:curve.bandwidthQ};
-                        }else if(action!=='set')throw Error('Unknown drone effect action');
-                        if(!Array.isArray(settings.values))throw Error('Invalid drone effect values');
-                        const values=[...settings.values];
-                        for(const [key,value]of Object.entries(patch)){
-                            const index=droneFxIndex(schema,schema.names.indexOf(key),values.length);
-                            if(index<0||!Number.isFinite(Number(value)))throw Error('Invalid drone effect parameter');
-                            values[index]=Number(value);
-                        }
-                        request.values=values;
-                    }
-                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
-                    const reply=await rpc(request);
-                    if(!reply?.ok)throw Error(reply?.error||'Drone effect edit failed');
-                    cacheDroneFxReply(id,generation,reply);
-                    return reply;
-                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
-                fxQueues.set(id,pending);
-                return pending;
-            };
+            // One shared regular-track adapter owns this target's queues,
+            // optimistic replies, toggle intents and panel scopes. Each drone
+            // id remains isolated within it, like every other chain target.
+            const droneFx=window.AionTrackFx.createAdapter({
+                kind:'drone',noun:'Drone',plural:'drones',index:droneFxByLetter,
+                snapshot:()=>snapshot,current:id=>current(id),isAlive:()=>alive,
+                rpc,notify,equalizer});
+            const droneFxChain=id=>droneFx.displayChain(id);
+            const droneFxEntry=window.AionTrackFx.entry;
+            const droneFxSchema=meta=>window.AionTrackFx.schema(meta);
+            const droneFxIndex=(schema,position,length)=>window.AionTrackFx.parameterIndex(schema,position,length);
+            const droneFxRequest=(id,meta,action,data={},intent)=>droneFx.effectRequest(id,meta,action,data,intent);
+            const droneFxOrder=(id,order)=>droneFx.request(id,{action:'chainSet',order:String(order??'').toUpperCase()});
             // Shared order-only factory/user chain presets for the drone card.
-            // Factory orders the drone cannot render are listed but honestly
-            // marked unavailable; saved user presets route by stable ID and keep
+            // Orders the drone cannot render are listed but honestly marked
+            // unavailable; saved user presets route by stable ID and keep
             // native-exact chain positions, including unsupported metadata letters.
-            const droneChainCodes='BVDTFOCKQAZGH';
-            const droneCanonicalPresetOrder=order=>{
-                const text=String(order??'').toUpperCase();
-                if(!text||text.length>16)return false;
-                for(const letter of text)if(!droneChainCodes.includes(letter))return false;
-                return new Set(text).size===text.length;
-            };
-            const droneChainPresetCatalog=snapshot=>{
-                const entries=[],seen=new Set();
-                const source=Array.isArray(snapshot?.chainPresets)?snapshot.chainPresets:[];
-                for(const preset of source){
-                    if(!preset||preset.kind==='user'||preset.id!=null)continue;
-                    const name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
-                    if(!name)continue;
-                    const canonical=droneCanonicalPresetOrder(order);
-                    const unsupported=[...new Set([...order].filter(letter=>!droneFxByLetter.has(letter)&&droneChainCodes.includes(letter)))];
-                    const reason=!canonical?'unsupported chain order':(unsupported.length?`unsupported effects ${unsupported.join('/')}`:'');
-                    entries.push({kind:'factory',value:'factory:'+name,name,order,label:'[CHAIN] '+name,disabled:!!reason,
-                        title:reason?`Unavailable on drones: ${reason}`:`Chain order only: ${order}; keep current effect settings`});
-                }
-                const userSources=[];
-                if(Array.isArray(snapshot?.mixer?.chainPresets))userSources.push(...snapshot.mixer.chainPresets);
-                for(const preset of source)if(preset&&(preset.kind==='user'||(preset.kind!=='factory'&&preset.id!=null)))userSources.push(preset);
-                for(const preset of userSources){
-                    if(!preset)continue;
-                    const id=Number(preset.id),name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
-                    if(!name||!Number.isInteger(id)||id<1||id>0xfffffffe||seen.has(id))continue;
-                    seen.add(id);
-                    const canonical=droneCanonicalPresetOrder(order);
-                    const reason=canonical?'':'chain needs repeated or unsupported letters';
-                    entries.push({kind:'user',value:'user:'+String(id),id,name,order,label:'[CHAIN] '+name,disabled:!canonical,
-                        title:reason?`Unavailable on drones: ${reason}`:`User chain preset: order only, keep effect settings (${order})`});
-                }
-                return entries;
-            };
-            const syncDroneChainPresetOptions=(select,entries)=>{
-                const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title,entry.disabled]));
-                if(select.dataset.catalogKey===key)return false;
-                select.dataset.catalogKey=key;
-                const placeholder=document.createElement('option');
-                placeholder.value='';placeholder.textContent='-- CHAIN --';
-                select.replaceChildren(placeholder);
-                for(const entry of entries){
-                    const option=document.createElement('option');
-                    option.value=entry.value;option.textContent=entry.label;
-                    option.title=entry.title;option.disabled=entry.disabled;
-                    select.append(option);
-                }
-                return true;
-            };
-            const applyDroneChainPreset=(id,value)=>{
-                const choice=droneChainPresetCatalog(snapshot).find(entry=>entry.value===value);
-                if(!choice){const error='Unknown drone chain preset';notify(error);return Promise.resolve({ok:false,error});}
-                if(choice.disabled){notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
-                const generation=snapshot?.generation;
-                const pending=(fxQueues.get(id)||Promise.resolve()).then(async()=>{
-                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
-                    const expected=droneFxChain(id)?.revision;
-                    const read=await rpc({operation:'drone',action:'chainGet',id});
-                    if(!read?.ok||!Number.isSafeInteger(read.chainRevision)
-                        ||(expected!==undefined&&read.chainRevision!==expected)){
-                        if(expected!==undefined)fxReplies.delete(id);
-                        throw Error(read?.error||'Drone FX changed; retry the edit');
-                    }
-                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
-                    const request=choice.kind==='factory'
-                        ?{operation:'drone',action:'chainPreset',id,preset:choice.name,expectedRevision:read.chainRevision}
-                        :{operation:'drone',action:'chainPresetById',id,presetId:choice.id,expectedRevision:read.chainRevision};
-                    const reply=await rpc(request);
-                    if(!reply?.ok)throw Error(reply?.error||'Drone chain preset rejected');
-                    cacheDroneFxReply(id,generation,reply);
-                    return reply;
-                }).catch(error=>{notify(error.message);return {ok:false,error:error.message};});
-                fxQueues.set(id,pending);
-                return pending;
-            };
+            const droneChainPresetCatalog=snapshot=>droneFx.chainPresetCatalog(snapshot);
+            const syncDroneChainPresetOptions=(select,entries)=>
+                window.AionTrackFx.syncOptions(select,entries,'-- CHAIN --');
+            const applyDroneChainPreset=(id,value)=>droneFx.applyChainPreset(id,value);
             // Factory synth presets are exposed once by the native snapshot.
             // Recall changes only the reference preset's synth parameters; the
             // notes, effect chain/settings and transport stay untouched. The
@@ -2999,82 +2834,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 }
                 return applyDroneUserSynthPreset(id,choice.id);
             };
-            const droneFxTarget=(id,meta,mount)=>({
-                kind:'drone',key:meta.key,document,mount,id:name=>`native-drone-${id}-${meta.letter}-${name}`,
-                variant:{name:{T:'distortion',O:'overdrive',F:'fuzz'}[meta.letter],code:meta.letter,color:meta.color},
-                capabilities:{presets:true,exactRepeats:true,machineEngine:false},
-                identity:s=>`${s?.generation}:${id}`,
-                label:()=>`${current(id)?.name||`Drone ${id+1}`} — ${meta.name} (${meta.letter})`,
-                state:()=>{
-                    const entry=droneFxEntry(droneFxChain(id),meta),schema=droneFxSchema(meta);
-                    if(!entry||!schema||!Array.isArray(schema.names)||!Array.isArray(entry.values))return null;
-                    const values=Object.fromEntries(schema.names.map((name,position)=>{
-                        const index=droneFxIndex(schema,position,entry.values.length);
-                        return [name,index<0?0:Number(entry.values[index])];
-                    }));
-                    if(meta.letter==='B'){
-                        const presetIndex=Number(entry.preset??0);
-                        return {enabled:!!entry.enabled,engine:'convolution',room:entry.room??'studio',
-                            preset:presetIndex>0?droneReverbPresetNames[presetIndex-1]||'':'',values,plate:{}};
-                    }
-                    return {...entry,preset:Array.isArray(schema.presets)?schema.presets[entry.preset-1]||'':'',values};
-                },
-                ready:s=>!!s?.audioReady,
-                dispatch:(action,data)=>droneFxRequest(id,meta,action,data),
-                dispatchCommand:request=>droneFxRequest(id,meta,'repeats',request),
-                repeatOwner:s=>{
-                    if(!s?.audioReady)return null;
-                    const chain=current(id)?.chain;
-                    return chain?{track:id,epoch:JSON.stringify(chain)}:null;
-                },
-                toggle:element=>droneFxRequest(id,meta,'enable',{enabled:element.checked}),
-                curve:meta.key==='eq'||meta.key==='compressor'?()=>rpc({operation:meta.key==='eq'?'equalizer':'compressor',action:'curve',droneId:id}):undefined,
-                midiBound:()=>false,
-                syncField:()=>true
+            const droneFxTarget=(id,meta,mount)=>droneFx.target(id,meta,mount);
+            const renderDroneFx=d=>droneFx.renderPanels(d.id,d,{
+                name:d.name||`Drone ${d.id+1}`,
+                empty:'No effects in chain',
+                unsupportedEmpty:'No supported effects in this chain; chain positions are preserved',
+                returnSource:id=>()=>fxReturnRoots.get(id)||entries.find(entry=>entry.id===id)?.root
             });
-            const renderDroneFx=d=>{
-                let scope=fxScopes.get(d.id);
-                if(!scope){
-                    const mount=document.createElement('div');mount.className='effects-grid';mount.style.cssText='grid-column:1 / -1;display:none';
-                    mount.dataset.fxScope='drone';mount.dataset.droneId=String(d.id);
-                    document.getElementById('fx-controls-container').append(mount);
-                    const empty=document.createElement('p');empty.textContent='No effects in chain';mount.append(empty);
-                    scope={mount,empty,panels:new Map(),renderedOrder:null};fxScopes.set(d.id,scope);
-                }
-                equalizer.registerScope(`drone-${d.id}`,d.name||`Drone ${d.id+1}`,scope.mount);
-                const order=String(d.signalChain??d.chain?.order??'');
-                const letters=[...new Set(order)].filter(letter=>droneFxByLetter.has(letter));
-                const emptyText=order&&!letters.length?'No supported effects in this chain; chain positions are preserved':'No effects in chain';
-                if(scope.empty.textContent!==emptyText)scope.empty.textContent=emptyText;
-                let changed=false;
-                for(const [letter,panel]of [...scope.panels])if(!letters.includes(letter)){
-                    panel.destroy?.();panel.module?.remove?.();scope.panels.delete(letter);changed=true;
-                }
-                for(const letter of letters){
-                    const meta=droneFxByLetter.get(letter);
-                    let panel=scope.panels.get(letter);
-                    if(!panel){
-                        const target=droneFxTarget(d.id,meta,scope.mount);
-                        panel=window.AionCreateEffectPanel({key:meta.panelKey||meta.key,target,rpc,current:()=>snapshot,notify});
-                        if(panel.commandStarted||panel.commandSettled){
-                            target.dispatchCommand=request=>{
-                                panel.commandStarted?.(request);
-                                return Promise.resolve(droneFxRequest(d.id,meta,'repeats',request)).finally(()=>panel.commandSettled?.(request));
-                            };
-                        }
-                        scope.panels.set(letter,panel);changed=true;
-                    }
-                    window.AionFxNavigation?.addReturn(panel.module,()=>fxReturnRoots.get(d.id)||entries.find(entry=>entry.id===d.id)?.root,`Return to ${d.name||`Drone ${d.id+1}`}`);
-                }
-                const renderedOrder=letters.join('');
-                if(changed||scope.renderedOrder!==renderedOrder){
-                    for(const letter of letters)scope.mount.append(scope.panels.get(letter).module);
-                    scope.renderedOrder=renderedOrder;
-                }
-                for(const letter of letters)scope.panels.get(letter).update();
-                if(scope.empty.hidden!==(scope.panels.size>0))scope.empty.hidden=scope.panels.size>0;
-                return scope;
-            };
             const openDroneFx=(id,letter,originRoot)=>{
                 const d=current(id);if(!d)return;
                 const root=originRoot||entries.find(entry=>entry.id===id)?.root;
@@ -3082,48 +2848,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const scope=renderDroneFx(d);if(!equalizer.selectScope(`drone-${id}`))return;
                 window.AionFxNavigation.reveal(scope.panels.get(letter)?.module||scope.mount);
             };
-            const renderDroneLinks=(d,root)=>{
-                const links=root.querySelector('[data-drone-fx-links]');
-                const order=String(d.signalChain??d.chain?.order??'');
-                const name=d.name||`Drone ${d.id+1}`;
-                if(links.dataset.order!==order){
-                    links.dataset.order=order;links.replaceChildren();
-                    for(const letter of new Set(order)){
-                        const meta=droneFxByLetter.get(letter);
-                        const holder=document.createElement('span');
-                        if(!meta){
-                            holder.style.cssText='color:#f66;white-space:nowrap;margin-right:8px';
-                            holder.dataset.droneFxUnavailable=letter;
-                            const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;
-                            toggle.setAttribute('aria-label',`${letter} is not available on drones`);
-                            const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=letter;
-                            link.disabled=true;link.style.cssText='color:inherit;text-decoration:none;border:0;background:transparent;padding:0;cursor:not-allowed;font:inherit';
-                            link.title=`${letter} is not available for drone FX; its chain position is preserved`;
-                            holder.append(toggle,link);links.append(holder);continue;
-                        }
-                        holder.style.cssText=`color:${meta.color};white-space:nowrap;margin-right:8px`;
-                        const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.droneFx=letter;
-                        toggle.addEventListener('change',()=>droneFxRequest(d.id,meta,'enable',{enabled:toggle.checked}));
-                        const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.toggle;
-                        link.style.cssText='color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
-                        link.dataset.droneFxLink=letter;link.title=`Open ${meta.name} controls for ${name}`;
-                        link.addEventListener('click',()=>openDroneFx(d.id,letter,root));
-                        holder.append(toggle,link);links.append(holder);
-                    }
-                }
-                for(const toggle of links.querySelectorAll('[data-drone-fx]')){
-                    const meta=droneFxByLetter.get(toggle.dataset.droneFx);if(!meta)continue;
-                    toggle.checked=!!droneFxEntry(droneFxChain(d.id),meta)?.enabled;
-                    const label=`Toggle ${meta.name} for ${name}`;
-                    if(toggle.getAttribute?.('aria-label')!==label)toggle.setAttribute('aria-label',label);
-                }
-                for(const link of links.querySelectorAll('[data-drone-fx-link]')){
-                    const meta=droneFxByLetter.get(link.dataset.droneFxLink);if(!meta)continue;
-                    const label=`Go to ${meta.name} controls for ${name}`;
-                    if(link.getAttribute?.('aria-label')!==label)link.setAttribute('aria-label',label);
-                    if(link.title!==`Open ${meta.name} controls for ${name}`)link.title=`Open ${meta.name} controls for ${name}`;
-                }
-            };
+            const renderDroneLinks=(d,root)=>droneFx.renderLinks(d.id,root,d,{
+                onOpen:letter=>openDroneFx(d.id,letter,root)
+            });
             const slider = (key, label, minimum, maximum, step, value) =>
                 `<div class="control-group"><label>${label} <span data-drone-value="${key}">${format(value)}</span></label><input type="range" data-drone-param="${key}" min="${minimum}" max="${maximum}" step="${step}" value="${value}" aria-label="${label}"></div>`;
             const select = (key, label, names, labels, value) =>
@@ -3276,7 +3003,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     event.stopPropagation();
                     requestDroneExport(id);
                 });
-                root.querySelector('[data-drone-chain]').addEventListener('change', event => send({ action: 'chainSet', id, order: event.target.value.toUpperCase() }));
+                root.querySelector('[data-drone-chain]').addEventListener('change', event => droneFxOrder(id, event.target.value.toUpperCase()));
                 const chainPreset = root.querySelector('[data-drone-chain-preset]');
                 chainPreset.addEventListener('change', event => {
                     const select = event.target;
@@ -3409,10 +3136,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             const refresh = () => {
                 const list = snapshot?.drones; if (!list) return;
-                for(const [id,scope]of fxScopes)if(!list.some(d=>d.id===id)){
-                    for(const panel of scope.panels.values())panel.destroy?.();
-                    scope.mount.remove();fxScopes.delete(id);fxReplies.delete(id);fxQueues.delete(id);fxReturnRoots.delete(id);equalizer.unregisterScope(`drone-${id}`);
-                }
+                droneFx.prune(list.map(d=>d.id),id=>fxReturnRoots.delete(id));
                 if (!container) return;
                 if (list.length !== builtCount) rebuild(list);
                 const userPresetRevision=snapshot?.droneUserPresetRevision;
@@ -3450,7 +3174,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                         else if (key === 'stepsCount') control.value = d.stepsCount;
                         else control.value = p[key];
                     });
-                    if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
+                    if (document.activeElement !== entry.chain) entry.chain.value = droneFx.orderFor(d.id,d);
                     if (entry.solo) {
                         const soloed = !!d.solo;
                         entry.solo.disabled = !enabled();
@@ -3538,414 +3262,68 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             // Native sampler regular FX chain: revisit the shared regular panels
             // through an isolated per-sampler target adapter. No browser DSP,
             // no sampler-only widget catalog and no cross-target state sharing.
-            const samplerFxBaseCatalog = () => Array.isArray(window.AionEffectCatalog) && window.AionEffectCatalog.length
-                ? window.AionEffectCatalog
-                : [
-                    {key:'eq',letter:'Q',name:'EQ',panel:'AionEqualizerPanel',toggle:'eQ',color:'#4fd'},
-                    {key:'compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel',toggle:'Comp',color:'lightgreen'},
-                    {key:'delay',letter:'D',name:'Delay',panel:'AionDelayPanel',toggle:'Dlay',color:'green'},
-                    {key:'drive',letter:'T',name:'Distortion',panel:'AionDrivePanel',toggle:'disTr',color:'yellow'},
-                    {key:'fuzz',letter:'F',name:'Fuzz',panel:'AionDrivePanel',toggle:'Fuzz',color:'orange'},
-                    {key:'reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel',toggle:'revB',color:'lightblue'},
-                    {key:'dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'},
-                    {key:'zigZ',letter:'Z',name:'ZigZ',panel:'AionZigZPanel',toggle:'zigZ',color:'#ff00ff'},
-                    {key:'griz',letter:'G',name:'Griz',panel:'AionGrizPanel',toggle:'Griz',color:'gray'}
-                ];
-            let samplerFxCatalog = [];
-            const rebuildSamplerFxCatalog = () => {
-                samplerFxCatalog = samplerFxBaseCatalog().filter(meta => 'QCDTFBKZG'.includes(meta.letter))
-                    .map(meta => ({...meta, panelKey:meta.key}));
-                if (!samplerFxCatalog.some(meta => meta.letter === 'O'))
-                    samplerFxCatalog.push({key:'overdrive', letter:'O', name:'Overdrive',
-                        panelKey:'drive', toggle:'Odrv', color:'red'});
+            const samplerFxByLetter = window.AionTrackFx.index(window.AionTrackFx.trackSupportedLetters);
+            // createSamplerUi runs before the shared equalizer const at startup;
+            // resolve its scope owner lazily so construction never reads that TDZ.
+            const samplerEqualizer = {
+                registerScope:(...args)=>equalizer.registerScope(...args),
+                unregisterScope:(...args)=>equalizer.unregisterScope?.(...args)
             };
-            rebuildSamplerFxCatalog();
-            const samplerFxByLetter = new Map();
-            for (const meta of samplerFxCatalog) samplerFxByLetter.set(meta.letter, meta);
-            const reverbPresetNames = ['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'];
-            const fxScopes = new Map(), fxReplies = new Map(), fxQueues = new Map();
-            const sameSamplerChain = (left, right) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
-            const samplerChainView = id => {
-                const model = snapshot?.samplers?.[id];
-                const snapChain = model?.chain ?? null, snapRevision = Number(model?.chainRevision ?? 0);
-                const reply = fxReplies.get(id);
-                if (!reply) return {chain: snapChain, revision: snapRevision};
-                if (reply.generation !== snapshot?.generation) {
-                    fxReplies.delete(id); return {chain: snapChain, revision: snapRevision};
-                }
-                if (sameSamplerChain(snapChain, reply.chain) && snapRevision === reply.revision) {
-                    fxReplies.delete(id); return {chain: snapChain, revision: snapRevision};
-                }
-                if (sameSamplerChain(snapChain, reply.base)) return {chain: reply.chain, revision: reply.revision};
-                fxReplies.delete(id); return {chain: snapChain, revision: snapRevision};
-            };
-            const cacheSamplerFxReply = (id, generation, reply) => {
-                if (reply?.chain && Number.isSafeInteger(reply.chainRevision)) {
-                    const prior = fxReplies.get(id), snapChain = snapshot?.samplers?.[id]?.chain ?? null;
-                    const base = prior && prior.generation === generation && sameSamplerChain(snapChain, prior.base)
-                        ? prior.base : snapChain;
-                    fxReplies.set(id, {generation, chain: reply.chain, revision: reply.chainRevision, base});
-                }
-            };
-            const samplerFxRequest = (id, build) => {
-                const generation = snapshot?.generation;
-                const pending = (fxQueues.get(id) || Promise.resolve()).then(async () => {
-                    if (!alive || snapshot?.generation !== generation) throw Error('Sampler session changed; retry the edit');
-                    const expected = samplerChainView(id).revision;
-                    const read = await rpc({operation:'sampler', action:'chainGet', id,
-                        generation, expiresAt: Date.now() + 3000});
-                    if (!read?.ok || !Number.isSafeInteger(read.chainRevision)
-                        || (expected !== undefined && read.chainRevision !== expected)) {
-                        if (expected !== undefined) fxReplies.delete(id);
-                        throw Error(read?.error || 'Sampler FX changed; retry the edit');
-                    }
-                    const fields = typeof build === 'function' ? build(read.chain, read.chainRevision) : build;
-                    if (!fields) throw Error('Sampler FX edit unavailable');
-                    if (!alive || snapshot?.generation !== generation) throw Error('Sampler session changed; retry the edit');
-                    const reply = await rpc({operation:'sampler', id, expectedRevision:read.chainRevision,
-                        generation, expiresAt: Date.now() + 3000, ...fields});
-                    if (!reply?.ok) throw Error(reply?.error || 'Sampler FX edit failed');
-                    cacheSamplerFxReply(id, generation, reply);
-                    return reply;
-                }).catch(error => {notify(error.message); return {ok:false, error:error.message};});
-                fxQueues.set(id, pending);
-                return pending;
-            };
-            const samplerFxEntry = (chain, meta) => {
-                if (!chain || !meta) return null;
-                if ('TOF'.includes(meta.letter)) return chain?.drives?.[{T:0, O:1, F:2}[meta.letter]];
-                return chain?.[meta.key === 'eq' ? 'equalizer' : meta.key];
-            };
-            const samplerFxSchema = meta => {
-                if (!meta) return null;
-                if (meta.letter === 'B') return {names:['volume','mix','duration','decay','damp','predelay'], presets:reverbPresetNames};
-                return window.AionEffectUiSchemas?.[{T:'distortion', O:'overdrive', F:'fuzz'}[meta.letter] || meta.key];
-            };
+            const samplerAdapter = window.AionTrackFx.createAdapter({
+                kind:'sampler',noun:'Sampler',plural:'samplers',index:samplerFxByLetter,
+                snapshot:()=>snapshot,current:id=>snapshot?.samplers?.[id],isAlive:()=>alive,
+                rpc,notify,equalizer:samplerEqualizer});
+            const samplerChainView = id => samplerAdapter.view(id);
+            const cacheSamplerFxReply = (id, generation, reply) => samplerAdapter.cacheReply(id, generation, reply);
+            const samplerFxRequest = (id, build, intent) => samplerAdapter.request(id, build, intent);
+            const samplerOrderRequest = (id, order) => samplerAdapter.request(id, {action:'chainSet', order:String(order ?? '').toUpperCase()});
+            const samplerFxEntry = window.AionTrackFx.entry;
+            const samplerFxSchema = meta => window.AionTrackFx.schema(meta);
+            const samplerFxIndex = (schema, position, length) => window.AionTrackFx.parameterIndex(schema, position, length);
             const samplerFxTargetState = (id, meta, s) => {
-                const chain = s?.samplers?.[id]?.chain, entry = samplerFxEntry(chain, meta);
-                if (!entry) return null;
-                if (meta.letter === 'B') {
-                    const names = ['volume','mix','duration','decay','damp','predelay'];
-                    const values = Object.fromEntries(names.map((name, index) => [name, Number(entry.values?.[index] ?? 0)]));
-                    const presetIndex = Number(entry.preset ?? 0);
-                    return {enabled:!!entry.enabled, engine:'convolution',
-                        preset:presetIndex > 0 ? reverbPresetNames[presetIndex - 1] || '' : '', values, plate:{}};
-                }
-                const schema = samplerFxSchema(meta);
-                if (!schema || !Array.isArray(schema.names) || !Array.isArray(entry.values)) return null;
-                const values = Object.fromEntries(schema.names.map((name, position) => {
-                    const index = samplerFxIndex(schema, position, entry.values.length);
-                    return [name, index < 0 ? 0 : Number(entry.values[index])];
-                }));
-                const presetIndex = Number(entry.preset ?? 0);
-                const preset = Array.isArray(schema.presets) ? (presetIndex > 0 ? schema.presets[presetIndex - 1] || '' : '') : '';
-                return {...entry, preset, values};
+                const chain = samplerAdapter.displayChain(id);
+                return chain ? window.AionTrackFx.state(meta, chain) : null;
             };
-            const samplerFxIndex = (schema, position, length) => {
-                if (!schema || !Array.isArray(schema.names) || position < 0 || position >= schema.names.length) return -1;
-                const index = Array.isArray(schema.indices) ? schema.indices[position] : position;
-                return Number.isInteger(index) && index >= 0 && index < length ? index : -1;
-            };
-            const samplerEffectRequest = (id, meta, action, data = {}) => samplerFxRequest(id, chain => {
-                const entry = samplerFxEntry(chain, meta);
-                if (!entry) throw Error('Sampler effect controls are not ready');
-                const request = {action:'chainSet', effect:meta.letter === 'B' ? 'reverb' : (meta.key === 'eq' ? 'equalizer' : meta.key)};
-                if ('TOF'.includes(meta.letter)) { request.effect = 'drive'; request.index = {T:0, O:1, F:2}[meta.letter]; }
-                if (action === 'toggle') request.enabled = !entry.enabled;
-                else if (action === 'enable') request.enabled = !!data.enabled;
-                else if (action === 'reset') request.reset = true;
-                else if (action === 'repeats') { request.repeatMode = data.repeatMode; request.repeatCount = data.repeatCount; }
-                else if (action === 'preset') {
-                    const schema = samplerFxSchema(meta);
-                    if (!schema || !Array.isArray(schema.presets)) throw Error('Sampler effect controls are not ready');
-                    if (meta.letter === 'B') {
-                        const name = String(data.preset ?? '');
-                        if (!schema.presets.includes(name)) throw Error('Unknown sampler reverb preset');
-                        request.preset = name;
-                    } else {
-                        const index = schema.presets.indexOf(data.preset);
-                        if (index < 0) throw Error('Unknown sampler effect preset');
-                        request.preset = index + 1;
-                    }
-                } else if (action === 'set') {
-                    const schema = samplerFxSchema(meta);
-                    if (!schema || !Array.isArray(schema.names) || !Array.isArray(entry.values)) throw Error('Sampler effect controls are not ready');
-                    const values = [...entry.values];
-                    const patch = data.values || (data.parameter !== undefined ? {[data.parameter]:Number(data.value)} : {});
-                    for (const [key, value] of Object.entries(patch)) {
-                        const position = schema.names.indexOf(key), index = samplerFxIndex(schema, position, values.length);
-                        if (index < 0 || !Number.isFinite(Number(value))) throw Error('Invalid sampler effect parameter');
-                        values[index] = Number(value);
-                    }
-                    request.values = values;
-                } else if (action === 'width') {
-                    const band = Number(data.band), edge = Number(data.edge);
-                    if (!Number.isInteger(band) || band < 1 || band > 6 || !Number.isFinite(edge))
-                        throw Error('Invalid sampler EQ bandwidth edit');
-                    request.width = {band, edge};
-                } else if (action === 'engine') {
-                    if (String(data.engine) !== 'convolution') throw Error('Sampler reverb supports convolution engine only');
-                    request.engine = 'convolution';
-                } else throw Error('Unknown sampler effect action');
-                return request;
-            });
-            const samplerFxTarget = (id, meta, mount) => ({
-                kind:'sampler', key:meta.key, document, mount,
-                id:name => `native-sampler-${id}-${meta.letter}-${name}`,
-                variant:{name:{T:'distortion', O:'overdrive', F:'fuzz'}[meta.letter], code:meta.letter, color:meta.color},
-                capabilities:{presets:true, exactRepeats:true, machineEngine:false},
-                identity:s => `${s?.generation}:${id}`,
-                label:() => `${snapshot?.samplers?.[id]?.name || `Sampler ${id + 1}`} — ${meta.name} (${meta.letter})`,
-                state:s => samplerFxTargetState(id, meta, s),
-                ready:s => !!s?.audioReady,
-                curve:meta.key === 'eq' || meta.key === 'compressor'
-                    ? () => rpc({operation:meta.key === 'eq' ? 'equalizer' : 'compressor', action:'curve', samplerId:id})
-                    : undefined,
-                dispatch:(action, data, key) => samplerEffectRequest(id, meta, action, data),
-                dispatchCommand:request => samplerEffectRequest(id, meta, 'repeats', request),
-                repeatOwner:s => {
-                    if (!s?.audioReady) return null;
-                    const chain = s?.samplers?.[id]?.chain;
-                    return chain ? {track:id, epoch:JSON.stringify(chain)} : null;
-                },
-                toggle:element => samplerEffectRequest(id, meta, 'enable', {enabled:element.checked}),
-                syncField:() => true
-            });
+            const samplerEffectRequest = (id, meta, action, data = {}, intent) =>
+                samplerAdapter.effectRequest(id, meta, action, data, intent);
+            const samplerFxTarget = (id, meta, mount) => samplerAdapter.target(id, meta, mount);
             const renderSamplerFx = id => {
                 const model = snapshot?.samplers?.[id];
                 if (!model) return null;
-                let scope = fxScopes.get(id);
-                if (!scope) {
-                    const mount = document.createElement('div');
-                    mount.className = 'effects-grid';
-                    mount.style.cssText = 'grid-column:1 / -1;display:none';
-                    mount.dataset.fxScope = 'sampler';
-                    mount.dataset.samplerId = String(id);
-                    document.getElementById('fx-controls-container').append(mount);
-                    const empty = document.createElement('p');
-                    empty.textContent = 'No effects in chain';
-                    mount.append(empty);
-                    scope = {mount, empty, panels:new Map(), renderedOrder:null};
-                    fxScopes.set(id, scope);
-                }
-                equalizer.registerScope(`sampler-${id}`, model.name || `Sampler ${id + 1}`, scope.mount);
-                const order = String(model.signalChain ?? model.chain?.order ?? '');
-                const letters = [...new Set(order)].filter(letter => samplerFxByLetter.has(letter));
-                const emptyText = order && !letters.length ? 'No supported effects in this chain; unsupported positions are preserved' : 'No effects in chain';
-                if (scope.empty.textContent !== emptyText) scope.empty.textContent = emptyText;
-                let changed = false;
-                for (const [letter, panel] of [...scope.panels]) if (!letters.includes(letter)) {
-                    panel.destroy?.(); panel.module?.remove?.(); scope.panels.delete(letter); changed = true;
-                }
-                for (const letter of letters) {
-                    const meta = samplerFxByLetter.get(letter);
-                    let panel = scope.panels.get(letter);
-                    if (!panel) {
-                        const target = samplerFxTarget(id, meta, scope.mount);
-                        panel = window.AionCreateEffectPanel({key:meta.panelKey || meta.key, target, rpc,
-                            current:() => snapshot, notify});
-                        if (panel.commandStarted || panel.commandSettled) {
-                            target.dispatchCommand = request => {
-                                panel.commandStarted?.(request);
-                                return Promise.resolve(samplerEffectRequest(id, meta, 'repeats', request))
-                                    .finally(() => panel.commandSettled?.(request));
-                            };
-                        }
-                        scope.panels.set(letter, panel);
-                        changed = true;
-                    }
-                    window.AionFxNavigation?.addReturn(panel.module,
-                        () => document.getElementById(`sampler-track-${id}`),
-                        `Return to ${model.name || `Sampler ${id + 1}`}`);
-                }
-                const renderedOrder = letters.join('');
-                if (changed || scope.renderedOrder !== renderedOrder) {
-                    for (const letter of letters) scope.mount.append(scope.panels.get(letter).module);
-                    scope.renderedOrder = renderedOrder;
-                }
-                for (const letter of letters) scope.panels.get(letter).update();
-                if (scope.empty.hidden !== (scope.panels.size > 0)) scope.empty.hidden = scope.panels.size > 0;
-                return scope;
+                return samplerAdapter.renderPanels(id, model, {
+                    name:model.name || `Sampler ${id + 1}`,
+                    empty:'No effects in chain',
+                    unsupportedEmpty:'No supported effects in this chain; unsupported positions are preserved',
+                    returnSource:() => () => document.getElementById(`sampler-track-${id}`)
+                });
             };
             const openSamplerFx = (id, letter = null) => {
                 const model = snapshot?.samplers?.[id];
                 if (!model) return;
                 const scope = renderSamplerFx(id);
                 if (!scope || !equalizer.selectScope(`sampler-${id}`)) return;
-                const order = String(model.signalChain ?? model.chain?.order ?? '');
+                const order = samplerAdapter.orderFor(id, model);
                 const first = [...new Set(order)].find(code => samplerFxByLetter.has(code)) || null;
                 window.AionFxNavigation?.reveal(scope.panels.get(letter)?.module
                     || scope.panels.get(first)?.module || scope.mount);
             };
-            const samplerChainPresetCatalog = () => {
-                const entries = [], seen = new Set();
-                const chainCodes = 'BVDTFOCKQAZGH';
-                const canonical = order => {
-                    const text = String(order ?? '').toUpperCase();
-                    if (!text || text.length > 16) return false;
-                    for (const letter of text) if (!chainCodes.includes(letter)) return false;
-                    return new Set(text).size === text.length;
-                };
-                const unsupportedOf = order => [...new Set([...String(order).toUpperCase()].filter(letter =>
-                    !samplerFxByLetter.has(letter) && chainCodes.includes(letter)))];
-                const source = Array.isArray(snapshot?.chainPresets) ? snapshot.chainPresets : [];
-                for (const preset of source) {
-                    if (!preset || preset.kind === 'user' || preset.id != null) continue;
-                    const name = String(preset.name ?? ''), order = String(preset.order ?? '').toUpperCase();
-                    if (!name) continue;
-                    const unsupported = unsupportedOf(order);
-                    const reason = !canonical(order) ? 'unsupported chain order'
-                        : (unsupported.length ? `unsupported effects ${unsupported.join('/')}` : '');
-                    entries.push({kind:'factory', value:'factory:' + name, name, order, label:'[CHAIN] ' + name,
-                        disabled:!!reason, title:reason ? `Unavailable on samplers: ${reason}` : `Chain order only: ${order}; keep current effect settings`});
-                }
-                const userSources = [];
-                if (Array.isArray(snapshot?.mixer?.chainPresets)) userSources.push(...snapshot.mixer.chainPresets);
-                for (const preset of source) if (preset && (preset.kind === 'user' || (preset.kind !== 'factory' && preset.id != null))) userSources.push(preset);
-                for (const preset of userSources) {
-                    if (!preset) continue;
-                    const presetId = Number(preset.id), name = String(preset.name ?? ''), order = String(preset.order ?? '').toUpperCase();
-                    if (!name || !Number.isInteger(presetId) || presetId < 1 || presetId > 0xfffffffe || seen.has(presetId)) continue;
-                    seen.add(presetId);
-                    const unsupported = unsupportedOf(order);
-                    const reason = !canonical(order) ? 'chain needs repeated or unsupported letters'
-                        : (unsupported.length ? `unsupported effects ${unsupported.join('/')}` : '');
-                    entries.push({kind:'user', value:'user:' + presetId, id:presetId, name, order,
-                        label:'[CHAIN] ' + name, disabled:!!reason,
-                        title:reason ? `Unavailable on samplers: ${reason}` : `User chain preset: order only, keep effect settings (${order})`});
-                }
-                return entries;
-            };
+            const samplerChainPresetCatalog = () => samplerAdapter.chainPresetCatalog();
             const syncSamplerChainPresetSelect = select => {
                 const entries = samplerChainPresetCatalog();
-                const key = JSON.stringify(entries.map(entry => [entry.value, entry.label, entry.title, entry.disabled]));
-                if (select.dataset.catalogKey !== key) {
-                    select.dataset.catalogKey = key;
-                    const placeholder = document.createElement('option');
-                    placeholder.value = ''; placeholder.textContent = 'CHAIN PRESET';
-                    select.replaceChildren(placeholder);
-                    for (const entry of entries) {
-                        const option = document.createElement('option');
-                        option.value = entry.value; option.textContent = entry.label;
-                        option.title = entry.title; option.disabled = entry.disabled;
-                        select.append(option);
-                    }
-                }
+                window.AionTrackFx.syncOptions(select, entries, 'CHAIN PRESET');
                 return entries;
             };
             const syncSamplerFullPresetSelect = select => {
-                const source = Array.isArray(snapshot?.samplerFullPresets)
-                    ? snapshot.samplerFullPresets
-                    : (Array.isArray(snapshot?.fullPresets) ? snapshot.fullPresets.map(entry => ({
-                        name: entry?.name, available: false, reason: 'Sampler full preset catalog unavailable'
-                    })) : []);
-                const list = source;
-                const key = JSON.stringify(list.map(entry => [String(entry?.name ?? ''), !!entry?.available, String(entry?.reason ?? '')]));
-                if (select.dataset.catalogKey !== key) {
-                    select.dataset.catalogKey = key;
-                    const placeholder = document.createElement('option');
-                    placeholder.value = ''; placeholder.textContent = 'FULL PRESET';
-                    select.replaceChildren(placeholder);
-                    for (const entry of list) {
-                        const name = String(entry?.name ?? '');
-                        if (!name) continue;
-                        const option = document.createElement('option');
-                        option.value = name;
-                        option.textContent = entry.available ? '[FULL] ' + name : '[FULL] ' + name + ' — unavailable';
-                        option.disabled = !entry.available;
-                        option.title = entry.available ? 'Load Complete Sampler FX Preset'
-                            : String(entry.reason || 'Unavailable in this native build');
-                        select.append(option);
-                    }
-                }
+                const entries = window.AionTrackFx.samplerFullPresetEntries(snapshot);
+                window.AionTrackFx.syncOptions(select, entries, 'FULL PRESET');
+                return entries;
             };
-            const renderSamplerFxLinks = (id, root, sampler) => {
-                const container = root.querySelector(`[data-sampler-fx-links="${id}"]`);
-                if (!container) return;
-                const chain = sampler.chain ?? {};
-                const order = String(sampler.signalChain ?? chain.order ?? '');
-                const key = order;
-                if (container.dataset.order !== key) {
-                    container.dataset.order = key;
-                    container.replaceChildren();
-                    const addHolder = (letter, meta) => {
-                        const holder = document.createElement('span');
-                        holder.className = 'sampler-fx-link';
-                        holder.style.cssText = 'white-space:nowrap';
-                        const toggle = document.createElement('input');
-                        toggle.type = 'checkbox';
-                        toggle.dataset.samplerFx = letter === 'R' ? 'reverse' : letter;
-                        const link = document.createElement('button');
-                        link.type = 'button';
-                        link.className = 'effect-link';
-                        if (!meta) {
-                            holder.style.color = '#f66';
-                            holder.dataset.unavailable = 'true';
-                            toggle.disabled = true;
-                            toggle.setAttribute('aria-label', `${id} ${letter} is not available on samplers`);
-                            toggle.title = `${letter} is not available for sampler FX; its chain position is preserved`;
-                            link.textContent = letter;
-                            link.disabled = true;
-                            link.style.cssText = 'color:inherit;text-decoration:none;border:0;background:transparent;padding:0;cursor:not-allowed;font:inherit';
-                            link.setAttribute('aria-label', `Sampler ${id + 1} ${letter} unavailable`);
-                            holder.append(toggle, link);
-                            container.append(holder);
-                            return;
-                        }
-                        holder.style.color = meta.color;
-                        holder.dataset.letter = letter;
-                        holder.dataset.effectKey = meta.key;
-                        toggle.dataset.letter = letter;
-                        toggle.title = `Toggle ${meta.label || meta.toggle || meta.name}`;
-                        link.textContent = meta.letter === 'R' ? 'Rvers' : (meta.toggle || meta.name);
-                        link.style.cssText = 'color:inherit;text-decoration:underline;border:0;background:transparent;padding:0;cursor:pointer;font:inherit';
-                        link.dataset.samplerFxLink = letter;
-                        toggle.addEventListener('change', () => {
-                            if (!enabled()) { renderSamplerFxLinks(id, root, snapshot?.samplers?.[id] || sampler); return; }
-                            if (letter === 'R') samplerFxRequest(id, () => ({action:'chainSet', effect:'reverse', enabled:toggle.checked}));
-                            else samplerEffectRequest(id, meta, 'enable', {enabled:toggle.checked});
-                        });
-                        link.addEventListener('click', event => {
-                            event.stopPropagation();
-                            if (letter === 'R') {
-                                if (typeof toggle.focus === 'function') toggle.focus({preventScroll:true});
-                                root.scrollIntoView?.({block:'nearest', behavior:'instant'});
-                            } else openSamplerFx(id, letter);
-                        });
-                        holder.append(toggle, link);
-                        container.append(holder);
-                    };
-                    addHolder('R', {letter:'R', name:'Reverse', label:'Reverse', toggle:'Rvers', color:'white'});
-                    for (const letter of new Set(order)) addHolder(letter, samplerFxByLetter.get(letter) || null);
-                }
-                for (const holder of container.children) {
-                    const toggle = holder.children[0], link = holder.children[1];
-                    const letter = toggle?.dataset?.samplerFx;
-                    if (!letter) continue;
-                    const disabled = !snapshot?.audioReady;
-                    toggle.disabled = disabled || holder.dataset.unavailable === 'true';
-                    if (letter === 'reverse') {
-                        toggle.checked = !!chain.reverse;
-                        toggle.setAttribute('aria-label', `Sampler ${id + 1} chain Reverse`);
-                        link.setAttribute('aria-label', `Sampler ${id + 1} chain Reverse`);
-                        link.disabled = disabled;
-                        continue;
-                    }
-                    const meta = samplerFxByLetter.get(letter);
-                    if (!meta) continue;
-                    const entry = samplerFxEntry(chain, meta);
-                    toggle.checked = !!entry?.enabled;
-                    toggle.dataset.placed = entry ? 'true' : 'false';
-                    toggle.setAttribute('aria-label', `Sampler ${id + 1} ${meta.name} enabled`);
-                    toggle.title = `Toggle ${meta.name}`;
-                    link.disabled = disabled || !entry;
-                    link.dataset.placed = entry ? 'true' : 'false';
-                    link.title = entry ? `Go to ${meta.name} controls` : `${meta.name} is not in the sampler chain`;
-                    link.setAttribute('aria-label', entry
-                        ? `Go to Sampler ${id + 1} ${meta.name} controls`
-                        : `Sampler ${id + 1} ${meta.name} is not in the FX chain`);
-                }
-            };
+            const renderSamplerFxLinks = (id, root, sampler) => samplerAdapter.renderLinks(id, root,
+                snapshot?.samplers?.[id] || sampler, {
+                    canEdit:() => enabled(),
+                    onDisabled:() => renderSamplerFxLinks(id, root, snapshot?.samplers?.[id] || sampler),
+                    onOpen:letter => openSamplerFx(id, letter)
+                });
             const bindSamplerFx = id => {
                 const root = document.getElementById(`sampler-track-${id}`);
                 if (!root) return {};
@@ -3968,12 +3346,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     const value = preset.value;
                     if (!value) return;
                     const choice = samplerChainPresetCatalog().find(entry => entry.value === value);
-                    if (!choice) { preset.value = ''; notify('Unknown sampler chain preset'); return; }
+                    if (!choice) { notify('Unknown sampler chain preset'); preset.value = ''; return; }
                     if (choice.disabled) { notify(choice.title); preset.value = ''; return; }
-                    const fields = choice.kind === 'factory'
-                        ? {action:'chainPreset', preset:choice.name}
-                        : {action:'chainPresetById', presetId:choice.id};
-                    samplerFxRequest(id, () => fields).then(() => {preset.value = '';});
+                    samplerAdapter.applyChainPreset(id, value).then(() => {preset.value = '';});
                 });
                 chain?.addEventListener('click', event => event.stopPropagation());
                 chain?.addEventListener('keydown', event => event.stopPropagation());
@@ -3982,8 +3357,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 chain?.addEventListener('change', event => {
                     event.stopPropagation();
                     const value = String(chain.value || '').trim().toUpperCase();
-                    samplerFxRequest(id, () => ({action:'chainSet', order:value})).then(reply => {
-                        if (!reply?.ok) chain.value = String(snapshot?.samplers?.[id]?.signalChain ?? '');
+                    samplerOrderRequest(id, value).then(reply => {
+                        if (!reply?.ok) chain.value = samplerAdapter.orderFor(id, snapshot?.samplers?.[id]);
                     });
                 });
                 mixin?.addEventListener('click', event => {event.preventDefault(); event.stopPropagation(); document.getElementById('fxMixTimeSel')?.focus();});
@@ -4105,7 +3480,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     if (fx.full) syncSamplerFullPresetSelect(fx.full);
                     if (fx.preset) syncSamplerChainPresetSelect(fx.preset);
                     if (fx.chain && document.activeElement !== fx.chain)
-                        fx.chain.value = String(sampler.signalChain ?? sampler.chain?.order ?? '');
+                        fx.chain.value = samplerAdapter.orderFor(id, sampler);
                     if (fx.mixin) {
                         const mix = `mixin time: ${document.getElementById('fxMixTimeSel')?.value || '2s'}`;
                         if (fx.mixin.textContent !== mix) fx.mixin.textContent = mix;

@@ -8,7 +8,8 @@
  ];
  // Native catalogue order/identity. Rooms are selected by these presets, as in
  // the preserved panel; the command layer keeps the explicit room action.
- const presets=['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'];
+ const presets=Object.freeze(['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall']);
+ window.AionReverbPresetNames=presets;
  const machinePresets=['smooth-plate','bright-plate','big-plate','vocal-plate','drum-plate','dark-plate','shimmer-plate'];
  // Machine mode remaps the six sliders to plate order (decay/damping/low cut/
  // pre-delay/mix/unmask) while keeping stable DOM ids for the panel.

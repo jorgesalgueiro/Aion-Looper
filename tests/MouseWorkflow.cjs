@@ -241,6 +241,46 @@ let socket;
                 &&chained.links.slice(1).every(l=>!l.linkDisabled&&l.placed==='true'&&!l.disabled)
                 ,'Sampler effect links and bypass checkboxes are active for placed effects: '+JSON.stringify(chained.links));
             assert.equal(chained.links[0].checked,false,'Sampler chain Reverse checkbox starts unchecked');
+            // A real rejected chain edit keeps the accepted chain/links and restores the field.
+            await click(chainField);
+            await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(chainField)});e.select();})()`);
+            await call('Input.insertText',{text:'QQ'});
+            await evaluate(`document.querySelector(${JSON.stringify(chainField)}).blur()`);
+            const rejectedChain=await watchSamplerFxDom(0,d=>d.chain==='QCB'&&d.links.length===4&&d.links.slice(1).map(l=>l.letter).join('')==='QCB','Rejected duplicate sampler chain restores accepted chain');
+            assert.equal(rejectedChain.links[0].checked,false,'Rejected chain edit does not toggle Reverse');
+            await wait(s=>s.samplers[0].signalChain==='QCB'&&s.samplers[0].chain?.order==='QCB','Native rejected chain edit left QCB intact');
+            // Real 64/128 Rvers checkbox toggle/repaint and fast clicks through
+            // the production WebView2 pointer path.
+            const reverseToggle='#sampler-track-0 [data-sampler-fx-links="0"] input[data-sampler-fx="reverse"]';
+            await click(reverseToggle);
+            const reverseOn=await wait(s=>s.samplers[0].chain?.reverse===true,'Sampler chain Reverse pointer enabled');
+            let reverseDom=await watchSamplerFxDom(0,d=>d.links[0].checked===true,'Sampler Rvers checkbox repaints checked before snapshot');
+            assert.equal(reverseDom.links[0].checked,true);
+            await delay(260);
+            reverseDom=await watchSamplerFxDom(0,d=>d.links[0].checked===true,'Sampler Rvers checkbox stays checked across polls');
+            const reverseStable=await snapshot();
+            assert.equal(reverseStable.samplers[0].chain.reverse,true,'Sampler chain Reverse remains accepted across repaints');
+            assert.equal(reverseStable.samplers[0].signalChain,'QCB','Reverse toggle does not change sampler chain membership');
+            assert.equal(reverseOn.samplers[0].signalChain,'QCB');
+            const beforeRapidReverse=(await snapshot()).samplers[0].chainRevision;
+            await click(reverseToggle,{hold:5});
+            await click(reverseToggle,{hold:5});
+            const rapidReverse=await wait(s=>s.samplers[0].chainRevision>=beforeRapidReverse+2&&s.samplers[0].chain?.reverse===true,'Two rapid Rvers clicks are both accepted and settle checked');
+            assert(rapidReverse.samplers[0].signalChain==='QCB','Rapid Reverse clicks keep the chain');
+            await delay(220);
+            const rapidDom=await watchSamplerFxDom(0,d=>d.links[0].checked===true&&d.chain==='QCB','Rapid Rvers clicks repaint stable checked state');
+            assert(rapidDom.links.slice(1).map(l=>l.letter).join('')==='QCB','Rapid Reverse clicks preserve every effect link');
+            // Bypass preserves the chain link/checkbox membership while the
+            // native accepted state is authoritative.
+            const eqToggle='#sampler-track-0 [data-sampler-fx-links="0"] input[data-sampler-fx="Q"]';
+            await click(eqToggle);
+            await wait(s=>s.samplers[0].chain?.equalizer?.enabled===true,'Sampler Q enable pointer accepted');
+            const enabledEq=await watchSamplerFxDom(0,d=>d.links.length===4&&d.links[1].letter==='Q'&&d.links[1].checked===true&&d.links[1].placed==='true'&&!d.links[1].linkDisabled,'Enabled Q repaints checked with link intact');
+            assert(enabledEq.links.slice(1).every(l=>l.letter&&l.placed==='true'),'Enable does not erase any sampler link');
+            await click(eqToggle);
+            await wait(s=>s.samplers[0].chain?.equalizer?.enabled===false,'Sampler Q bypass pointer accepted');
+            const bypassed=await watchSamplerFxDom(0,d=>d.links.length===4&&d.links[1].letter==='Q'&&d.links[1].checked===false&&d.links[1].placed==='true'&&!d.links[1].linkDisabled,'Bypass keeps the Q link and places it');
+            assert(bypassed.links.slice(1).every(l=>l.letter&&l.placed==='true'),'Bypass does not erase any sampler link');
             await click('#sampler-track-0 [data-sampler-fx-open="0"]');
             const opened=await watchSamplerFxDom(0,()=>true,'Sampler FX scope selected');
             void opened;
