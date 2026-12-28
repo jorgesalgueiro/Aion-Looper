@@ -1635,6 +1635,64 @@ juce::ValueTree makeHostedInstrumentStateTree(const aion::HostedInstrumentState&
 juce::String pluginLibraryKeyString(std::uint64_t value){
     return juce::String(std::to_string(value));
 }
+bool parseHostedEffectStateTree(const juce::ValueTree& state,aion::HostedEffectState& next,
+                                juce::String& reason){
+    next={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("HostedEffectState"))++count;
+    if(count==0)return true; // Legacy states without an effect insert load empty.
+    if(count>1){reason="Project hosted effect state appears more than once";return false;}
+    const auto stored=state.getChildWithName("HostedEffectState");
+    if(stored.getProperty("version").toString()!=juce::String(static_cast<int>(aion::hostedEffectStateVersion))){
+        reason="Project hosted effect state uses an unsupported version";return false;
+    }
+    const char* const properties[]={"version","format","identifier","name","manufacturer","pluginVersion","uniqueId","state","bypass"};
+    if(stored.getNumProperties()!=9){reason="Project hosted effect state has unsupported properties";return false;}
+    for(const auto* name:properties)if(!stored.hasProperty(name)){
+        reason="Project hosted effect state has unsupported properties";return false;
+    }
+    const auto stringProperty=[&](const char* name,std::string& out)->bool{
+        const auto value=stored.getProperty(name);
+        if(!value.isString())return false;
+        const auto text=value.toString();
+        out.assign(text.toRawUTF8(),static_cast<std::size_t>(text.getNumBytesAsUTF8()));
+        return true;
+    };
+    aion::HostedPluginIdentity identity;
+    bool bypass=false;
+    if(!stringProperty("format",identity.format)||!stringProperty("identifier",identity.identifier)
+        ||!stringProperty("name",identity.name)||!stringProperty("manufacturer",identity.manufacturer)
+        ||!stringProperty("pluginVersion",identity.pluginVersion)
+        ||!parseHostedSignedId(stored.getProperty("uniqueId"),identity.uniqueId)
+        ||!mixerBoolean(stored.getProperty("bypass"),bypass)){
+        reason="Project hosted effect identity or bypass is invalid";return false;
+    }
+    const auto stateValue=stored.getProperty("state");
+    if(!stateValue.isString()){reason="Project hosted effect state is invalid";return false;}
+    const auto encoded=stateValue.toString().toStdString();
+    std::vector<std::uint8_t> bytes;
+    if(!aion::decodeHostedStateBase64(encoded,bytes)){
+        reason="Project hosted effect state is malformed";return false;
+    }
+    next.plugin=std::move(identity);next.state=std::move(bytes);next.bypass=bypass;
+    if(!aion::validHostedEffectState(next)){
+        reason="Project hosted effect state has out-of-range values";return false;
+    }
+    return true;
+}
+juce::ValueTree makeHostedEffectStateTree(const aion::HostedEffectState& settings){
+    juce::ValueTree hosted("HostedEffectState");
+    hosted.setProperty("version",juce::String(static_cast<int>(aion::hostedEffectStateVersion)),nullptr);
+    hosted.setProperty("format",hostedString(settings.plugin.format),nullptr);
+    hosted.setProperty("identifier",hostedString(settings.plugin.identifier),nullptr);
+    hosted.setProperty("name",hostedString(settings.plugin.name),nullptr);
+    hosted.setProperty("manufacturer",hostedString(settings.plugin.manufacturer),nullptr);
+    hosted.setProperty("pluginVersion",hostedString(settings.plugin.pluginVersion),nullptr);
+    hosted.setProperty("uniqueId",juce::String(static_cast<juce::int64>(settings.plugin.uniqueId)),nullptr);
+    hosted.setProperty("state",hostedString(aion::encodeHostedStateBase64(settings.state)),nullptr);
+    hosted.setProperty("bypass",settings.bypass?"1":"0",nullptr);
+    return hosted;
+}
 bool parsePluginLibraryStateTree(const juce::ValueTree& state,aion::PluginLibraryState& next,
                                  juce::String& reason){
     next={};
@@ -1814,6 +1872,7 @@ bool AionProcessor::effectiveInputAvailable(){
 }
 void AionProcessor::serviceHostedInstrument() noexcept {
     if(hostedInstrument)hostedInstrument->drainRetired();
+    if(hostedEffect)hostedEffect->drainRetired();
 }
 bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState& next,
         aion::MixerSettings nextMixer,bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,
@@ -1975,6 +2034,149 @@ bool AionProcessor::hostedInstrumentRequest(const juce::var& request,juce::Dynam
     }
     return fail("Unsupported hosted instrument action");
 }
+juce::var AionProcessor::hostedEffectSnapshot(bool includeState){
+    std::lock_guard guard(midiSettingsMutex);
+    auto* root=new juce::DynamicObject();
+    juce::var value(root);
+    const auto& state=hostedEffectState;
+    const bool selected=!state.plugin.identifier.empty();
+    const bool failed=selected&&hostedEffect&&hostedEffect->activeFailed();
+    const bool runtime=selected&&hostedEffect&&hostedEffect->hasRuntime();
+    const bool available=selected&&runtime&&!failed;
+    root->setProperty("version",static_cast<int>(aion::hostedEffectStateVersion));
+    root->setProperty("selected",selected);
+    root->setProperty("format",hostedString(state.plugin.format));
+    root->setProperty("identifier",hostedString(state.plugin.identifier));
+    root->setProperty("name",hostedString(state.plugin.name));
+    root->setProperty("manufacturer",hostedString(state.plugin.manufacturer));
+    root->setProperty("pluginVersion",hostedString(state.plugin.pluginVersion));
+    root->setProperty("uniqueId",static_cast<juce::int64>(state.plugin.uniqueId));
+    root->setProperty("stateBytes",static_cast<int>(state.state.size()));
+    root->setProperty("bypass",state.bypass);
+    root->setProperty("latencySamples",selected&&hostedEffect?hostedEffect->reportedLatencySamples():0);
+    root->setProperty("available",available);
+    root->setProperty("status",!selected?"empty":failed?"failed":available?"ready":hostedEffectMissing?"missing":"unavailable");
+    root->setProperty("error",hostedEffectError);
+    if(includeState)root->setProperty("state",hostedString(aion::encodeHostedStateBase64(state.state)));
+    return value;
+}
+void AionProcessor::setHostedEffectTestFactoryForTest(
+        std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
+        std::vector<aion::HostedPluginIdentity> identities){
+    if(hostedEffect)hostedEffect->setTestFactory(std::move(factory),std::move(identities));
+}
+bool AionProcessor::loadHostedEffectLocked(const aion::HostedPluginIdentity& identity,
+        const std::vector<std::uint8_t>& state,bool applyState,bool bypass,juce::String& error){
+    if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
+    if(!aion::validHostedPluginIdentity(identity)){error="Hosted effect identity is invalid";return false;}
+    std::vector<std::uint8_t> captured;
+    const double sampleRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+    auto runtime=hostedEffect->createRuntime(identity,state,applyState,sampleRate,&captured,error);
+    if(!runtime){if(error.isEmpty())error="Hosted effect unavailable";return false;}
+    aion::HostedEffectState next;
+    next.plugin=identity;
+    next.state=std::move(captured);
+    next.bypass=bypass;
+    if(!aion::validHostedEffectState(next)){error="Hosted effect state is invalid";return false;}
+    hostedEffect->setBypassTarget(bypass);
+    hostedEffect->publish(std::move(runtime));
+    hostedEffectState=std::move(next);
+    hostedEffectError={};
+    hostedEffectMissing=false;
+    return true;
+}
+void AionProcessor::unloadHostedEffectLocked() noexcept {
+    if(hostedEffect){
+        hostedEffect->setBypassTarget(false);
+        hostedEffect->publish(nullptr);
+    }
+    hostedEffectState={};
+    hostedEffectError={};
+    hostedEffectMissing=false;
+}
+bool AionProcessor::hostedEffectRequest(const juce::var& request,juce::DynamicObject& result){
+    const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
+    const auto action=request.getProperty("action",{}).toString();
+    std::lock_guard guard(midiSettingsMutex);
+    if(action=="get"){
+        result.setProperty("hostedEffect",hostedEffectSnapshot(true));
+        return true;
+    }
+    juce::String envelopeError;
+    if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+    if(action=="setState"){
+        if(hostedEffectState.plugin.identifier.empty())return fail("No hosted effect loaded");
+        const auto value=request.getProperty("state",{});
+        if(!value.isString())return fail("Expected hosted effect state");
+        std::vector<std::uint8_t> stateBytes;
+        if(!aion::decodeHostedStateBase64(value.toString().toStdString(),stateBytes))
+            return fail("Hosted effect state is invalid");
+        juce::String reason;
+        if(!loadHostedEffectLocked(hostedEffectState.plugin,stateBytes,!stateBytes.empty(),
+                hostedEffectState.bypass,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted effect state rejected");
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        return true;
+    }
+    if(action=="bypass"){
+        if(hostedEffectState.plugin.identifier.empty())return fail("No hosted effect loaded");
+        const auto value=request.getProperty("bypass",{});
+        if(!value.isBool())return fail("Expected hosted effect bypass flag");
+        const bool bypass=static_cast<bool>(value);
+        if(hostedEffect)hostedEffect->setBypassTarget(bypass);
+        hostedEffectState.bypass=bypass;
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        return true;
+    }
+    if(action=="unload"){
+        unloadHostedEffectLocked();
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        return true;
+    }
+    if(action=="load"){
+        const auto formatValue=request.getProperty("format",{});
+        const auto identifierValue=request.getProperty("identifier",{});
+        if(!formatValue.isString()||!identifierValue.isString())
+            return fail("Expected hosted effect identity");
+        std::int32_t uniqueId=0;
+        if(!parseHostedSignedId(request.getProperty("uniqueId",{}),uniqueId))
+            return fail("Invalid hosted plugin ID");
+        const auto format=formatValue.toString().toStdString();
+        const auto identifier=identifierValue.toString().toStdString();
+        if(!aion::validHostedPluginFormat(format)
+            ||!aion::validHostedUtf8Text(identifier,1,aion::hostedIdentifierBytes))
+            return fail("Invalid hosted plugin identity");
+        if(!hostedEffect)return fail("Hosted effect owner is unavailable");
+        aion::HostedPluginIdentity identity;
+        juce::String reason;
+        if(!hostedEffect->describe(format,identifier,uniqueId,identity,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted effect unavailable");
+        std::vector<std::uint8_t> stateBytes;
+        bool applyState=false;
+        if(const auto* fields=request.getDynamicObject()){
+            if(fields->hasProperty("state")){
+                const auto value=request.getProperty("state",{});
+                if(!value.isString())return fail("Expected hosted effect state");
+                if(!aion::decodeHostedStateBase64(value.toString().toStdString(),stateBytes))
+                    return fail("Hosted effect state is invalid");
+                applyState=!stateBytes.empty();
+            }
+        }
+        if(!loadHostedEffectLocked(identity,stateBytes,applyState,false,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted effect unavailable");
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        return true;
+    }
+    return fail("Unsupported hosted effect action");
+}
+bool AionProcessor::readHostedEffect(const juce::ValueTree& state,
+        aion::HostedEffectState& next,juce::String& reason){
+    return parseHostedEffectStateTree(state,next,reason);
+}
+void AionProcessor::saveHostedEffect(juce::ValueTree& state){
+    state.removeChild(state.getChildWithName("HostedEffectState"),nullptr);
+    state.appendChild(makeHostedEffectStateTree(hostedEffectState),nullptr);
+}
 juce::var AionProcessor::pluginLibrarySnapshot(){
     std::lock_guard guard(midiSettingsMutex);
     auto* root=new juce::DynamicObject();
@@ -1997,6 +2199,12 @@ juce::var AionProcessor::pluginLibrarySnapshot(){
         item->setProperty("uniqueId",static_cast<juce::int64>(entry.plugin.uniqueId));
         item->setProperty("status",juce::String(aion::pluginLibraryStatusName(entry.status)));
         item->setProperty("error",hostedString(entry.error));
+        const bool activeEffect=!entry.instrument&&!hostedEffectState.plugin.identifier.empty()
+            &&entry.plugin.format==hostedEffectState.plugin.format
+            &&entry.plugin.identifier==hostedEffectState.plugin.identifier
+            &&entry.plugin.uniqueId==hostedEffectState.plugin.uniqueId;
+        item->setProperty("activeEffect",activeEffect);
+        item->setProperty("effectBypassed",activeEffect&&hostedEffectState.bypass);
         entries.add(value);
     }
     root->setProperty("entries",entries);
@@ -2121,8 +2329,10 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         aion::HostedPluginIdentity identity;
         bool instrument=false;
         juce::String reason;
-        if(!hostedInstrument->inspect(format,identifier,uniqueId,identity,instrument,reason))
-            return fail(reason.isNotEmpty()?reason:"Hosted plugin unavailable");
+        if(!hostedInstrument->inspect(format,identifier,uniqueId,identity,instrument,reason)){
+            if(!hostedEffect||!hostedEffect->inspect(format,identifier,uniqueId,identity,instrument,reason))
+                return fail(reason.isNotEmpty()?reason:"Hosted plugin unavailable");
+        }
         if(!aion::validHostedPluginIdentity(identity))
             return fail("Hosted plugin identity is invalid");
         if(aion::pluginLibraryIdentityPresent(pluginLibrary,identity))
@@ -2194,8 +2404,31 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         auto* entry=aion::findPluginLibraryEntry(pluginLibrary,key);
         if(!entry)return fail("Unknown plugin key");
         if(!entry->instrument){
-            pluginLibraryStatus="Effect insert runtime is not enabled";
-            return fail("Effect insert runtime is not enabled; effects remain library-only until runtime, state, latency and safety checks pass");
+            juce::String effectError;
+            if(hostedInstrument&&hostedEffect){
+                const auto sourcePath=hostedInstrument->verifiedSourcePath(entry->plugin.format,
+                    entry->plugin.identifier,entry->plugin.uniqueId);
+                if(sourcePath.isNotEmpty())hostedEffect->rememberVerifiedSource(entry->plugin,sourcePath);
+            }
+            if(!loadHostedEffectLocked(entry->plugin,{},false,false,effectError)){
+                const auto error=effectError.isNotEmpty()?effectError:juce::String("Hosted effect unavailable");
+                entry->status=aion::PluginLibraryStatus::failed;
+                const auto errorBytes=error.toStdString();
+                entry->error=errorBytes.size()<=aion::pluginLibraryErrorBytes
+                    &&aion::validHostedUtf8Text(errorBytes,0,aion::pluginLibraryErrorBytes)
+                    ?errorBytes:std::string("Hosted effect unavailable");
+                pluginLibraryStatus=error;
+                result.setProperty("error",pluginLibraryStatus);
+                return false;
+            }
+            entry->status=aion::PluginLibraryStatus::ready;
+            entry->error.clear();
+            pluginLibraryStatus=juce::String("Opened ")+juce::String(entry->reference.text().data(),
+                static_cast<int>(entry->reference.text().size()))+" into INPUT 0 effects";
+            result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+            result.setProperty("key",static_cast<juce::int64>(entry->key));
+            result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+            return true;
         }
         auto* fields=new juce::DynamicObject();
         juce::var loadRequest(fields);
@@ -2225,6 +2458,54 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         result.setProperty("hostedInstrument",loadResultObject.getProperty("hostedInstrument"));
         result.setProperty("key",static_cast<juce::int64>(entry->key));
         result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="bypass"){
+        std::uint64_t key=0;
+        if(!mixerUnsigned(request.getProperty("key",{}),std::numeric_limits<std::uint64_t>::max(),key)
+            ||key==0)return fail("Invalid plugin key");
+        auto* entry=aion::findPluginLibraryEntry(pluginLibrary,key);
+        if(!entry)return fail("Unknown plugin key");
+        if(entry->instrument)return fail("Not a hosted effect");
+        if(hostedEffectState.plugin.identifier.empty()
+            ||entry->plugin.format!=hostedEffectState.plugin.format
+            ||entry->plugin.identifier!=hostedEffectState.plugin.identifier
+            ||entry->plugin.uniqueId!=hostedEffectState.plugin.uniqueId)
+            return fail("Hosted effect is not loaded for this key");
+        const auto value=request.getProperty("bypass",{});
+        if(!value.isBool())return fail("Expected hosted effect bypass flag");
+        const bool bypass=static_cast<bool>(value);
+        if(hostedEffect)hostedEffect->setBypassTarget(bypass);
+        hostedEffectState.bypass=bypass;
+        pluginLibraryStatus=bypass?"Hosted effect bypassed":"Hosted effect enabled";
+        result.setProperty("key",static_cast<juce::int64>(key));
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="unload"){
+        const auto keyValue=request.getProperty("key",{});
+        const bool hasKey=!keyValue.isVoid();
+        std::uint64_t unloadKey=0;
+        if(hasKey){
+            if(!mixerUnsigned(keyValue,std::numeric_limits<std::uint64_t>::max(),unloadKey)
+                ||unloadKey==0)return fail("Invalid plugin key");
+            auto* entry=aion::findPluginLibraryEntry(pluginLibrary,unloadKey);
+            if(!entry)return fail("Unknown plugin key");
+            if(entry->instrument)return fail("Not a hosted effect");
+            if(hostedEffectState.plugin.identifier.empty()
+                ||entry->plugin.format!=hostedEffectState.plugin.format
+                ||entry->plugin.identifier!=hostedEffectState.plugin.identifier
+                ||entry->plugin.uniqueId!=hostedEffectState.plugin.uniqueId)
+                return fail("Hosted effect is not loaded for this key");
+        }else if(hostedEffectState.plugin.identifier.empty()){
+            return fail("No hosted effect loaded");
+        }
+        unloadHostedEffectLocked();
+        pluginLibraryStatus="Hosted effect unloaded";
+        result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        if(hasKey)result.setProperty("key",static_cast<juce::int64>(unloadKey));
         return true;
     }
     return fail("Unsupported plugin library action");
@@ -2289,6 +2570,8 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     meterTimers=std::make_unique<MeterTimers>(); // Empty slots; no host-thread JUCE timer construction.
     hostedInstrument=std::make_unique<aion::HostedInstrumentHost>();
     engine.setHostedInstrumentSource(hostedInstrument.get());
+    hostedEffect=std::make_unique<aion::HostedInstrumentHost>(aion::HostedInstrumentHost::Mode::effect);
+    engine.setHostedEffectSource(hostedEffect.get());
     // Plugin hosts own hardware MIDI routing. Only our Standalone device manager
     // needs OS hotplug notifications; probing here otherwise requires ALSA on WSL.
    #if JucePlugin_Build_Standalone
@@ -2356,6 +2639,8 @@ AionProcessor::~AionProcessor(){
     samplerChooser.reset();samplerChooserLifetime.reset();
     engine.setHostedInstrumentSource(nullptr);
     hostedInstrument.reset();
+    engine.setHostedEffectSource(nullptr);
+    hostedEffect.reset();
 }
 bool AionProcessor::updateMidi(aion::MidiSettings next,const aion::MixerSettings* mixer){
     std::lock_guard guard(midiSettingsMutex);
@@ -6194,6 +6479,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         &&hostedInstrument.plugin.identifier.empty()){
         reason="Project selects a hosted instrument without a persisted plugin identity";return false;
     }
+    aion::HostedEffectState hostedEffect;
+    if(!parseHostedEffectStateTree(state,hostedEffect,reason))return false;
     aion::PluginLibraryState pluginLibrary;
     if(!parsePluginLibraryStateTree(state,pluginLibrary,reason))return false;
     DroneSession restoredDrones;
@@ -6255,7 +6542,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
             ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="HostedInstrumentState"
-            ||type=="PluginLibrary"||type=="DroneState"||type=="SamplerState"||type=="TrackerState"){
+            ||type=="HostedEffectState"||type=="PluginLibrary"||type=="DroneState"||type=="SamplerState"||type=="TrackerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -6298,6 +6585,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->mixer=mixer;
         staged->inputFxLibrary=inputFxLibrary;
         staged->hostedInstrument=hostedInstrument;
+        staged->hostedEffect=hostedEffect;
         staged->pluginLibrary=pluginLibrary;
         staged->drone=restoredDrones;
         staged->sampler=restoredSamplers;
@@ -6817,6 +7105,9 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenCommitFence.store(false,std::memory_order_release);
     projectOpenCommitParameterNormalized.clear();
     projectOpenHostedRuntime.reset();
+    projectOpenHostedEffectRuntime.reset();
+    projectOpenHostedEffectError={};
+    projectOpenHostedEffectMissing=false;
     projectOpenStaged.reset();
     projectOpenInstalled=false;
     projectOpenMessageAdopted=false;
@@ -7087,6 +7378,15 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         hostedInstrument->publish(std::move(projectOpenHostedRuntime));
         std::swap(hostedInstrumentState,staged.hostedInstrument);
         if(!hostedInstrumentError.isEmpty())hostedInstrumentError={};
+        if(hostedEffect){
+            hostedEffect->setBypassTarget(staged.hostedEffect.bypass);
+            hostedEffect->publish(std::move(projectOpenHostedEffectRuntime));
+        }
+        hostedEffectState=staged.hostedEffect;
+        hostedEffectError=projectOpenHostedEffectError;
+        hostedEffectMissing=projectOpenHostedEffectMissing;
+        projectOpenHostedEffectError={};
+        projectOpenHostedEffectMissing=false;
         pluginLibrary=std::move(staged.pluginLibrary);
         pluginLibraryStatus={};
         const auto droneChainRevision=droneSession.chainRevision;
@@ -7253,6 +7553,9 @@ void AionProcessor::serviceProjectOpen(){
         }
         projectOpenStaged=std::move(job->openStaged);
         projectOpenHostedRuntime.reset();
+        projectOpenHostedEffectRuntime.reset();
+        projectOpenHostedEffectError={};
+        projectOpenHostedEffectMissing=false;
         // Normalize and validate every resource the post-commit message adoption
         // will touch. These checks must pass BEFORE the audio transaction so no
         // fallible state work remains after PCM/FX become audible.
@@ -7404,6 +7707,19 @@ void AionProcessor::serviceProjectOpen(){
             if(!projectOpenHostedRuntime){
                 abortProjectOpen("Project open failed: hosted instrument is unavailable");
                 return;
+            }
+        }
+        projectOpenHostedEffectRuntime.reset();
+        projectOpenHostedEffectError={};
+        projectOpenHostedEffectMissing=false;
+        if(!projectOpenStaged->hostedEffect.plugin.identifier.empty()&&hostedEffect){
+            juce::String effectError;
+            projectOpenHostedEffectRuntime=hostedEffect->createRuntime(
+                projectOpenStaged->hostedEffect.plugin,projectOpenStaged->hostedEffect.state,
+                !projectOpenStaged->hostedEffect.state.empty(),job->sampleRate,nullptr,effectError);
+            if(!projectOpenHostedEffectRuntime){
+                projectOpenHostedEffectMissing=true;
+                projectOpenHostedEffectError=effectError.isNotEmpty()?effectError:juce::String("Hosted effect is unavailable");
             }
         }
         // From here through adoption, ordinary mutation commands are refused at
@@ -8253,6 +8569,12 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // Reprepare the off-audio hosted instrument at the stopped lifecycle
      // boundary. Failure latches its runtime failed so audio stays silent.
      { juce::String hostedError; if(!hostedInstrument->prepare(rate,hostedError))hostedInstrumentError=hostedError; }
+     {
+         juce::String effectError;
+         if(!hostedEffect||!hostedEffect->prepare(rate,effectError)){
+             if(effectError.isNotEmpty())hostedEffectError=effectError;
+         }else if(!hostedEffectMissing)hostedEffectError={};
+     }
      // prepare rebuilds every D ring from the published state, so an unfinished
      // live replacement is retired with it instead of committing into the new
      // generation. Deferred restore work belongs to the old ring/graph generation too.
@@ -8508,6 +8830,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     state.appendChild(makeMixerStateTree(mixerSettings,inputFxLibrary),nullptr);
     state.removeChild(state.getChildWithName("HostedInstrumentState"),nullptr);
     state.appendChild(makeHostedInstrumentStateTree(hostedInstrumentState),nullptr);
+    saveHostedEffect(state);
     savePluginLibrary(state);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
@@ -8540,6 +8863,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!parseHostedInstrumentStateTree(state,restoredHosted,hostedReason))return;
         if(restoredMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
             &&restoredHosted.plugin.identifier.empty())return;
+        aion::HostedEffectState restoredHostedEffect;
+        juce::String hostedEffectReason;
+        if(!parseHostedEffectStateTree(state,restoredHostedEffect,hostedEffectReason))return;
         aion::PluginLibraryState restoredPluginLibrary;
         juce::String pluginLibraryReason;
         if(!parsePluginLibraryStateTree(state,restoredPluginLibrary,pluginLibraryReason))return;
@@ -8563,6 +8889,20 @@ void AionProcessor::setStateInformation(const void* data, int size) {
                     !restoredHosted.state.empty(),hostedRate,nullptr,hostedError);
                 if(!preparedHosted)return;
             }
+            std::unique_ptr<aion::HostedRuntime> preparedHostedEffect;
+            juce::String preparedHostedEffectError;
+            bool preparedHostedEffectMissing=false;
+            if(!restoredHostedEffect.plugin.identifier.empty()&&hostedEffect){
+                const double hostedRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+                preparedHostedEffect=hostedEffect->createRuntime(restoredHostedEffect.plugin,
+                    restoredHostedEffect.state,!restoredHostedEffect.state.empty(),hostedRate,nullptr,
+                    preparedHostedEffectError);
+                if(!preparedHostedEffect){
+                    preparedHostedEffectMissing=true;
+                    if(preparedHostedEffectError.isEmpty())
+                        preparedHostedEffectError="Hosted effect is unavailable";
+                }
+            }
             next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
@@ -8577,6 +8917,13 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             hostedInstrument->publish(std::move(preparedHosted));
             hostedInstrumentState=restoredHosted;
             hostedInstrumentError={};
+            if(hostedEffect){
+                hostedEffect->setBypassTarget(restoredHostedEffect.bypass);
+                hostedEffect->publish(std::move(preparedHostedEffect));
+            }
+            hostedEffectState=restoredHostedEffect;
+            hostedEffectError=preparedHostedEffectError;
+            hostedEffectMissing=preparedHostedEffectMissing;
             pluginLibrary=std::move(restoredPluginLibrary);
             pluginLibraryStatus={};
             const auto droneChainRevision=droneSession.chainRevision;
@@ -8679,6 +9026,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status"||action=="save";
     if(operation=="mixer")return action=="presets";
     if(operation=="hostedInstrument")return action=="formats"||action=="discover"||action=="get";
+    if(operation=="hostedEffect")return action=="get";
     if(operation=="pluginLibrary")return action=="get"||action=="list";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
@@ -8864,6 +9212,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;libraryCopy=inputFxLibrary;}
             result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,effectiveInputAvailable()));
             result->setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
+            result->setProperty("hostedEffect",hostedEffectSnapshot(false));
             result->setProperty("pluginLibrary",pluginLibrarySnapshot());
             result->setProperty("inputMeter",meterReadingValue(latest.inputMeter));
             result->setProperty("recordMeter",meterReadingValue(latest.recordMeter));
@@ -10280,6 +10629,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
     } else if(operation == "hostedInstrument") {
         if(!hostedInstrumentRequest(request,*result))return reply;
+        result->setProperty("ok",true);
+    } else if(operation == "hostedEffect") {
+        if(!hostedEffectRequest(request,*result))return reply;
         result->setProperty("ok",true);
     } else if(operation == "pluginLibrary") {
         if(!pluginLibraryRequest(request,*result))return reply;

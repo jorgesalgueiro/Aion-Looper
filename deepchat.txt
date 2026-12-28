@@ -1,8 +1,10 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert runtime from the verified plugin library
-ACTIVE ASSIGNMENT: Implement one real hosted effect insert for InputId 0 through the existing shared native command/state/audio path: opening a verified library effect loads it into InputId 0's regular effect chain with real audio processing, bypass that preserves instance state, atomic rollback on failure, honest latency reporting, and project/state restore.
+FEATURE IDENTITY: InputId 0 ordered hosted-effect chain placements with durable per-placement IDs and shared chain presets
+ACTIVE ASSIGNMENT: Extend the accepted single InputId 0 hosted effect insert into ordered multi-placement hosted chains using the owner-approved bracketed library references and the existing regular input FX and chain-preset UI/state path. Reuse core/PluginChain.h resolution, keep bounded off-audio create/prepare/retire with independent per-placement opaque state, bypass and missing-plugin retention, and preserve legacy chains, saved projects and the direct path when no hosted placements exist. Do not add D6 latency compensation, redesign UI or load plugins during polls. Stop at one focused candidate for deterministic validation and fresh independent audio/state/concurrency audit.
 ACCEPTANCE CHECKLIST:
-- Real 64/128 PCM checks for InputId 0 processed WET versus unprocessed DRY, bypass, unload/remove and failed-load rollback
-- Exact saved state and project restore of effect identity, opaque state, bypass and missing-plugin retention with legacy compatibility
-- Shared UI/CLI open/bypass/remove paths keep generation/expiry fencing, no plugin loading during polling and honest effect/instrument status
-- Focused Windows/Linux regressions, real WebView2 smoke with owned cleanup and fresh independent audio/state/concurrency audit
+- Duplicate occurrences of the same library reference produce independent hosted instances with durable placement IDs across reorder, bypass, removal, project reopen and missing-plugin restore.
+- Bracket chain edits resolve aliases on the message thread and reject malformed, expired or stale requests atomically without loading plugins during snapshots or polls.
+- Processed WET order matches native plus hosted placement order before fader/pan, DRY remains unprocessed, bypass is click-free and state-preserving, and the direct path is unchanged for empty hosted chains.
+- Chain presets and full presets or projects persist order, placement bindings and opaque state with legacy compatibility, and CLI commands share the same generation/expiry-fenced owner path.
+- Add focused 64/128 audio/state/CLI checks with zero callback new/delete or locks, retain failures honestly and report physical plugin/device/listening limits.
+- Fresh independent audio/state/concurrency audit accepts the candidate and confirms no protected owner/private path is staged before guarded commit and push.

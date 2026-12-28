@@ -237,9 +237,14 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     trackerPlayback->beginBlock(frame,loops);
     inputMixer.begin();
     if(hostedInstrumentSource)hostedInstrumentSource->beginBlock();
+    if(hostedEffectSource)hostedEffectSource->beginBlock();
     const bool hostedInput=inputMixer.usesHostedInstrument();
     int hostedChunkStart=0,hostedChunkEnd=0;
     bool hostedValid=false;
+    const bool chunkedInput=hostedEffectSource!=nullptr&&hostedEffectSource->hasActiveEffect();
+    int effectChunkBase=0,effectChunkEnd=0;
+    bool effectChunkSourceValid=false;
+    const InputTapSample* effectChunkTaps=nullptr;
     serviceAfxInstall();
     serviceArpPreparations();
     serviceDelayEdits();
@@ -391,7 +396,39 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(nonRealtime)loops.completeOfflineEdits();
         serviceAfxValues(frame);
         float left=0.0f,right=0.0f;
-        if(hostedInput){
+        if(chunkedInput){
+            if(i>=effectChunkEnd){
+                effectChunkBase=i;
+                const int chunk=std::min(frames-i,hostedBlockFrames);
+                if(hostedInput){
+                    effectChunkSourceValid=hostedInstrumentSource!=nullptr
+                        &&hostedInstrumentSource->render(hostedLeft.data(),hostedRight.data(),chunk,
+                            midiEvents.data(),midiEvents.size(),static_cast<std::uint32_t>(i));
+                    if(!effectChunkSourceValid){
+                        for(int n=0;n<chunk;++n){
+                            hostedLeft[static_cast<std::size_t>(n)]=0.0f;
+                            hostedRight[static_cast<std::size_t>(n)]=0.0f;
+                        }
+                    }
+                }else{
+                    effectChunkSourceValid=true;
+                    for(int n=0;n<chunk;++n){
+                        const int sample=i+n;
+                        const auto index=static_cast<std::size_t>(n);
+                        const float channelLeft=count>0&&channels[0]&&std::isfinite(channels[0][sample])?channels[0][sample]:0.0f;
+                        const float channelRight=count>1&&channels[1]&&std::isfinite(channels[1][sample])?channels[1][sample]:channelLeft;
+                        hostedLeft[index]=channelLeft;
+                        hostedRight[index]=channelRight;
+                    }
+                }
+                effectChunkTaps=inputMixer.processChunk(hostedLeft.data(),hostedRight.data(),
+                    chunk,hostedEffectSource);
+                effectChunkEnd=i+chunk;
+            }
+            const auto index=static_cast<std::size_t>(i-effectChunkBase);
+            left=effectChunkSourceValid&&std::isfinite(hostedLeft[index])?hostedLeft[index]:0.0f;
+            right=effectChunkSourceValid&&std::isfinite(hostedRight[index])?hostedRight[index]:0.0f;
+        }else if(hostedInput){
             if(i>=hostedChunkEnd){
                 hostedChunkStart=i;
                 const int chunk=std::min(frames-i,hostedBlockFrames);
@@ -410,7 +447,9 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
             right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
         }
         inputPeak = std::max(inputPeak, std::max(std::abs(left), std::abs(right)));
-        const auto taps = inputMixer.process(left,right);
+        const InputTapSample taps = chunkedInput&&effectChunkTaps
+            ? effectChunkTaps[static_cast<std::size_t>(i-effectChunkBase)]
+            : inputMixer.process(left,right);
         liveInput->push(left,right);
         // Armed-loop capture uses the strip's explicit DRY/WET tap (default
         // WET): after source/trim/FX, before fader/pan/mute/solo/monitor.
@@ -537,6 +576,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     }
     (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,trackerPlayback->view(),lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts,inputMixer.view(),inputMixer.inputMeterReading(),inputMixer.recordMeterReading()});
     if(hostedInstrumentSource)hostedInstrumentSource->endBlock();
+    if(hostedEffectSource)hostedEffectSource->endBlock();
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

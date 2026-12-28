@@ -158,4 +158,34 @@ public:
     // Publishes the previous instance for off-audio retirement after the callback.
     virtual void endBlock() noexcept=0;
 };
+inline constexpr std::uint32_t hostedEffectStateVersion=1;
+struct HostedEffectState {
+    HostedPluginIdentity plugin{};
+    std::vector<std::uint8_t> state;
+    bool bypass=false;
+};
+inline bool emptyHostedEffectState(const HostedEffectState& settings) noexcept {
+    return settings.plugin.format.empty()&&settings.plugin.identifier.empty()
+        &&settings.plugin.name.empty()&&settings.plugin.manufacturer.empty()
+        &&settings.plugin.pluginVersion.empty()&&settings.plugin.uniqueId==0
+        &&settings.state.empty()&&!settings.bypass;
+}
+inline bool validHostedEffectState(const HostedEffectState& settings) noexcept {
+    if(emptyHostedEffectState(settings))return true;
+    if(!validHostedPluginIdentity(settings.plugin))return false;
+    return settings.state.size()<=hostedInstrumentStateMaxBytes;
+}
+// Audio-owner boundary for the InputId 0 hosted effect insert. The effect is
+// processed in place on the post-trim/native-FX WET stream before fader/pan.
+class HostedEffectSource {
+public:
+    virtual ~HostedEffectSource()=default;
+    virtual void beginBlock() noexcept=0;
+    // True when an active runtime exists for this callback (bypassed or not).
+    virtual bool hasActiveEffect() const noexcept=0;
+    // Processes one WET chunk in place; false leaves the supplied dry WET
+    // stream untouched (bypass, unavailable or failed). Never allocates.
+    virtual bool render(float* left,float* right,int frames) noexcept=0;
+    virtual void endBlock() noexcept=0;
+};
 } // namespace aion

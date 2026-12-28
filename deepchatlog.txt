@@ -22324,3 +22324,77 @@ OUTCOME: Repaired tests/CliDiscoveryTests.py mock mailbox responder: bounded ret
 CHANGED FILES: tests/CliDiscoveryTests.py only.
 EVIDENCE: build/agent-automation/runs/fix-cli-discovery-20261228/cli-discovery-20261228T162030596449Z-2d093b46.log plus 3 repeat logs (13 tests OK each).
 REMAINING: Deterministic full validation gate (incl. Linux isolated gate/UI suites), independent audit.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert runtime from the verified plugin library
+ACTIVE ASSIGNMENT: Implement one real hosted effect insert for InputId 0 through the existing shared native command/state/audio path: opening a verified library effect loads it into InputId 0's regular effect chain with real audio processing, bypass that preserves instance state, atomic rollback on failure, honest latency reporting, and project/state restore.
+ACCEPTANCE CHECKLIST:
+- Real 64/128 PCM checks for InputId 0 processed WET versus unprocessed DRY, bypass, unload/remove and failed-load rollback
+- Exact saved state and project restore of effect identity, opaque state, bypass and missing-plugin retention with legacy compatibility
+- Shared UI/CLI open/bypass/remove paths keep generation/expiry fencing, no plugin loading during polling and honest effect/instrument status
+- Focused Windows/Linux regressions, real WebView2 smoke with owned cleanup and fresh independent audio/state/concurrency auditTASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert runtime from the verified plugin library
+STATUS: candidate handoff (working tree on d71592b; audit/acceptance/push pending)
+OUTCOME: Added HostedEffectState v1 and effect-mode HostedInstrumentHost (state-preserving bypass, plugin latency reporting, real WET processing after trim/native FX), atomic open/setState/load rollback, shared pluginLibrary open/bypass/unload plus hostedEffect CLI, UI bypass/unload controls, exact host/project restore with missing-plugin retention and legacy compatibility.
+CHANGED: source/core/{HostedInstrument.h,InputMixer.h,Engine.h,Engine.cpp}; source/plugin/{HostedInstrumentHost.h,Processor.h,Processor.cpp}; resources/native/looper.js; tools/aion.py; docs/{CLI.md,SIGNAL_CHAIN_MIGRATION.md}; tests/{HostedInstrumentTests.cpp,PluginLibraryUi.cjs,CliDiscoveryTests.py}.
+LOCAL EVIDENCE (passing): build/agent-automation/runs/dev-hosted-effect-build/hosted-effect-64-*.log and hosted-effect-128-*.log (last 1815), project-save-64, cli-discovery; FrontendTests/FxNavigationTests/JS+Python syntax.
+REMAINING: coordinator deterministic build/validation, Linux 64/128 regressions, native-ui-smoke WebView2, independent audio/state/concurrency audit. Physical plugin binaries, devices and listening unverified.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert metadata accuracy across pending runtime handoff and combined hosted-source regression coverage
+ACTIVE ASSIGNMENT: Repair the stale active-runtime metadata reported by the new hosted-effect snapshot and add the missing deterministic regressions. Evidence: tests/HostedInstrumentTests.cpp:550-570 only checks status after f.pump, tests/HostedInstrumentTests.cpp:411-423 opens only from empty so pending fallback masks active priority, source/plugin/HostedInstrumentHost.h:78-115 prefers active in activeFailed/reportedLatencySamples, and source/plugin/Processor.cpp:2037-2055 emits latency even when selected is false. Smallest reproducer: after gainFailProcess=true and f.pump(block) marks the active runtime failed, issue hostedEffect setState with a valid gain state and assert the immediate reply without pumping has ok=true, hostedEffect.status=ready, available=true and stateBytes matching. Also assert the immediate reply for replacing an active effect reports the new runtime latency and for unload reports selected=false, status=empty and latencySamples=0 before any processBlock. Required fix: make snapshot metadata follow the newly published pending non-clear runtime (and zero latency when no effect is selected) without altering audio-thread ownership, beginBlock swap semantics or existing audio results. Also add one 64/128 native PCM test in tests/HostedInstrumentTests.cpp combining InputId 0 sourceMode hostedInstrument with an active hosted effect insert so source/core/Engine.cpp:403-412 is exercised, verifying DRY stays raw, WET/stems carry instrument audio through the effect and output is nonzero and bounded.
+ACCEPTANCE CHECKLIST:
+- Immediate hostedEffect snapshots report ready/available for successful failed-plugin recovery and replacement and empty with latencySamples 0 after unload before any processBlock, with the reproducer failing on current code.
+- Hosted instrument source plus active hosted effect renders real 64/128 PCM through the Engine chunked hostedInput path with exact DRY/WET/stem behavior.
+- Existing hosted effect 64/128, host/project state restore, missing retention, CLI discovery and frontend/navigation tests pass with zero callback allocations.
+- Fresh independent audio/state/concurrency audit accepts the repaired diff and confirms no protected owner/private path is staged.TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert metadata accuracy across pending runtime handoff and combined hosted-source regression coverage
+ACTIVE ASSIGNMENT: none (candidate ready for deterministic validation/audit)
+STATUS: candidate handoff
+Author/date: coding agent, 2026-12-28.
+Source checkpoint: current working tree (baseline d71592bfac80e16dd442423354c589545da56580 plus candidate changes).
+
+OUTCOME
+- HostedInstrumentHost metadata (activeFailed/hasRuntime/reportedLatencySamples) now follows the newly published pending non-clear runtime and treats a pending clear as empty; hostedEffectSnapshot reports zero latency when no effect is selected.
+- Audio-thread active ownership, beginBlock swap semantics and existing PCM paths unchanged.
+- Added in tests/HostedInstrumentTests.cpp: immediate failed-effect recovery snapshot assertions (ok/ready/available/stateBytes/exact state), immediate active-effect replacement latency, immediate unload selected=false/status=empty/latencySamples=0 before processBlock; and one 64/128 combined InputId 0 hosted-instrument source plus active hosted-effect insert PCM test (DRY raw, WET/stems through effect, nonzero bounded output).
+
+CHANGED FILES
+source/plugin/HostedInstrumentHost.h
+source/plugin/Processor.cpp
+tests/HostedInstrumentTests.cpp
+
+LOCAL EVIDENCE (direct checks, passing)
+build/agent-automation/direct-checks/hosted-metadata-fix-build-20261228.log
+build/agent-automation/direct-checks/hosted-metadata-fix-64-20261228.log
+build/agent-automation/direct-checks/hosted-metadata-fix-128-20261228.log
+(Pre-fix code path would report active failed/stale active latency and fail the new immediate assertions; not separately rebuilt.)
+
+REMAINING
+Coordinator incremental build and mapped regression matrix (hosted effect 64/128, state restore, missing retention, CLI discovery, frontend/navigation, zero callback allocations), fresh independent audio/state/concurrency audit, guarded publish. No protected/private files staged; no listening/device/OS-dialog claims.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert metadata accuracy across pending runtime handoff and combined hosted-source regression coverage
+ACTIVE ASSIGNMENT: none (candidate ready for deterministic validation/audit)
+STATUS: candidate handoff
+Author/date: coding agent, 2026-12-28. Source checkpoint: current working tree (baseline d71592bfac80e16dd442423354c589545da56580 plus candidate changes).
+
+OUTCOME
+HostedInstrumentHost metadata (activeFailed/hasRuntime/reportedLatencySamples) follows newly published pending non-clear runtime and treats pending clear as empty; hostedEffectSnapshot reports zero latency when no effect selected. Audio-thread active ownership, beginBlock swap and PCM unchanged.
+Added tests/HostedInstrumentTests.cpp assertions: immediate failed-recovery ready/available/stateBytes/exact state, immediate replacement latency, immediate unload selected=false/empty/latency 0 before processBlock; 64/128 combined InputId 0 hosted-instrument source plus active effect insert PCM (DRY raw, WET/stems through effect, nonzero bounded output).
+
+CHANGED: source/plugin/HostedInstrumentHost.h, source/plugin/Processor.cpp, tests/HostedInstrumentTests.cpp.
+PASS EVIDENCE: build/agent-automation/direct-checks/hosted-metadata-fix-{build,64,128}-20261228.log
+Pre-fix active-priority logic would fail new immediate assertions (not separately rebuilt).
+REMAINING: coordinator build/mapped regressions (hosted effect 64/128, state restore, missing retention, CLI discovery, frontend/navigation, zero callback allocations), independent audit, guarded publish. No protected/private files staged.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 hosted VST3/LV2 effect insert metadata accuracy across pending runtime handoff and combined hosted-source regression coverage
+ACTIVE ASSIGNMENT: none (candidate ready for deterministic validation/audit)
+STATUS: candidate handoff
+Author/date: coding agent, 2026-12-28. Source checkpoint: working tree on baseline d71592bfac80e16dd442423354c589545da56580.
+
+OUTCOME
+HostedInstrumentHost metadata (activeFailed/hasRuntime/reportedLatencySamples) follows newly published pending non-clear runtime and treats pending clear as empty; hostedEffectSnapshot reports zero latency when no effect selected. Audio-thread active ownership, beginBlock swap and PCM unchanged.
+Added tests/HostedInstrumentTests.cpp assertions: immediate failed-recovery ready/available/stateBytes/exact state, immediate replacement latency, immediate unload selected=false/empty/latency 0 before processBlock; 64/128 combined InputId 0 hosted-instrument source plus active effect insert PCM (DRY raw, WET/stems through effect, nonzero bounded output).
+
+CHANGED: source/plugin/HostedInstrumentHost.h, source/plugin/Processor.cpp, tests/HostedInstrumentTests.cpp.
+PASS EVIDENCE: build/agent-automation/direct-checks/hosted-metadata-fix-{build,64,128}-20261228.log
+Pre-fix active-priority logic fails these immediate assertions (not separately rebuilt).
+REMAINING: coordinator build/mapped regressions (hosted effect 64/128, state restore, missing retention, CLI discovery, frontend/navigation, zero callback allocations), independent audit, guarded publish. No protected/private files staged.

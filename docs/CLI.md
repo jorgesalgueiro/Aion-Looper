@@ -1209,10 +1209,21 @@ instruments and effects as distinct types.
 `rename` changes only the display reference; `remove` deletes only that entry
 and never reuses its key. Instruments retain the existing InputId 0 hosted
 instrument load path (`open` switches the strip source atomically). Effects
-remain library-only: `open` rejects honestly until effect runtime, state,
-latency and safety gates are accepted. Bracket chain syntax and library
-resolvers live in `core/PluginChain.h` as control-thread groundwork; live
-external inserts are gated and legacy/`.afx` chains remain unchanged.
+load into one real InputId 0 WET effect insert (`open`): the effect processes
+the post-trim/native-FX WET path before fader/pan/meter/master and leaves DRY
+unprocessed. `bypass` toggles the insert without recreating the plugin or losing
+its internal/opaque state; `unload` removes the insert while keeping the library
+entry. Loading is atomic: a failed create/prepare/state load leaves the previous
+insert identity, opaque state, bypass, instance and PCM untouched. `status`
+reports `empty`, `ready`, `failed`, `missing` or `unavailable` honestly;
+`latencySamples` is the plugin's reported latency, not a compensation claim
+(aligned dry/wet PDC remains future work). Missing plugins on host/project
+restore retain identity, opaque state and bypass with visible `missing` status
+and the unprocessed WET path instead of substituting another effect. Legacy
+states without `HostedEffectState`, and all existing MixerState versions, load
+unchanged. Bracket chain syntax and library resolvers live in
+`core/PluginChain.h` as control-thread groundwork; legacy/`.afx` chains remain
+unchanged.
 
 ```sh
 python tools/aion.py plugins list
@@ -1220,13 +1231,31 @@ python tools/aion.py plugins scan --path "C:/Program Files/Common Files/VST3"
 python tools/aion.py plugins add --reference C1 --format VST3 --identifier "C:/Plugins/Comp.vst3" --unique-id 1234567
 python tools/aion.py plugins rename --key 1 --reference C1
 python tools/aion.py plugins open --key 2
+python tools/aion.py plugins bypass --key 2
+python tools/aion.py plugins bypass --key 2 --off
+python tools/aion.py plugins unload --key 2
 python tools/aion.py plugins remove --key 1
 ```
 
 Snapshots expose `pluginLibrary.entries` with reference, name, format, type,
-status, error and stable key; `hostedInstrument` remains the active InputId 0
-instrument snapshot. Plugin state and project files persist the library entries
-and keys; restored entries return honestly as `unscanned` until a fresh scan.
+status, error, stable key and active-effect flags; `hostedInstrument` remains
+the active InputId 0 instrument snapshot and `hostedEffect` exposes the insert
+identity, status, bypass, state byte count and reported `latencySamples`.
+`hosted-effect` shares the same generation/expiry-fenced insert owner:
+
+```sh
+python tools/aion.py hosted-effect get
+python tools/aion.py hosted-effect bypass
+python tools/aion.py hosted-effect bypass --off
+python tools/aion.py hosted-effect set-state --state "AQIDBAU="
+python tools/aion.py hosted-effect unload
+```
+
+Opaque state is captured when a runtime is created by open, setState, host
+state restore or project open (same live-recapture boundary as the hosted
+instrument). Plugin library entries/keys and `HostedEffectState` version 1
+persist in host and project state; restored library entries return honestly as
+`unscanned` until a fresh scan. Polling snapshots never scans or loads plugins.
 
 ### Native sampler FX chains and chain presets
 

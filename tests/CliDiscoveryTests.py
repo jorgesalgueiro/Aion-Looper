@@ -449,6 +449,59 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertEqual(calls[1]['action'], 'set')
                 self.assertEqual(calls[1]['sourceMode'], 'hosted-instrument')
 
+    def test_hosted_effect_commands_use_shared_generation_and_expiry_fence(self):
+        calls = []
+        base_snapshot = {'ok': True, 'generation': 62, 'hostedEffect': {
+            'selected': False, 'format': '', 'identifier': '', 'uniqueId': 0,
+            'stateBytes': 0, 'bypass': False, 'latencySamples': 0, 'status': 'empty'}}
+
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return base_snapshot
+            if request.get('action') == 'bypass' and request.get('bypass') is True:
+                return {'ok': True, **request, 'hostedEffect': {**base_snapshot['hostedEffect'], 'selected': True, 'bypass': True}}
+            if request.get('action') == 'setState' and request.get('state') == 'bad!':
+                return {'ok': False, 'error': 'Hosted effect state is invalid'}
+            return {'ok': True, **request, 'hostedEffect': base_snapshot['hostedEffect']}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                calls.clear()
+                got = API.main(['--root', directory, '--instance', 'healthy', 'hosted-effect', 'get'])
+                self.assertTrue(got['ok'], got)
+                self.assertEqual(calls, [{'operation': 'hostedEffect', 'action': 'get'}])
+
+                for command, expected in (
+                        (['hosted-effect', 'bypass'],
+                         {'action': 'bypass', 'bypass': True}),
+                        (['hosted-effect', 'bypass', '--off'],
+                         {'action': 'bypass', 'bypass': False}),
+                        (['hosted-effect', 'unload'], {'action': 'unload'}),
+                        (['hosted-effect', 'set-state', '--state', 'BAUG'],
+                         {'action': 'setState', 'state': 'BAUG'})):
+                    calls.clear()
+                    result = API.main(['--root', directory, '--instance', 'healthy', *command])
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0], {'operation': 'snapshot'})
+                    request = calls[1]
+                    self.assertEqual(request['operation'], 'hostedEffect')
+                    self.assertEqual(request['generation'], 62)
+                    self.assertIsInstance(request['expiresAt'], int)
+                    self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                    for key, value in expected.items():
+                        self.assertEqual(request[key], value)
+
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'hosted-effect', 'set-state', '--state', 'bad!'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(refused['error'], 'Hosted effect state is invalid')
+                self.assertEqual(len(calls), 2)
+
     def test_plugin_library_commands_use_shared_generation_and_expiry_fence(self):
         calls = []
         snapshot = {'ok': True, 'generation': 73,
@@ -493,6 +546,11 @@ class CliDiscoveryTests(unittest.TestCase):
                      {'action': 'rename', 'key': 4, 'reference': 'EQ1'}),
                     (['plugins', 'remove', '--key', '5'], {'action': 'remove', 'key': 5}),
                     (['plugins', 'open', '--key', '6'], {'action': 'open', 'key': 6}),
+                    (['plugins', 'bypass', '--key', '7'],
+                     {'action': 'bypass', 'key': 7, 'bypass': True}),
+                    (['plugins', 'bypass', '--key', '7', '--off'],
+                     {'action': 'bypass', 'key': 7, 'bypass': False}),
+                    (['plugins', 'unload', '--key', '8'], {'action': 'unload', 'key': 8}),
                 )
                 for command, expected in commands:
                     calls.clear()

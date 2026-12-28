@@ -308,6 +308,7 @@ public:
     void publishSamplerFx(const SamplerBank::FxBank& settings) noexcept {samplers->publishFx(settings);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     void setHostedInstrumentSource(HostedInstrumentSource* source) noexcept { hostedInstrumentSource=source; }
+    void setHostedEffectSource(HostedEffectSource* source) noexcept { hostedEffectSource=source; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
     void setAutoPlay(bool enabled) noexcept { loops.setAutoPlay(enabled); }
@@ -917,6 +918,7 @@ private:
     std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> sourceRetirements{};
     InputMixer inputMixer;
     HostedInstrumentSource* hostedInstrumentSource=nullptr;
+    HostedEffectSource* hostedEffectSource=nullptr;
     static constexpr int hostedBlockFrames=4096;
     std::array<float,hostedBlockFrames> hostedLeft{},hostedRight{};
     float monitorLoopGate=1.0f;

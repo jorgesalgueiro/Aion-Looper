@@ -97,9 +97,9 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const fxEntry=await addRow('UI Lib Effect','fx1');
   assert(!fxEntry.instrument&&fxEntry.type==='effect'&&fxEntry.status==='ready'&&fxEntry.key!==instEntry.key,'effect library entry distinct from instrument');
   await wait(`document.getElementById('native-plugin-row-${instEntry.key}')?.dataset.type==='instrument'&&document.getElementById('native-plugin-row-${fxEntry.key}')?.dataset.type==='effect'`,'library rows rendered with types');
-  const rowState=await evaluate(`(()=>{const read=key=>{const row=document.getElementById('native-plugin-row-'+key),status=document.getElementById('native-plugin-entry-status-'+key),open=document.getElementById('native-plugin-open-'+key);return {text:row?.textContent,status:status?.textContent,statusValue:row?.dataset.status,openDisabled:!!open?.disabled,openTitle:open?.title||'',openLabel:open?.getAttribute('aria-label')||'',ref:document.getElementById('native-plugin-reference-'+key)?.value};};return {inst:read(${instEntry.key}),fx:read(${fxEntry.key})};})()`);
-  assert(rowState.inst.ref==='C1'&&rowState.inst.status==='READY'&&!rowState.inst.openDisabled,'instrument row shows reference/name/format/type/status and enabled OPEN: '+JSON.stringify(rowState));
-  assert(rowState.fx.ref==='FX1'&&rowState.fx.status==='READY'&&rowState.fx.openDisabled&&rowState.fx.openTitle.includes('Effect insert runtime is not enabled'),'effect row is distinct, honest and gated: '+JSON.stringify(rowState));
+  const rowState=await evaluate(`(()=>{const read=key=>{const row=document.getElementById('native-plugin-row-'+key),status=document.getElementById('native-plugin-entry-status-'+key),open=document.getElementById('native-plugin-open-'+key),bypass=document.getElementById('native-plugin-bypass-'+key),unload=document.getElementById('native-plugin-unload-'+key);return {text:row?.textContent,status:status?.textContent,statusValue:row?.dataset.status,openDisabled:!!open?.disabled,openTitle:open?.title||'',openLabel:open?.getAttribute('aria-label')||'',bypassHidden:!!bypass?.hidden,bypassDisabled:!!bypass?.disabled,unloadHidden:!!unload?.hidden,unloadDisabled:!!unload?.disabled,ref:document.getElementById('native-plugin-reference-'+key)?.value};};return {inst:read(${instEntry.key}),fx:read(${fxEntry.key})};})()`);
+  assert(rowState.inst.ref==='C1'&&rowState.inst.status==='READY'&&!rowState.inst.openDisabled&&rowState.inst.bypassHidden&&rowState.inst.unloadHidden,'instrument row shows reference/name/format/type/status and enabled OPEN with no effect controls: '+JSON.stringify(rowState));
+  assert(rowState.fx.ref==='FX1'&&rowState.fx.status==='READY'&&!rowState.fx.openDisabled&&rowState.fx.openTitle.includes('effect insert')&&!rowState.fx.bypassHidden&&rowState.fx.bypassDisabled&&!rowState.fx.unloadHidden&&rowState.fx.unloadDisabled,'effect row enables OPEN and exposes disabled bypass/unload until loaded: '+JSON.stringify(rowState));
   // Rename preserves stable key/identity; invalid rename rolls back the field.
   await edit(`#native-plugin-reference-${instEntry.key}`,'syn1','input');
   await evaluate(`document.getElementById('native-plugin-rename-${instEntry.key}').click()`);
@@ -122,6 +122,17 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.equal(afterOpen.mixer.inputs[0].sourceMode,beforeOpen.mixer.inputs[0].sourceMode,'failed open preserves input source mode');
   assert.equal(afterOpen.generation,beforeOpen.generation,'failed open preserves audio generation');
   await wait(`document.getElementById('native-plugin-row-${instEntry.key}')?.dataset.status==='failed'&&document.getElementById('native-plugin-entry-status-${instEntry.key}')?.textContent==='FAILED'`,'failed status displayed honestly');
+  // Effect OPEN uses the real hosted effect insert path. This metadata-only
+  // fixture has no binary, so it must fail honestly with no insert/source trick.
+  const beforeEffectOpen=await snapshot();
+  await evaluate(`document.getElementById('native-plugin-open-${fxEntry.key}').click()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const e=s.pluginLibrary.entries.find(x=>x.key===${fxEntry.key});return e?.status==='failed'&&!!e.error;})()`,'missing effect binary open fails honestly');
+  const afterEffectOpen=await snapshot();
+  assert(!afterEffectOpen.hostedEffect?.selected,'failed effect open never fakes a loaded insert');
+  assert(!afterEffectOpen.hostedInstrument?.selected,'failed effect open never selects the instrument path');
+  assert.equal(afterEffectOpen.generation,beforeEffectOpen.generation,'failed effect open preserves audio generation');
+  assert.equal(afterEffectOpen.mixer.inputs[0].sourceMode,beforeEffectOpen.mixer.inputs[0].sourceMode,'failed effect open preserves input source');
+  await wait(`document.getElementById('native-plugin-row-${fxEntry.key}')?.dataset.status==='failed'&&document.getElementById('native-plugin-entry-status-${fxEntry.key}')?.textContent==='FAILED'&&document.getElementById('native-plugin-bypass-${fxEntry.key}')?.disabled&&document.getElementById('native-plugin-unload-${fxEntry.key}')?.disabled`,'failed effect row keeps bypass/unload disabled honestly');
   // Remove entries through real buttons, leaving the shared library clean.
   for(const key of [fxEntry.key,instEntry.key]){
    await evaluate(`document.getElementById('native-plugin-remove-${key}').click()`);
@@ -129,7 +140,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   }
   const finalState=await snapshot();
   assert.deepEqual(finalState.pluginLibrary.entries.map(e=>Number(e.key)),preexisting,'UI test removes only its own library entries');
-  console.log('PASS: actual WebView2 Inputs & Plugins workspace preserves InputId 0 strips/FX/audio across sub-tabs and runs real LV2 library scan/add/rename/remove with distinct honest instrument/effect OPEN handling');
+  console.log('PASS: actual WebView2 Inputs & Plugins workspace preserves InputId 0 strips/FX/audio across sub-tabs and runs real LV2 library scan/add/rename/remove with distinct honest instrument/effect OPEN and bypass/unload control handling');
  }finally{
   try{fs.rmSync(fixtureRoot,{recursive:true,force:true});}catch{}
   ws.close();

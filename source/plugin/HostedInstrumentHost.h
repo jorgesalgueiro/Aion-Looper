@@ -25,14 +25,16 @@ struct HostedRuntime {
     alignas(64) std::atomic<HostedRuntime*> nextRetired{nullptr};
     double sampleRate=48000.0;
     int capacity=blockCapacity;
+    std::atomic<int> latencySamples{0};
     HostedRuntime(){midi.ensureSize(8192);}
     HostedRuntime(const HostedRuntime&)=delete;
     HostedRuntime& operator=(const HostedRuntime&)=delete;
 };
-class HostedInstrumentHost final : public HostedInstrumentSource {
+class HostedInstrumentHost final : public HostedInstrumentSource, public HostedEffectSource {
 public:
+    enum class Mode : std::uint8_t {instrument=0,effect=1};
     using TestFactory=std::function<std::unique_ptr<juce::AudioPluginInstance>(const HostedPluginIdentity&,juce::String&)>;
-    HostedInstrumentHost(){
+    explicit HostedInstrumentHost(Mode hostMode=Mode::instrument) : mode(hostMode) {
         testFactory=nullptr;
     }
     ~HostedInstrumentHost() override {
@@ -73,15 +75,44 @@ public:
         beforePendingSwapHook=hook;
         beforePendingSwapHookContext=context;
     }
+    // Metadata reflects the newly published pending handoff even before the
+    // next audio block swaps it into the active slot. An explicit clear marker
+    // already means the runtime is gone for message-thread snapshots.
+    const HostedRuntime* metadataRuntime() const noexcept {
+        const HostedRuntime* waiting=pending.load(std::memory_order_acquire);
+        if(waiting)return isPendingClear(waiting)?nullptr:waiting;
+        return active.load(std::memory_order_acquire);
+    }
     bool activeFailed() const noexcept {
-        auto* runtime=active.load(std::memory_order_acquire);
-        if(runtime&&runtime->failed.load(std::memory_order_relaxed))return true;
-        runtime=pending.load(std::memory_order_acquire);
-        return runtime&&!isPendingClear(runtime)&&runtime->failed.load(std::memory_order_relaxed);
+        const auto* runtime=metadataRuntime();
+        return runtime&&runtime->failed.load(std::memory_order_relaxed);
     }
     bool hasRuntime() const noexcept {
-        const auto* waiting=pending.load(std::memory_order_acquire);
-        return active.load(std::memory_order_acquire)!=nullptr||(waiting&&!isPendingClear(waiting));
+        return metadataRuntime()!=nullptr;
+    }
+    bool hasActiveEffect() const noexcept override {return active.load(std::memory_order_acquire)!=nullptr;}
+    void setBypassTarget(bool bypass) noexcept {bypassTarget.store(bypass,std::memory_order_release);}
+    bool bypassTargetValue() const noexcept {return bypassTarget.load(std::memory_order_acquire);}
+    juce::String verifiedSourcePath(const std::string& format,const std::string& identifier,
+                                    std::int32_t uniqueId) const {
+        const auto* source=verifiedSourceFor(format,identifier,uniqueId);
+        return source?source->path:juce::String{};
+    }
+    void rememberVerifiedSource(const HostedPluginIdentity& identity,const juce::String& path){
+        if(!validHostedPluginIdentity(identity)||path.isEmpty())return;
+        for(auto& source:verifiedSources){
+            if(source.format==identity.format&&source.identifier==identity.identifier
+                &&source.uniqueId==identity.uniqueId){source.path=path;return;}
+        }
+        VerifiedSource source;
+        source.format=identity.format;source.identifier=identity.identifier;
+        source.uniqueId=identity.uniqueId;source.path=path;
+        source.instrument=mode==Mode::instrument;
+        verifiedSources.push_back(std::move(source));
+    }
+    int reportedLatencySamples() const noexcept {
+        const auto* runtime=metadataRuntime();
+        return runtime?std::max(0,runtime->latencySamples.load(std::memory_order_relaxed)):0;
     }
     // Defined in Processor.cpp where the pinned headless JUCE VST3/LV2 format
     // implementations are compiled with the hosting flags enabled.
@@ -120,14 +151,20 @@ public:
             if(!description)continue;
             if(description->uniqueId!=uniqueId)continue;
             foundAny=true;
-            if(!description->isInstrument&&!(verified&&verified->instrument)){
+            const bool instrument=description->isInstrument||(verified&&verified->instrument);
+            if(mode==Mode::instrument&&!instrument){
                 error="Hosted plugin is not an instrument";return false;
+            }
+            if(mode==Mode::effect&&instrument){
+                error="Hosted plugin is not an effect";return false;
             }
             result=identityFromDescription(*description);
             if(!validHostedPluginIdentity(result)){error="Hosted plugin identity is invalid";return false;}
             return true;
         }
-        error=foundAny?"Hosted plugin is not an instrument":"Hosted instrument unavailable";
+        if(foundAny){
+            error=mode==Mode::instrument?"Hosted plugin is not an instrument":"Hosted plugin is not an effect";
+        }else error=mode==Mode::instrument?"Hosted instrument unavailable":"Hosted effect unavailable";
         return false;
     }
     // Verify a discovered plugin identity on the message thread without creating
@@ -142,7 +179,7 @@ public:
         instrument=false;
         for(const auto& identity:testIdentities){
             if(identity.format==format&&identity.identifier==identifier&&identity.uniqueId==uniqueId){
-                result=identity;instrument=true;return true;
+                result=identity;instrument=mode==Mode::instrument;return true;
             }
         }
         auto pluginFormat=makeFormat(format);
@@ -279,8 +316,9 @@ public:
     std::unique_ptr<HostedRuntime> createRuntime(const HostedPluginIdentity& identity,
             const std::vector<std::uint8_t>& state,bool applyState,double sampleRate,
             std::vector<std::uint8_t>* capturedState,juce::String& error) {
+        const bool effect=mode==Mode::effect;
         if(!validHostedPluginIdentity(identity)||state.size()>hostedInstrumentStateMaxBytes){
-            error="Hosted instrument identity or state is invalid";return {};
+            error=effect?"Hosted effect identity or state is invalid":"Hosted instrument identity or state is invalid";return {};
         }
         const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
         std::unique_ptr<juce::AudioPluginInstance> instance;
@@ -291,7 +329,7 @@ public:
                 for(const auto& candidate:testIdentities)
                     if(candidate.format==identity.format&&candidate.identifier==identity.identifier
                         &&candidate.uniqueId==identity.uniqueId){knownTest=true;canonical=candidate;break;}
-                if(!knownTest){error="Hosted instrument unavailable";return {};}
+                if(!knownTest){error=effect?"Hosted effect unavailable":"Hosted instrument unavailable";return {};}
                 instance=testFactory(canonical,error);
             }else{
                 HostedPluginIdentity described;
@@ -316,25 +354,35 @@ public:
                         match=description;break;
                     }
                 }
-                if(!match||(!match->isInstrument&&!(verified&&verified->instrument))){
-                    error="Hosted instrument unavailable";return {};
+                const bool matchesMode=match&&(effect
+                    ?(!match->isInstrument&&!(verified&&verified->instrument))
+                    :(match->isInstrument||(verified&&verified->instrument)));
+                if(!matchesMode){
+                    error=effect?"Hosted effect unavailable":"Hosted instrument unavailable";return {};
                 }
                 instance=format->createInstanceFromDescription(*match,rate,HostedRuntime::blockCapacity,error);
             }
         }catch(const std::exception& exception){error=exception.what();return {};}
-        catch(...){error="Hosted instrument load failed";return {};}
-        if(!instance){if(error.isEmpty())error="Hosted instrument unavailable";return {};}
+        catch(...){error=effect?"Hosted effect load failed":"Hosted instrument load failed";return {};}
+        if(!instance){if(error.isEmpty())error=effect?"Hosted effect unavailable":"Hosted instrument unavailable";return {};}
         try{
-            if(instance->getTotalNumOutputChannels()<2){
-                error="Hosted instrument must provide stereo output";return {};
+            if(effect){
+                if(instance->getTotalNumInputChannels()<2||instance->getTotalNumOutputChannels()<2){
+                    error="Hosted effect must provide stereo input and output";return {};
+                }
+                instance->setPlayConfigDetails(2,2,rate,HostedRuntime::blockCapacity);
+            }else{
+                if(instance->getTotalNumOutputChannels()<2){
+                    error="Hosted instrument must provide stereo output";return {};
+                }
+                instance->setPlayConfigDetails(0,2,rate,HostedRuntime::blockCapacity);
             }
-            instance->setPlayConfigDetails(0,2,rate,HostedRuntime::blockCapacity);
             if(applyState&&!state.empty())
                 instance->setStateInformation(state.data(),static_cast<int>(state.size()));
             instance->prepareToPlay(rate,HostedRuntime::blockCapacity);
             instance->reset();
         }catch(const std::exception& exception){error=exception.what();return {};}
-        catch(...){error="Hosted instrument prepare failed";return {};}
+        catch(...){error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";return {};}
         if(capturedState){
             try{
                 juce::MemoryBlock block;
@@ -345,30 +393,34 @@ public:
                 const auto* data=static_cast<const std::uint8_t*>(block.getData());
                 capturedState->assign(data,data+block.getSize());
             }catch(const std::exception& exception){error=exception.what();return {};}
-            catch(...){error="Hosted instrument state capture failed";return {};}
+            catch(...){error=effect?"Hosted effect state capture failed":"Hosted instrument state capture failed";return {};}
         }
         auto runtime=std::make_unique<HostedRuntime>();
         runtime->instance=std::move(instance);
         runtime->identity=canonical;
         runtime->sampleRate=rate;
         runtime->capacity=HostedRuntime::blockCapacity;
+        try{runtime->latencySamples.store(std::max(0,runtime->instance->getLatencySamples()),std::memory_order_relaxed);}catch(...){runtime->latencySamples.store(0,std::memory_order_relaxed);}
         return runtime;
     }
     // Called only at the stopped prepare boundary.
     bool prepare(double sampleRate,juce::String& error) {
         error={};
+        const bool effect=mode==Mode::effect;
         const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
         preparedRate=rate;
+        bypassRampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
+        bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
         HostedRuntime* pendingRuntime=pending.exchange(nullptr,std::memory_order_acq_rel);
         if(pendingRuntime&&!isPendingClear(pendingRuntime)){
-            if(!reprepare(*pendingRuntime,rate))error="Hosted instrument prepare failed";
+            if(!reprepare(*pendingRuntime,rate))error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";
             pending.store(pendingRuntime,std::memory_order_release);
         }else if(pendingRuntime){
             pending.store(pendingRuntime,std::memory_order_release);
         }
         HostedRuntime* activeRuntime=active.load(std::memory_order_acquire);
         if(activeRuntime&&!reprepare(*activeRuntime,rate)&&error.isEmpty())
-            error="Hosted instrument prepare failed";
+            error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";
         drainRetired();
         return error.isEmpty();
     }
@@ -385,6 +437,7 @@ public:
         HostedRuntime* next=isPendingClear(incoming)?nullptr:incoming;
         HostedRuntime* previous=active.exchange(next,std::memory_order_acq_rel);
         if(previous)pushRetired(previous);
+        if(next)bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
     }
     bool render(float* left,float* right,int frames,const MidiEvent* events,std::size_t eventCount,
                 std::uint32_t frameOffset) noexcept override {
@@ -419,6 +472,50 @@ public:
             return false;
         }
     }
+    bool render(float* left,float* right,int frames) noexcept override {
+        if(mode!=Mode::effect||!left||!right||frames<=0||frames>HostedRuntime::blockCapacity)return false;
+        HostedRuntime* runtime=active.load(std::memory_order_acquire);
+        if(!runtime||runtime->failed.load(std::memory_order_relaxed))return false;
+        const bool bypass=bypassTarget.load(std::memory_order_acquire);
+        if(bypass&&bypassMix<=0.0f)return false;
+        for(int i=0;i<frames;++i){
+            effectDryLeft[static_cast<std::size_t>(i)]=left[i];
+            effectDryRight[static_cast<std::size_t>(i)]=right[i];
+        }
+        try{
+            auto& midi=runtime->midi;
+            midi.clear();
+            float* channels[2]{left,right};
+            juce::AudioBuffer<float> buffer(channels,2,frames);
+            runtime->instance->processBlock(buffer,midi);
+            if(!bypass&&bypassMix>=1.0f){
+                for(int i=0;i<frames;++i){
+                    if(!std::isfinite(left[i]))left[i]=effectDryLeft[static_cast<std::size_t>(i)];
+                    if(!std::isfinite(right[i]))right[i]=effectDryRight[static_cast<std::size_t>(i)];
+                }
+                return true;
+            }
+            const float step=bypassRampStep>0.0f?bypassRampStep:1.0f;
+            for(int i=0;i<frames;++i){
+                if(bypass)bypassMix=std::max(0.0f,bypassMix-step);
+                else bypassMix=std::min(1.0f,bypassMix+step);
+                const float dryLeft=effectDryLeft[static_cast<std::size_t>(i)];
+                const float dryRight=effectDryRight[static_cast<std::size_t>(i)];
+                const float wetLeft=std::isfinite(left[i])?left[i]:dryLeft;
+                const float wetRight=std::isfinite(right[i])?right[i]:dryRight;
+                left[i]=dryLeft+(wetLeft-dryLeft)*bypassMix;
+                right[i]=dryRight+(wetRight-dryRight)*bypassMix;
+            }
+            return true;
+        }catch(...){
+            runtime->failed.store(true,std::memory_order_release);
+            for(int i=0;i<frames;++i){
+                left[i]=effectDryLeft[static_cast<std::size_t>(i)];
+                right[i]=effectDryRight[static_cast<std::size_t>(i)];
+            }
+            return false;
+        }
+    }
     void endBlock() noexcept override {}
 private:
     struct VerifiedSource {
@@ -445,10 +542,11 @@ private:
         if(runtime.failed.load(std::memory_order_relaxed))return false;
         try{
             runtime.instance->releaseResources();
-            runtime.instance->setPlayConfigDetails(0,2,rate,HostedRuntime::blockCapacity);
+            runtime.instance->setPlayConfigDetails(mode==Mode::effect?2:0,2,rate,HostedRuntime::blockCapacity);
             runtime.instance->prepareToPlay(rate,HostedRuntime::blockCapacity);
             runtime.instance->reset();
             runtime.sampleRate=rate;
+            runtime.latencySamples.store(std::max(0,runtime.instance->getLatencySamples()),std::memory_order_relaxed);
             return true;
         }catch(...){
             runtime.failed.store(true,std::memory_order_release);
@@ -506,6 +604,10 @@ private:
         }
         return true;
     }
+    Mode mode=Mode::instrument;
+    std::atomic<bool> bypassTarget{false};
+    float bypassMix=1.0f,bypassRampStep=1.0f/960.0f;
+    std::array<float,HostedRuntime::blockCapacity> effectDryLeft{},effectDryRight{};
     std::atomic<HostedRuntime*> pending{nullptr};
     std::atomic<HostedRuntime*> active{nullptr};
     TestBeforePendingSwapHook beforePendingSwapHook=nullptr;

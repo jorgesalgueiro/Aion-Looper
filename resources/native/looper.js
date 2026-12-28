@@ -146,7 +146,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
   <label>SCAN PATH <input id="native-plugin-scan-path" type="text" maxlength="1024" placeholder="Optional folder or plugin file (default VST3/LV2 locations)" aria-label="Optional plugin scan folder"></label>
   <button type="button" class="small" id="native-plugin-scan">SCAN</button>
  </div>
- <p id="native-plugins-status" role="status" aria-live="polite">Plugins ready. SCAN reads installed VST3/LV2 plugin metadata; OPEN uses the existing hosted InputId 0 instrument loader.</p>
+ <p id="native-plugins-status" role="status" aria-live="polite">Plugins ready. SCAN reads installed VST3/LV2 plugin metadata; OPEN loads an instrument as InputId 0 source or an effect into InputId 0 WET effects.</p>
  <p id="native-plugins-active" style="font-size:11px;color:#4fd;">INPUT 0 SOURCE: hardware input</p>
  <div class="plugin-section"><div class="plugin-section-title">PLUGIN LIBRARY</div><div id="native-plugin-library" class="plugin-library"></div></div>
  <div class="plugin-section"><div class="plugin-section-title">SCAN RESULTS <label>REFERENCE <input id="native-plugin-add-reference" type="text" maxlength="16" placeholder="e.g. C1" aria-label="Reference for a newly added plugin"></label></div><div id="native-plugin-scan-results" class="plugin-scan-results"></div></div>
@@ -2257,6 +2257,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(snapshot){
                     if(reply.pluginLibrary)snapshot.pluginLibrary=reply.pluginLibrary;
                     if(reply.hostedInstrument)snapshot.hostedInstrument=reply.hostedInstrument;
+                    if(reply.hostedEffect)snapshot.hostedEffect=reply.hostedEffect;
                 }
                 return reply;
             }catch(e){notify(e.message);setPluginStatus(e.message);return null;}
@@ -2296,12 +2297,20 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const open=document.createElement('button');
                 open.type='button';open.className='small';open.id=`native-plugin-open-${entry.key}`;open.textContent='OPEN';
                 open.addEventListener('click',()=>openPlugin(entry.key));
+                const bypass=document.createElement('button');
+                bypass.type='button';bypass.className='small';bypass.id=`native-plugin-bypass-${entry.key}`;bypass.textContent='BYPASS';
+                bypass.hidden=true;
+                bypass.addEventListener('click',()=>bypassPlugin(entry.key));
+                const unload=document.createElement('button');
+                unload.type='button';unload.className='small';unload.id=`native-plugin-unload-${entry.key}`;unload.textContent='UNLOAD';
+                unload.hidden=true;
+                unload.addEventListener('click',()=>unloadPlugin(entry.key));
                 const remove=document.createElement('button');
                 remove.type='button';remove.className='small';remove.id=`native-plugin-remove-${entry.key}`;remove.textContent='REMOVE';
                 remove.addEventListener('click',()=>removePlugin(entry.key));
-                row.append(refLabel,rename,name,format,type,status,active,open,remove);
+                row.append(refLabel,rename,name,format,type,status,active,open,bypass,unload,remove);
                 pluginLibraryEl.append(row);
-                pluginRows.set(String(entry.key),{row,refInput,rename,name,format,type,status,active,open,remove});
+                pluginRows.set(String(entry.key),{row,refInput,rename,name,format,type,status,active,open,bypass,unload,remove});
             }
         }
         function renderPluginScanResults(){
@@ -2380,11 +2389,26 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(reply)setPluginStatus(`Removed ${entry.reference} from the plugin library`);
             refresh();
         }
+        async function bypassPlugin(key){
+            const entry=pluginEntryByKey(key);if(!entry||entry.instrument)return;
+            const effect=snapshot?.hostedEffect;
+            if(!effect?.selected)return;
+            const reply=await sendPluginLibrary({action:'bypass',key:Number(key),bypass:!effect.bypass});
+            if(reply)setPluginStatus(`${reply.hostedEffect?.bypass?'Bypassed':'Enabled'} ${entry.reference} on INPUT 0`);
+            refresh();
+        }
+        async function unloadPlugin(key){
+            const entry=pluginEntryByKey(key);if(!entry||entry.instrument)return;
+            const reply=await sendPluginLibrary({action:'unload',key:Number(key)});
+            if(reply)setPluginStatus(`Unloaded ${entry.reference} from INPUT 0`);
+            refresh();
+        }
         async function openPlugin(key){
             const entry=pluginEntryByKey(key);if(!entry)return;
-            if(!entry.instrument){notify('Effect insert runtime is not enabled; effects are library-only for now');return;}
             const reply=await sendPluginLibrary({action:'open',key:Number(key)});
-            if(reply)setPluginStatus(`Opened ${entry.reference} — ${entry.name} as INPUT 0 source`);
+            if(reply)setPluginStatus(entry.instrument
+                ?`Opened ${entry.reference} — ${entry.name} as INPUT 0 source`
+                :`Loaded ${entry.reference} — ${entry.name} into INPUT 0 effects`);
             refresh();
         }
         pluginScanButton?.addEventListener('click',scanPlugins);
@@ -2400,14 +2424,21 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(pluginScanPath)pluginScanPath.disabled=pluginBusy;
             if(pluginAddReference)pluginAddReference.disabled=!canMutate;
             ensurePluginRows(entries);
-            const hosted=s.hostedInstrument;
+            const hosted=s.hostedInstrument,hostedEffect=s.hostedEffect;
             for(const entry of entries){
                 const item=pluginRows.get(String(entry.key));if(!item)continue;
-                const active=!!hosted?.selected&&hosted.format===entry.format
+                const activeInstrument=!!hosted?.selected&&hosted.format===entry.format
                     &&hosted.identifier===entry.identifier&&Number(hosted.uniqueId)===Number(entry.uniqueId);
+                const activeEffect=!entry.instrument&&!!hostedEffect?.selected
+                    &&hostedEffect.format===entry.format
+                    &&hostedEffect.identifier===entry.identifier
+                    &&Number(hostedEffect.uniqueId)===Number(entry.uniqueId);
+                const active=activeInstrument||activeEffect;
                 item.row.dataset.format=String(entry.format||'');
                 item.row.dataset.type=String(entry.type||(entry.instrument?'instrument':'effect'));
                 item.row.dataset.status=String(entry.status||'unscanned');
+                item.row.dataset.effectActive=activeEffect?'true':'false';
+                item.row.dataset.effectBypassed=activeEffect&&hostedEffect.bypass?'true':'false';
                 if(document.activeElement!==item.refInput&&item.refInput.value!==String(entry.reference||''))
                     item.refInput.value=String(entry.reference||'');
                 item.refInput.disabled=!canMutate;
@@ -2428,18 +2459,36 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(item.status.title!==errorText)item.status.title=errorText;
                 const statusLabel=`Plugin ${entry.reference} ${typeText.toLowerCase()} status ${statusText}${errorText?`: ${errorText}`:''}`;
                 if(item.status.getAttribute('aria-label')!==statusLabel)item.status.setAttribute('aria-label',statusLabel);
+                const activeText=activeEffect?'INPUT 0 EFFECT':'INPUT 0 ACTIVE';
+                if(item.active.textContent!==activeText)item.active.textContent=activeText;
                 item.active.hidden=!active;
                 item.row.classList.toggle('plugin-active',active);
                 item.row.classList.toggle('plugin-effect',!entry.instrument);
                 item.rename.disabled=!canMutate;
                 item.remove.disabled=!canMutate;
-                item.open.disabled=!canMutate||!entry.instrument;
+                item.open.disabled=!canMutate;
                 const openTitle=entry.instrument
                     ?'Open as INPUT 0 hosted instrument source (existing load path)'
-                    :'Effect insert runtime is not enabled; effects are library-only for now';
+                    :'Load as a real hosted effect insert on INPUT 0 WET path';
                 if(item.open.title!==openTitle)item.open.title=openTitle;
-                const openLabel=`Open plugin ${entry.reference}${entry.instrument?'':' (effect inserts gated)'}`;
+                const openLabel=`Open plugin ${entry.reference}${entry.instrument?'':' (effect insert)'}`;
                 if(item.open.getAttribute('aria-label')!==openLabel)item.open.setAttribute('aria-label',openLabel);
+                item.bypass.hidden=entry.instrument;
+                item.unload.hidden=entry.instrument;
+                const effectControlEnabled=canMutate&&activeEffect;
+                item.bypass.disabled=!effectControlEnabled;
+                item.unload.disabled=!effectControlEnabled;
+                const bypassText=activeEffect&&hostedEffect?.bypass?'UNBYPASS':'BYPASS';
+                if(item.bypass.textContent!==bypassText)item.bypass.textContent=bypassText;
+                item.bypass.setAttribute('aria-pressed',String(!!activeEffect&&!!hostedEffect?.bypass));
+                const bypassTitle=activeEffect?`Toggle bypass for ${entry.reference} on INPUT 0`:'Load this effect into INPUT 0 before bypass';
+                if(item.bypass.title!==bypassTitle)item.bypass.title=bypassTitle;
+                const bypassLabel=`${activeEffect&&hostedEffect?.bypass?'Unbypass':'Bypass'} effect ${entry.reference}`;
+                if(item.bypass.getAttribute('aria-label')!==bypassLabel)item.bypass.setAttribute('aria-label',bypassLabel);
+                const unloadTitle=activeEffect?`Unload ${entry.reference} from INPUT 0 effects`:'Load this effect into INPUT 0 before unloading';
+                if(item.unload.title!==unloadTitle)item.unload.title=unloadTitle;
+                const unloadLabel=`Unload effect ${entry.reference} from INPUT 0`;
+                if(item.unload.getAttribute('aria-label')!==unloadLabel)item.unload.setAttribute('aria-label',unloadLabel);
                 const removeLabel=`Remove plugin ${entry.reference}`;
                 if(item.remove.getAttribute('aria-label')!==removeLabel)item.remove.setAttribute('aria-label',removeLabel);
                 const renameLabel=`Rename plugin ${entry.reference}`;
@@ -2449,9 +2498,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             }
             renderPluginScanResults();
             for(const add of pluginScanButtons)add.disabled=!canMutate;
-            const activeText=hosted?.selected
+            const sourceText=hosted?.selected
                 ?`INPUT 0 SOURCE: hosted ${hosted.format||''} ${hosted.name||hosted.identifier||''} | status ${String(hosted.status||'unavailable').toUpperCase()}`
                 :'INPUT 0 SOURCE: hardware input (STEREO/MONO)';
+            const effectText=hostedEffect?.selected
+                ?` | INPUT 0 EFFECT: ${hostedEffect.format||''} ${hostedEffect.name||hostedEffect.identifier||''} | status ${String(hostedEffect.status||'unavailable').toUpperCase()}${hostedEffect.bypass?' | BYPASSED':''}${Number(hostedEffect.latencySamples||0)>0?` | latency ${Number(hostedEffect.latencySamples)} samples`:''}`
+                :' | INPUT 0 EFFECT: none';
+            const activeText=sourceText+effectText;
             if(pluginActiveLine&&pluginActiveLine.textContent!==activeText)pluginActiveLine.textContent=activeText;
             if(pluginStatusLine&&pluginStatusLine.textContent!==pluginStatusText)pluginStatusLine.textContent=pluginStatusText;
             const hostedOption=inputSource?.querySelector?.('option[value="hosted-instrument"]');

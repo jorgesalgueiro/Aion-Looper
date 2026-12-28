@@ -1053,6 +1053,15 @@ def main(argv=None):
     hosted_state = hosted_commands.add_parser('set-state', help='Apply opaque plugin state atomically to the loaded plugin')
     hosted_state.add_argument('--state', required=True)
     hosted_commands.add_parser('unload', help='Unload the hosted instrument and return InputId 0 to hardware input')
+    hosted_effect = commands.add_parser('hosted-effect', help='InputId 0 hosted VST3/LV2 effect insert owner')
+    hosted_effect_commands = hosted_effect.add_subparsers(dest='hosted_effect_action', required=True)
+    hosted_effect_commands.add_parser('get', help='Read hosted effect identity, state, bypass, status and latency')
+    hosted_effect_bypass = hosted_effect_commands.add_parser('bypass', help='Set the hosted effect bypass flag')
+    hosted_effect_bypass.add_argument('--off', dest='bypass', action='store_false', default=True,
+                                      help='Unbypass the hosted effect')
+    hosted_effect_commands.add_parser('unload', help='Unload the hosted effect insert from InputId 0')
+    hosted_effect_state = hosted_effect_commands.add_parser('set-state', help='Apply opaque plugin state to the hosted effect')
+    hosted_effect_state.add_argument('--state', required=True)
     plugins = commands.add_parser('plugins', help='Verified VST3/LV2 plugin library (instruments and effects)')
     plugins_commands = plugins.add_subparsers(dest='plugins_action', required=True)
     plugins_commands.add_parser('list', help='List library entries with reference, name, format, type and status')
@@ -1069,8 +1078,14 @@ def main(argv=None):
     plugins_rename = plugins_commands.add_parser('rename', help='Rename one library reference preserving its key/identity')
     plugins_rename.add_argument('--key', type=int, required=True)
     plugins_rename.add_argument('--reference', required=True)
-    plugins_open = plugins_commands.add_parser('open', help='Open a verified library instrument as InputId 0 source')
+    plugins_open = plugins_commands.add_parser('open', help='Open a verified library instrument as InputId 0 source or effect as InputId 0 WET insert')
     plugins_open.add_argument('--key', type=int, required=True)
+    plugins_bypass = plugins_commands.add_parser('bypass', help='Bypass or enable a loaded library effect insert')
+    plugins_bypass.add_argument('--key', type=int, required=True)
+    plugins_bypass.add_argument('--off', dest='bypass', action='store_false', default=True,
+                                help='Unbypass the loaded effect insert')
+    plugins_unload = plugins_commands.add_parser('unload', help='Unload a loaded library effect insert from InputId 0')
+    plugins_unload.add_argument('--key', type=int, required=True)
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1635,6 +1650,22 @@ def main(argv=None):
                     request['state'] = args.state
             elif action == 'set-state':
                 request['state'] = args.state
+    elif args.command == 'hosted-effect':
+        action = args.hosted_effect_action
+        if action == 'get':
+            request = {'operation': 'hostedEffect', 'action': 'get'}
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'hostedEffect',
+                       'action': {'set-state': 'setState'}.get(action, action),
+                       'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+            if action == 'bypass':
+                request['bypass'] = bool(args.bypass)
+            elif action == 'set-state':
+                request['state'] = args.state
     elif args.command == 'plugins':
         action = args.plugins_action
         if action == 'list':
@@ -1651,8 +1682,11 @@ def main(argv=None):
             elif action == 'add':
                 request.update(reference=args.reference, format=args.format,
                                identifier=args.identifier, uniqueId=args.unique_id)
-            elif action == 'remove' or action == 'open':
+            elif action in ('remove', 'open', 'unload'):
                 request['key'] = args.key
+            elif action == 'bypass':
+                request['key'] = args.key
+                request['bypass'] = bool(args.bypass)
             elif action == 'rename':
                 request['key'] = args.key
                 request['reference'] = args.reference

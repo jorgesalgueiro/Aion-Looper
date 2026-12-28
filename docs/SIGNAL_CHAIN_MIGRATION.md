@@ -52,6 +52,16 @@ and LIVE bypass. Preserve track names and the existing input restrictions.
    64/128 checks and independent audio, state and concurrency review before
    guarded publication. Parsing alone does not establish hosted effect support.
 
+Current delivered slice (28 December 2026): one real InputId 0 hosted effect
+insert is wired through the shared pluginLibrary/hostedEffect owner and WET
+processing path. Verified library effects open atomically, process post-trim/
+native-FX WET before fader/pan/meter/master, bypass click-free while preserving
+instance state, report plugin latency honestly and restore identity/opaque
+state/bypass with missing-plugin retention. Bracket chain placement, duplicate
+placements, chain-order IDs, PDC alignment and external VST3/LV2 binaries /
+physical audio remain future work; deterministic native tests use an in-process
+JUCE effect fixture.
+
 Software-preview acceptance complete for ported Q/C, 10 November 2026.
 `QCATFODBVKZG` is a default, never a fixed path. Product A stays disabled;
 full-chain/release acceptance and the separate platform/device limits below remain.

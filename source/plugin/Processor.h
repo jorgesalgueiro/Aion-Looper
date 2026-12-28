@@ -577,6 +577,9 @@ public:
     void setHostedInstrumentTestFactoryForTest(
         std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
         std::vector<aion::HostedPluginIdentity> identities={});
+    void setHostedEffectTestFactoryForTest(
+        std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
+        std::vector<aion::HostedPluginIdentity> identities={});
     void setSamplerPickerPathForTest(const juce::String& path) {samplerPickerPathForTest=path;}
     void setSamplerPickerBeforeLockHookForTest(std::function<void()> hook) {samplerPickerBeforeLockHook=std::move(hook);}
     void setSamplerFxAfterDelayStageHookForTest(std::function<void()> hook) {samplerFxAfterDelayStageHook=std::move(hook);}
@@ -625,10 +628,21 @@ private:
     aion::HostedInstrumentState hostedInstrumentState; // Message-owned identity/state; never on audio callback.
     juce::String hostedInstrumentError; // Last message-owned load/restore error; never audio.
     std::unique_ptr<aion::HostedInstrumentHost> hostedInstrument; // JUCE instances; audio only begins/renders/ends.
+    aion::HostedEffectState hostedEffectState; // Message-owned InputId 0 hosted WET insert; never audio.
+    juce::String hostedEffectError; // Last message-owned effect load/restore/availability error.
+    bool hostedEffectMissing=false; // Saved effect identity/state retained but plugin unavailable.
+    std::unique_ptr<aion::HostedInstrumentHost> hostedEffect; // Effect-mode JUCE host; audio begins/renders/ends.
     aion::PluginLibraryState pluginLibrary; // Message-owned verified plugin library; never on audio callback.
     juce::String pluginLibraryStatus; // Last message-owned library/scan/load feedback; never audio.
     juce::var hostedInstrumentSnapshot(bool includeState);
+    juce::var hostedEffectSnapshot(bool includeState);
     juce::var pluginLibrarySnapshot();
+    bool hostedEffectRequest(const juce::var&,juce::DynamicObject&);
+    bool loadHostedEffectLocked(const aion::HostedPluginIdentity&,const std::vector<std::uint8_t>&,
+        bool applyState,bool bypass,juce::String&);
+    void unloadHostedEffectLocked() noexcept;
+    void saveHostedEffect(juce::ValueTree&);
+    static bool readHostedEffect(const juce::ValueTree&,aion::HostedEffectState&,juce::String&);
     bool hostedInstrumentRequest(const juce::var&,juce::DynamicObject&);
     bool pluginLibraryRequest(const juce::var&,juce::DynamicObject&);
     bool hostedInstrumentEnvelope(const juce::var&,juce::String&);
@@ -815,6 +829,9 @@ private:
     // APVTS/MIDI/FX/name mutation happens before the core install is accepted.
     std::unique_ptr<ProjectOpenStaged> projectOpenStaged;
     std::unique_ptr<aion::HostedRuntime> projectOpenHostedRuntime;
+    std::unique_ptr<aion::HostedRuntime> projectOpenHostedEffectRuntime;
+    juce::String projectOpenHostedEffectError;
+    bool projectOpenHostedEffectMissing=false;
     std::uint32_t projectOpenBankRequest=0;
     bool projectOpenBankSubmitted=false,projectOpenBankDrain=false;
     bool projectOpenInstalled=false;
@@ -1653,6 +1670,7 @@ public:
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
         aion::HostedInstrumentState hostedInstrument{};
+        aion::HostedEffectState hostedEffect{};
         aion::PluginLibraryState pluginLibrary{};
         DroneSession drone{};
         SamplerSession sampler{};

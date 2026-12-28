@@ -12,6 +12,7 @@
 #include "core/Griz.h"
 #include "core/Reverb.h"
 #include "core/ReverbImpulse.h"
+#include "core/HostedInstrument.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -43,6 +44,7 @@ inline constexpr DriveKind inputFuzzKind=DriveKind::fuzz;
 inline DriveValues inputDriveDefaults() noexcept {return driveDefaults(inputDriveKind).values;}
 inline DriveValues inputFuzzDefaults() noexcept {return driveDefaults(inputFuzzKind).values;}
 inline constexpr std::size_t inputFxCapacity=4;
+inline constexpr int inputFxChunkCapacity=4096;
 // Fixed native:reverb contract: convolution engine only, existing six controls
 // and frozen convolution preset names/values; no engine selector or kind field.
 inline constexpr std::uint32_t inputReverbSeed(std::size_t slot) noexcept {
@@ -587,6 +589,90 @@ public:
         syncFx();
     }
     InputTapSample process(float left,float right) noexcept {
+        Stereo dry{},wet{};
+        stripSample(left,right,dry,wet);
+        finalizeSample(dry,wet);
+        return last;
+    }
+    // Chunked path used by the engine when an InputId 0 hosted effect insert is
+    // active. It performs the exact per-sample native strip maths, applies the
+    // hosted effect in place on the WET stream after trim/native FX, then
+    // finalizes meter/performed taps. Never allocates.
+    const InputTapSample* processChunk(const float* inLeft,const float* inRight,int frames,
+                                       HostedEffectSource* hosted) noexcept {
+        if(!inLeft||!inRight||frames<=0||frames>inputFxChunkCapacity)return nullptr;
+        auto& wetLeft=(*wetLeftScratch);
+        auto& wetRight=(*wetRightScratch);
+        auto& taps=(*tapsScratch);
+        for(int n=0;n<frames;++n){
+            Stereo dry{},wet{};
+            stripSample(inLeft[n],inRight[n],dry,wet);
+            const auto index=static_cast<std::size_t>(n);
+            taps[index].dry=dry;
+            wetLeft[index]=wet.left;
+            wetRight[index]=wet.right;
+        }
+        if(hosted&&hosted->hasActiveEffect())
+            (void)hosted->render(wetLeft.data(),wetRight.data(),frames);
+        for(int n=0;n<frames;++n){
+            const std::size_t index=static_cast<std::size_t>(n);
+            const Stereo wet{wetLeft[index],wetRight[index]};
+            finalizeSample(taps[index].dry,wet);
+            taps[index]=last;
+        }
+        return taps.data();
+    }
+    void pushRecordMeter(float left,float right) noexcept {(void)recordMeter.push(left,right);}
+    InputStripView view() const noexcept {
+        const auto& s=settings.input;
+        return {s.inputId,s.sourceMode,s.trim,s.fader,s.pan,s.mute,s.solo,s.loopCaptureTap};
+    }
+    const LoopMeter::Reading& inputMeterReading() const noexcept {return inputMeter.value();}
+    const LoopMeter::Reading& recordMeterReading() const noexcept {return recordMeter.value();}
+    const InputTapSample& lastTaps() const noexcept {return last;}
+    bool solo() const noexcept {return settings.input.solo;}
+    bool captureWet() const noexcept {return settings.input.loopCaptureTap==LoopCaptureTap::wet;}
+    bool usesHostedInstrument() const noexcept {return settings.input.sourceMode==InputSourceMode::hostedInstrument;}
+    float monitorLevel() const noexcept {return monitorLevelCurrent;}
+private:
+    struct EffectRuntime {
+        SmoothedEqualizer eq{};
+        InputFxBackend backend=InputFxBackend::empty;
+        float mix=0.0f;
+        bool compressorActive=false;
+        bool compressorTail=false;
+        bool delayEngaged=false;
+        bool driveReady=false;
+        bool fuzzReady=false;
+        DelaySettings delaySettings{};
+        DriveSettings driveSettings{};
+        DriveSettings fuzzSettings{};
+        Reverb* reverbActive=nullptr;
+        Reverb* reverbPrevious=nullptr;
+        int reverbActiveHandle=-1;
+        int reverbPreviousHandle=-1;
+        unsigned reverbFadeRemaining=0;
+        ReverbSettings reverbSettings{};
+        Dusk* duskActive=nullptr;
+        int duskHandle=-1;
+        unsigned duskFadeRemaining=0;
+        DuskSettings duskSettings{};
+        ZigZ* zigZActive=nullptr;
+        unsigned zigZFadeRemaining=0;
+        ZigZSettings zigZSettings{};
+        Griz* grizActive=nullptr;
+        unsigned grizFadeRemaining=0;
+        GrizSettings grizSettings{};
+    };
+    struct ReverbPoolReturn {std::uint8_t slot=0,handle=0;};
+    struct DuskPoolReturn {std::uint8_t slot=0,handle=0;};
+    struct MixerConfig {
+        MixerSettings settings{};
+        std::array<std::int8_t,inputFxCapacity> reverbHandle{};
+        std::array<std::int8_t,inputFxCapacity> duskHandle{};
+    };
+    static_assert(std::is_trivially_copyable_v<MixerConfig>);
+    void stripSample(float left,float right,Stereo& dry,Stereo& wet) noexcept {
         left=std::isfinite(left)?left:0.0f;
         right=std::isfinite(right)?right:0.0f;
         float dryLeft=left,dryRight=right;
@@ -691,67 +777,19 @@ public:
                     --effect.grizFadeRemaining;
             }
         }
+        dry={dryLeft,dryRight};
+        wet={wetLeft,wetRight};
+    }
+    void finalizeSample(const Stereo& dry,const Stereo& wet) noexcept {
         // Input meter: post-FX/fader/pan, before mute and solo.
-        const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
-        const float meteredRight=wetRight*faderCurrent*panRightCurrent;
+        const float meteredLeft=wet.left*faderCurrent*panLeftCurrent;
+        const float meteredRight=wet.right*faderCurrent*panRightCurrent;
         // Performed strip contribution: mute applies; solo is monitor-only.
         const float performedLeft=meteredLeft*muteCurrent;
         const float performedRight=meteredRight*muteCurrent;
         (void)inputMeter.push(meteredLeft,meteredRight);
-        last={{dryLeft,dryRight},{wetLeft,wetRight},{meteredLeft,meteredRight},
-              {performedLeft,performedRight}};
-        return last;
+        last={dry,wet,{meteredLeft,meteredRight},{performedLeft,performedRight}};
     }
-    void pushRecordMeter(float left,float right) noexcept {(void)recordMeter.push(left,right);}
-    InputStripView view() const noexcept {
-        const auto& s=settings.input;
-        return {s.inputId,s.sourceMode,s.trim,s.fader,s.pan,s.mute,s.solo,s.loopCaptureTap};
-    }
-    const LoopMeter::Reading& inputMeterReading() const noexcept {return inputMeter.value();}
-    const LoopMeter::Reading& recordMeterReading() const noexcept {return recordMeter.value();}
-    const InputTapSample& lastTaps() const noexcept {return last;}
-    bool solo() const noexcept {return settings.input.solo;}
-    bool captureWet() const noexcept {return settings.input.loopCaptureTap==LoopCaptureTap::wet;}
-    bool usesHostedInstrument() const noexcept {return settings.input.sourceMode==InputSourceMode::hostedInstrument;}
-    float monitorLevel() const noexcept {return monitorLevelCurrent;}
-private:
-    struct EffectRuntime {
-        SmoothedEqualizer eq{};
-        InputFxBackend backend=InputFxBackend::empty;
-        float mix=0.0f;
-        bool compressorActive=false;
-        bool compressorTail=false;
-        bool delayEngaged=false;
-        bool driveReady=false;
-        bool fuzzReady=false;
-        DelaySettings delaySettings{};
-        DriveSettings driveSettings{};
-        DriveSettings fuzzSettings{};
-        Reverb* reverbActive=nullptr;
-        Reverb* reverbPrevious=nullptr;
-        int reverbActiveHandle=-1;
-        int reverbPreviousHandle=-1;
-        unsigned reverbFadeRemaining=0;
-        ReverbSettings reverbSettings{};
-        Dusk* duskActive=nullptr;
-        int duskHandle=-1;
-        unsigned duskFadeRemaining=0;
-        DuskSettings duskSettings{};
-        ZigZ* zigZActive=nullptr;
-        unsigned zigZFadeRemaining=0;
-        ZigZSettings zigZSettings{};
-        Griz* grizActive=nullptr;
-        unsigned grizFadeRemaining=0;
-        GrizSettings grizSettings{};
-    };
-    struct ReverbPoolReturn {std::uint8_t slot=0,handle=0;};
-    struct DuskPoolReturn {std::uint8_t slot=0,handle=0;};
-    struct MixerConfig {
-        MixerSettings settings{};
-        std::array<std::int8_t,inputFxCapacity> reverbHandle{};
-        std::array<std::int8_t,inputFxCapacity> duskHandle{};
-    };
-    static_assert(std::is_trivially_copyable_v<MixerConfig>);
     void reclaimReverbHandles() noexcept {
         ReverbPoolReturn item{};
         while(reverbReturns.pop(item)){
@@ -1227,6 +1265,9 @@ private:
     unsigned reverbFadeFrames=0,duskFadeFrames=0,zigZFadeFrames=0,grizFadeFrames=0;
     std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
+    std::unique_ptr<std::array<float,inputFxChunkCapacity>> wetLeftScratch=std::make_unique<std::array<float,inputFxChunkCapacity>>();
+    std::unique_ptr<std::array<float,inputFxChunkCapacity>> wetRightScratch=std::make_unique<std::array<float,inputFxChunkCapacity>>();
+    std::unique_ptr<std::array<InputTapSample,inputFxChunkCapacity>> tapsScratch=std::make_unique<std::array<InputTapSample,inputFxChunkCapacity>>();
     MixerSettings settings{};
     SpscQueue<MixerConfig,64> configs;
     LoopMeter inputMeter{},recordMeter{};

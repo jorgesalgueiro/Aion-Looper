@@ -99,6 +99,101 @@ std::string toneBytes(float left,float right){
     std::memcpy(bytes.data(),&state,bytes.size());
     return aion::encodeHostedStateBase64(bytes);
 }
+struct GainState { float left=0.5f,right=0.5f; };
+std::atomic<int> gainCreated{0},gainDestroyed{0},gainLive{0},gainMaxLive{0};
+std::atomic<bool> gainFailProcess{false};
+std::atomic<int> gainLatency{32};
+void resetGainCounters(){
+    gainCreated=0;gainDestroyed=0;gainLive=0;gainMaxLive=0;
+    gainFailProcess=false;gainLatency=32;
+}
+class HostedGainEffectPlugin final : public juce::AudioPluginInstance {
+public:
+    HostedGainEffectPlugin()
+        : juce::AudioPluginInstance(juce::AudioProcessor::BusesProperties()
+              .withInput("Input",juce::AudioChannelSet::stereo(),true)
+              .withOutput("Output",juce::AudioChannelSet::stereo(),true)){
+        ++gainCreated;
+        const int live=++gainLive;
+        int previous=gainMaxLive.load();
+        while(live>previous&&!gainMaxLive.compare_exchange_weak(previous,live)){}
+    }
+    ~HostedGainEffectPlugin() override {++gainDestroyed;--gainLive;}
+    const juce::String getName() const override {return "Aion Test Gain Effect";}
+    void prepareToPlay(double,int) override {setLatencySamples(gainLatency.load());}
+    void releaseResources() override {}
+    void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer&) override {
+        if(gainFailProcess.load(std::memory_order_relaxed))
+            throw std::runtime_error("simulated hosted effect failure");
+        const int channels=buffer.getNumChannels(),frames=buffer.getNumSamples();
+        for(int c=0;c<channels;++c){
+            auto* data=buffer.getWritePointer(c);
+            const float gain=c==0?state.left:(c==1?state.right:0.0f);
+            for(int i=0;i<frames;++i)data[i]*=gain;
+        }
+    }
+    bool acceptsMidi() const override {return false;}
+    bool producesMidi() const override {return false;}
+    double getTailLengthSeconds() const override {return 0.0;}
+    int getNumPrograms() override {return 1;}
+    int getCurrentProgram() override {return 0;}
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override {return {};}
+    void changeProgramName(int,const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock& dest) override {
+        dest.replaceAll(&state,sizeof(state));
+    }
+    void setStateInformation(const void* data,int size) override {
+        if(size==0){state=GainState{};return;}
+        if(size!=static_cast<int>(sizeof(GainState)))
+            throw std::runtime_error("invalid hosted gain state size");
+        GainState next{};
+        std::memcpy(&next,data,sizeof(next));
+        if(!std::isfinite(next.left)||!std::isfinite(next.right)
+            ||std::abs(next.left)>4.0f||std::abs(next.right)>4.0f)
+            throw std::runtime_error("invalid hosted gain state value");
+        state=next;
+    }
+    void fillInPluginDescription(juce::PluginDescription& description) const override {
+        description.name="Aion Test Gain Effect";
+        description.pluginFormatName="VST3";
+        description.fileOrIdentifier=identity.identifier.c_str();
+        description.manufacturerName="Aion Test";
+        description.version="1.0";
+        description.uniqueId=identity.uniqueId;
+        description.isInstrument=false;
+    }
+    juce::AudioProcessorEditor* createEditor() override {return nullptr;}
+    bool hasEditor() const override {return false;}
+    static const aion::HostedPluginIdentity identity;
+    GainState state{};
+};
+const aion::HostedPluginIdentity HostedGainEffectPlugin::identity{
+    "VST3","synthetic:aion-gain-effect.vst3","Aion Test Gain Effect","Aion Test","1.0",0x41494f47};
+const aion::HostedPluginIdentity HostedBadEffectIdentity{
+    "VST3","synthetic:aion-bad-effect.vst3","Aion Test Bad Effect","Aion Test","1.0",0x42414446};
+std::string gainBytes(float left,float right){
+    GainState state{left,right};
+    std::vector<std::uint8_t> bytes(sizeof(state));
+    std::memcpy(bytes.data(),&state,bytes.size());
+    return aion::encodeHostedStateBase64(bytes);
+}
+juce::String gainBase64(float left,float right){
+    const auto text=gainBytes(left,right);
+    return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
+}
+void installGainFactory(AionProcessor& processor){
+    processor.setHostedEffectTestFactoryForTest(
+        [](const aion::HostedPluginIdentity& identity,juce::String& error)
+            ->std::unique_ptr<juce::AudioPluginInstance>{
+            if(aion::sameHostedPluginIdentity(identity,HostedGainEffectPlugin::identity))
+                return std::make_unique<HostedGainEffectPlugin>();
+            if(aion::sameHostedPluginIdentity(identity,HostedBadEffectIdentity)){
+                error="simulated hosted effect load failure";return {};
+            }
+            error="Hosted effect unavailable";return {};
+        },{HostedGainEffectPlugin::identity,HostedBadEffectIdentity});
+}
 juce::String toneBase64(float left,float right){
     const auto text=toneBytes(left,right);
     return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
@@ -199,6 +294,644 @@ std::pair<std::vector<float>,std::vector<float>> exportEngineLoop(aion::Engine& 
     return {exported.floatLeft,exported.floatRight};
 }
 } // namespace hosted_fixture
+int hostedEffectProcessorTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted effect block size 64/128");
+    resetGainCounters();
+    MixerFixture f(block);
+    installGainFactory(*f.p);
+    auto setStrip=[&](MixerFixture& target){
+        target.setParameter("masterGain",1.0);
+        target.setParameter("inputMonitor",1.0);
+        const auto reply=target.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),"hosted effect strip settings");
+    };
+    auto pluginLibraryAction=[&](MixerFixture& target,const char* action,
+            const std::function<void(juce::DynamicObject&)>& build,bool envelope=true){
+        int generation=0;
+        if(envelope)generation=static_cast<int>(target.snapshot().getProperty("generation",{}));
+        return target.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","pluginLibrary");
+            o.setProperty("action",action);
+            if(envelope){
+                o.setProperty("generation",generation);
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            }
+            if(build)build(o);
+        });
+    };
+    auto hostedEffectAction=[&](MixerFixture& target,const char* action,
+            const std::function<void(juce::DynamicObject&)>& build,bool envelope=true){
+        int generation=0;
+        if(envelope)generation=static_cast<int>(target.snapshot().getProperty("generation",{}));
+        return target.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedEffect");
+            o.setProperty("action",action);
+            if(envelope){
+                o.setProperty("generation",generation);
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            }
+            if(build)build(o);
+        });
+    };
+    const auto entriesOf=[](const juce::var& reply)->const juce::Array<juce::var>*{
+        return reply.getProperty("pluginLibrary",{}).getProperty("entries",{}).getArray();
+    };
+    const auto entryFor=[&](const juce::var& reply,const juce::String& reference){
+        if(const auto* entries=entriesOf(reply))
+            for(const auto& entry:*entries)
+                if(entry.getProperty("reference",{}).toString()==reference)return entry;
+        return juce::var{};
+    };
+    auto addEffect=[&](const aion::HostedPluginIdentity& identity,const char* reference){
+        return pluginLibraryAction(f,"add",[&](juce::DynamicObject& o){
+            o.setProperty("reference",juce::String(reference));
+            o.setProperty("format",juce::String(identity.format));
+            o.setProperty("identifier",juce::String(identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(identity.uniqueId));
+        });
+    };
+    setStrip(f);
+    f.pump(4096,0.8f,-0.4f);
+    const auto initial=f.snapshot();
+    hostedCheck(!static_cast<bool>(initial.getProperty("hostedEffect",{}).getProperty("selected",true))
+        &&initial.getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="empty",
+        "hosted effect initially empty");
+    const auto goodAdd=addEffect(HostedGainEffectPlugin::identity,"G1");
+    hostedCheck(static_cast<bool>(goodAdd.getProperty("ok",{})),
+        goodAdd.getProperty("error",{}).toString().toRawUTF8());
+    const auto goodEntry=entryFor(goodAdd,"G1");
+    hostedCheck(!goodEntry.isVoid()&&goodEntry.getProperty("type",{}).toString()=="effect"
+        &&goodEntry.getProperty("status",{}).toString()=="ready",
+        "verified hosted effect added with effect type");
+    const auto goodKey=static_cast<std::uint64_t>(static_cast<juce::int64>(goodAdd.getProperty("key",{})));
+    const auto badAdd=addEffect(HostedBadEffectIdentity,"BAD1");
+    hostedCheck(static_cast<bool>(badAdd.getProperty("ok",{})),
+        badAdd.getProperty("error",{}).toString().toRawUTF8());
+    const auto badKey=static_cast<std::uint64_t>(static_cast<juce::int64>(badAdd.getProperty("key",{})));
+    hostedCheck(gainCreated.load()==0&&gainLive.load()==0,"adding effects creates no plugin instance");
+    // Expired/stale/read-only paths do not load plugins.
+    const auto expiredOpen=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","pluginLibrary");o.setProperty("action","open");
+        o.setProperty("key",static_cast<juce::int64>(goodKey));
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+    });
+    hostedCheck(!static_cast<bool>(expiredOpen.getProperty("ok",true))
+        &&expiredOpen.getProperty("error",{}).toString().contains("expired"),
+        "expired effect open rejected");
+    const auto staleOpen=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","pluginLibrary");o.setProperty("action","open");
+        o.setProperty("key",static_cast<juce::int64>(goodKey));
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))+77);
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+    });
+    hostedCheck(!static_cast<bool>(staleOpen.getProperty("ok",true))
+        &&staleOpen.getProperty("error",{}).toString().contains("generation"),
+        "stale-generation effect open rejected");
+    hostedCheck(gainCreated.load()==0,"rejected effect open creates no instance");
+    const auto readOnly=hostedEffectAction(f,"get",{},false);
+    hostedCheck(static_cast<bool>(readOnly.getProperty("ok",{}))
+        &&!static_cast<bool>(readOnly.getProperty("hostedEffect",{}).getProperty("selected",true))
+        &&gainCreated.load()==0,
+        "hostedEffect get is read-only and loads nothing");
+    // Failed open with no prior insert preserves empty state/audio.
+    const auto openBadCold=pluginLibraryAction(f,"open",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(badKey));
+    });
+    hostedCheck(!static_cast<bool>(openBadCold.getProperty("ok",true))
+        &&openBadCold.getProperty("error",{}).toString().contains("simulated hosted effect load failure"),
+        "failed cold effect open reported honestly");
+    hostedCheck(gainCreated.load()==0&&!static_cast<bool>(f.snapshot()
+            .getProperty("hostedEffect",{}).getProperty("selected",true)),
+        "failed cold effect open leaves insert empty");
+    const auto openGood=pluginLibraryAction(f,"open",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(goodKey));
+    });
+    hostedCheck(static_cast<bool>(openGood.getProperty("ok",{})),
+        openGood.getProperty("error",{}).toString().toRawUTF8());
+    hostedCheck(gainCreated.load()==1&&gainLive.load()==1,"effect open creates one instance");
+    auto effectState=f.snapshot().getProperty("hostedEffect",{});
+    hostedCheck(static_cast<bool>(effectState.getProperty("selected",false))
+        &&effectState.getProperty("status",{}).toString()=="ready"
+        &&!static_cast<bool>(effectState.getProperty("bypass",true))
+        &&static_cast<int>(effectState.getProperty("latencySamples",{}))==32
+        &&!static_cast<bool>(f.snapshot().getProperty("hostedInstrument",{}).getProperty("selected",true)),
+        "effect open reports ready identity, bypass false and honest plugin latency");
+    const auto libraryAfterOpen=f.snapshot();
+    hostedCheck(static_cast<bool>(entryFor(libraryAfterOpen,"G1").getProperty("activeEffect",{}))
+        &&!static_cast<bool>(entryFor(libraryAfterOpen,"BAD1").getProperty("activeEffect",true)),
+        "plugin library marks only loaded effect active");
+    for(unsigned n=0;n<10;++n)(void)f.snapshot();
+    hostedCheck(gainCreated.load()==1,"polling snapshots never loads plugins");
+    {
+        const auto before=operations;watching=true;
+        f.process(0.8f,-0.4f);
+        watching=false;
+        hostedCheck(operations==before,"hosted effect audio callback zero allocation/free");
+    }
+    f.pump(4096,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.1f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)+0.05f)<1e-5f,
+        "hosted effect processes WET after trim before fader in monitor path");
+    auto decodeStem=[&](const juce::File& file){
+        const auto bytes=readMasterFile(file);
+        aion::WavData data;
+        masterCheck(aion::decodeWavProjectFloat32(
+            std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            48000.0,512u,data)==aion::WavDecodeStatus::ok,"hosted effect stem WAV decode");
+        return data;
+    };
+    int takeIndex=0;
+    auto runTake=[&](float rawL,float rawR,float wetL,float wetR,float perfL,float perfR,const char* why){
+        const auto path=f.historyRoot.getChildFile("hosted-effect-take-"+juce::String(++takeIndex)+".wav");
+        const auto run=runProcessorMaster(f,512,rawL,rawR,path);
+        hostedCheck(run.takeLeft.size()==512&&run.monitorLeft.size()==512,why);
+        const auto dry=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-dry.wav"));
+        const auto wet=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-wet.wav"));
+        if(dry.left.size()!=512||wet.left.size()!=512)hostedCheck(false,why);
+        for(int i=0;i<512;++i){
+            hostedCheck(std::abs(dry.left[static_cast<std::size_t>(i)]-rawL)<1e-6f
+                &&std::abs(dry.right[static_cast<std::size_t>(i)]-rawR)<1e-6f,
+                "hosted effect DRY stem stays unprocessed source");
+            hostedCheck(std::abs(wet.left[static_cast<std::size_t>(i)]-wetL)<1e-6f
+                &&std::abs(wet.right[static_cast<std::size_t>(i)]-wetR)<1e-6f,
+                "hosted effect WET stem carries processed master-level signal");
+            hostedCheck(std::abs(run.takeLeft[static_cast<std::size_t>(i)]-perfL)<1e-6f
+                &&std::abs(run.takeRight[static_cast<std::size_t>(i)]-perfR)<1e-6f
+                &&std::abs(run.monitorLeft[static_cast<std::size_t>(i)]-perfL)<1e-6f
+                &&std::abs(run.monitorRight[static_cast<std::size_t>(i)]-perfR)<1e-6f,
+                why);
+        }
+    };
+    runTake(0.8f,-0.4f,0.2f,-0.1f,0.1f,-0.05f,
+        "hosted effect default gain changes WET/take while DRY stays raw");
+    // Opaque state apply/reject and atomic rollback.
+    const auto setState=hostedEffectAction(f,"setState",[&](juce::DynamicObject& o){
+        o.setProperty("state",gainBase64(0.25f,-0.5f));
+    });
+    hostedCheck(static_cast<bool>(setState.getProperty("ok",{})),"hosted effect setState ok");
+    f.pump(4096,0.8f,-0.4f);
+    const auto afterSet=f.snapshot().getProperty("hostedEffect",{});
+    const auto stateAfterSet=hostedEffectAction(f,"get",{},false)
+        .getProperty("hostedEffect",{}).getProperty("state",{}).toString();
+    hostedCheck(stateAfterSet==gainBase64(0.25f,-0.5f),"hosted effect captures exact opaque state");
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-0.05f)<1e-5f,
+        "hosted effect setState changes processed audio");
+    const auto invalidState=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","hostedEffect");o.setProperty("action","setState");
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        std::vector<std::uint8_t> bytes(3,0x11);
+        const auto encoded=aion::encodeHostedStateBase64(bytes);
+        o.setProperty("state",juce::String::fromUTF8(encoded.data(),static_cast<int>(encoded.size())));
+    });
+    hostedCheck(!static_cast<bool>(invalidState.getProperty("ok",true)),
+        "invalid hosted effect state rejected");
+    f.pump(4096,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-0.05f)<1e-5f
+        &&hostedEffectAction(f,"get",{},false).getProperty("hostedEffect",{}).getProperty("state",{}).toString()==stateAfterSet,
+        "invalid hosted effect state leaves active instance/audio/state unchanged");
+    const int effectCreatedBefore= gainCreated.load(), effectLiveBefore=gainLive.load();
+    const auto previousStateJson=juce::JSON::toString(f.snapshot().getProperty("hostedEffect",{}));
+    const auto failedOpen=pluginLibraryAction(f,"open",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(badKey));
+    });
+    hostedCheck(!static_cast<bool>(failedOpen.getProperty("ok",true))
+        &&failedOpen.getProperty("error",{}).toString().contains("simulated hosted effect load failure"),
+        "failed effect open rolls back atomically");
+    hostedCheck(gainCreated.load()==effectCreatedBefore&&gainLive.load()==effectLiveBefore,
+        "failed effect open leaves active instance untouched");
+    hostedCheck(juce::JSON::toString(f.snapshot().getProperty("hostedEffect",{}))==previousStateJson,
+        "failed effect open leaves saved identity/state/bypass unchanged");
+    f.pump(4096,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-0.05f)<1e-5f,
+        "failed effect open preserves active processed audio");
+    runTake(0.8f,-0.4f,0.1f,0.1f,0.05f,0.05f,
+        "hosted effect WET/take use applied state after rollback");
+    // Bypass preserves instance state, bypasses cleanly and unbypasses.
+    const auto bypassOn=pluginLibraryAction(f,"bypass",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(goodKey));o.setProperty("bypass",true);
+    });
+    hostedCheck(static_cast<bool>(bypassOn.getProperty("ok",{})),
+        bypassOn.getProperty("error",{}).toString().toRawUTF8());
+    hostedCheck(gainCreated.load()==effectCreatedBefore&&gainLive.load()==effectLiveBefore,
+        "bypass does not recreate the plugin instance");
+    f.pump(4096,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.2f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)+0.1f)<1e-5f,
+        "hosted effect bypass outputs unprocessed WET at fader");
+    hostedCheck(hostedEffectAction(f,"get",{},false).getProperty("hostedEffect",{})
+            .getProperty("state",{}).toString()==stateAfterSet
+        &&static_cast<bool>(hostedEffectAction(f,"get",{},false).getProperty("hostedEffect",{})
+            .getProperty("bypass",{})),
+        "bypass preserves opaque plugin state and persisted flag");
+    runTake(0.8f,-0.4f,0.4f,-0.2f,0.2f,-0.1f,
+        "hosted effect bypass WET/take are unprocessed DRY-path input");
+    const auto bypassOff=pluginLibraryAction(f,"bypass",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(goodKey));o.setProperty("bypass",false);
+    });
+    hostedCheck(static_cast<bool>(bypassOff.getProperty("ok",{})),"hosted effect unbypass ok");
+    f.pump(4096,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-0.05f)<1e-5f,
+        "hosted effect unbypass resumes processed state");
+    // Runtime exception fails closed to dry WET, reports failed, then reload recovers.
+    gainFailProcess=true;
+    f.pump(block,0.8f,-0.4f);
+    hostedCheck(f.snapshot().getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="failed",
+        "hosted effect process failure reported failed");
+    f.pump(block,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.2f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)+0.1f)<1e-5f,
+        "failed hosted effect falls back to dry WET without cutting input");
+    gainFailProcess=false;
+    const auto recover=hostedEffectAction(f,"setState",[&](juce::DynamicObject& o){
+        o.setProperty("state",stateAfterSet);
+    });
+    hostedCheck(static_cast<bool>(recover.getProperty("ok",{})),
+        recover.getProperty("error",{}).toString().toRawUTF8());
+    const auto recoverSnapshot=recover.getProperty("hostedEffect",{});
+    hostedCheck(static_cast<bool>(recoverSnapshot.getProperty("selected",{}))
+        &&recoverSnapshot.getProperty("status",{}).toString()=="ready"
+        &&static_cast<bool>(recoverSnapshot.getProperty("available",{}))
+        &&static_cast<int>(recoverSnapshot.getProperty("stateBytes",{}))
+            ==static_cast<int>(sizeof(GainState))
+        &&hostedEffectAction(f,"get",{},false).getProperty("hostedEffect",{})
+            .getProperty("state",{}).toString()==stateAfterSet,
+        "immediate failed hosted effect recovery snapshot reports ready pending state");
+    f.pump(4096,0.8f,-0.4f);
+    (void)f.snapshot();
+    hostedCheck(gainLive.load()==1,"failed effect reload leaves one live instance");
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-0.05f)<1e-5f,
+        "reloaded hosted effect renders processed audio again");
+    // Exact host state persistence and legacy compatibility.
+    juce::MemoryBlock savedUnbypassed;
+    f.p->getStateInformation(savedUnbypassed);
+    auto savedUnbypassedXml=f.p->getXmlFromBinary(savedUnbypassed.getData(),static_cast<int>(savedUnbypassed.getSize()));
+    masterCheck(savedUnbypassedXml!=nullptr,"hosted effect saved XML");
+    auto* mixerXml=savedUnbypassedXml?savedUnbypassedXml->getChildByName("MixerState"):nullptr;
+    auto* effectXml=savedUnbypassedXml?savedUnbypassedXml->getChildByName("HostedEffectState"):nullptr;
+    masterCheck(mixerXml!=nullptr&&mixerXml->getIntAttribute("version")==3,
+        "hosted effect integration keeps MixerState v3");
+    masterCheck(effectXml!=nullptr&&effectXml->getIntAttribute("version")==1
+        &&effectXml->getStringAttribute("format")=="VST3"
+        &&effectXml->getStringAttribute("identifier")==juce::String(HostedGainEffectPlugin::identity.identifier)
+        &&effectXml->getStringAttribute("name")=="Aion Test Gain Effect"
+        &&effectXml->getStringAttribute("uniqueId")==juce::String(static_cast<juce::int64>(HostedGainEffectPlugin::identity.uniqueId))
+        &&effectXml->getStringAttribute("state")==stateAfterSet
+        &&effectXml->getStringAttribute("bypass")=="0",
+        "hosted effect identity, opaque state, bypass and version persisted exactly");
+    // Save bypass=true variant for exact bypass restore.
+    hostedCheck(static_cast<bool>(pluginLibraryAction(f,"bypass",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(goodKey));o.setProperty("bypass",true);
+    }).getProperty("ok",{})),"hosted effect saved bypass flag");
+    juce::MemoryBlock savedBypassed;
+    f.p->getStateInformation(savedBypassed);
+    auto savedBypassedXml=f.p->getXmlFromBinary(savedBypassed.getData(),static_cast<int>(savedBypassed.getSize()));
+    masterCheck(savedBypassedXml!=nullptr&&savedBypassedXml->getChildByName("HostedEffectState")->getStringAttribute("bypass")=="1",
+        "hosted effect bypass persisted");
+    {
+        MixerFixture restored(block);
+        installGainFactory(*restored.p);
+        restored.p->setStateInformation(savedBypassed.getData(),static_cast<int>(savedBypassed.getSize()));
+        restored.pump(4096,0.8f,-0.4f);
+        const auto state=restored.snapshot().getProperty("hostedEffect",{});
+        hostedCheck(static_cast<bool>(state.getProperty("selected",false))
+            &&state.getProperty("status",{}).toString()=="ready"
+            &&static_cast<bool>(state.getProperty("bypass",{}))
+            &&static_cast<int>(state.getProperty("latencySamples",{}))==32
+            &&hostedEffectAction(restored,"get",{},false).getProperty("hostedEffect",{})
+                .getProperty("state",{}).toString()==stateAfterSet,
+            "hosted state restore recreates identity/opaque state/bypass/latency");
+        hostedCheck(std::abs(restored.audio.getSample(0,block-1)-0.2f)<1e-5f
+            &&std::abs(restored.audio.getSample(1,block-1)+0.1f)<1e-5f,
+            "restored bypassed hosted effect renders unprocessed WET");
+        hostedCheck(static_cast<bool>(hostedEffectAction(restored,"bypass",[&](juce::DynamicObject& o){
+            o.setProperty("bypass",false);
+        }).getProperty("ok",{})),"restored hosted effect unbypass ok");
+        restored.pump(4096,0.8f,-0.4f);
+        hostedCheck(std::abs(restored.audio.getSample(0,block-1)-0.05f)<1e-5f
+            &&std::abs(restored.audio.getSample(1,block-1)-0.05f)<1e-5f,
+            "restored hosted effect applies saved opaque state to audio");
+        // Malformed/future effect state rejects atomically.
+        const auto current=restored.snapshot().getProperty("hostedEffect",{});
+        auto badVersion=std::make_unique<juce::XmlElement>(*savedUnbypassedXml);
+        badVersion->getChildByName("HostedEffectState")->setAttribute("version",2);
+        juce::MemoryBlock badBlock;
+        AionProcessor::copyXmlToBinary(*badVersion,badBlock);
+        restored.p->setStateInformation(badBlock.getData(),static_cast<int>(badBlock.getSize()));
+        restored.pump(block,0.8f,-0.4f);
+        hostedCheck(juce::JSON::toString(restored.snapshot().getProperty("hostedEffect",{}))
+            ==juce::JSON::toString(current),"future hosted effect state version rejected atomically");
+        auto badState=std::make_unique<juce::XmlElement>(*savedUnbypassedXml);
+        badState->getChildByName("HostedEffectState")->setAttribute("state","@@@");
+        AionProcessor::copyXmlToBinary(*badState,badBlock);
+        restored.p->setStateInformation(badBlock.getData(),static_cast<int>(badBlock.getSize()));
+        restored.pump(block,0.8f,-0.4f);
+        hostedCheck(std::abs(restored.audio.getSample(0,block-1)-0.05f)<1e-5f
+            &&std::abs(restored.audio.getSample(1,block-1)-0.05f)<1e-5f,
+            "malformed hosted effect state rejected atomically");
+        // Legacy state without HostedEffectState loads cleanly with no effect.
+        auto legacy=std::make_unique<juce::XmlElement>(*savedUnbypassedXml);
+        legacy->removeChildElement(legacy->getChildByName("HostedEffectState"),true);
+        juce::MemoryBlock legacyBlock;
+        AionProcessor::copyXmlToBinary(*legacy,legacyBlock);
+        restored.p->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));
+        restored.pump(4096,0.8f,-0.4f);
+        hostedCheck(!static_cast<bool>(restored.snapshot().getProperty("hostedEffect",{})
+                .getProperty("selected",true)),
+            "legacy state without hosted effect loads empty effect insert");
+        hostedCheck(std::abs(restored.audio.getSample(0,block-1)-0.2f)<1e-5f
+            &&std::abs(restored.audio.getSample(1,block-1)+0.1f)<1e-5f,
+            "legacy state restores direct unprocessed WET path");
+    }
+    // Missing plugin retention on host state restore.
+    {
+        MixerFixture missing(block);
+        missing.p->setStateInformation(savedUnbypassed.getData(),
+            static_cast<int>(savedUnbypassed.getSize()));
+        missing.pump(4096,0.8f,-0.4f);
+        const auto state=missing.snapshot().getProperty("hostedEffect",{});
+        hostedCheck(static_cast<bool>(state.getProperty("selected",false))
+            &&state.getProperty("status",{}).toString()=="missing"
+            &&!static_cast<bool>(state.getProperty("available",true))
+            &&static_cast<int>(state.getProperty("latencySamples",{}))==0
+            &&hostedEffectAction(missing,"get",{},false).getProperty("hostedEffect",{})
+                .getProperty("state",{}).toString()==stateAfterSet,
+            "missing hosted effect retains identity/state with honest missing status");
+        const auto path=missing.historyRoot.getChildFile("hosted-effect-missing.wav");
+        const auto run=runProcessorMaster(missing,512,0.8f,-0.4f,path);
+        for(int i=0;i<512;++i)
+            hostedCheck(std::abs(run.monitorLeft[static_cast<std::size_t>(i)]-0.2f)<1e-6f
+                &&std::abs(run.monitorRight[static_cast<std::size_t>(i)]+0.1f)<1e-6f,
+                "missing hosted effect leaves unprocessed WET path");
+        juce::MemoryBlock retained;
+        missing.p->getStateInformation(retained);
+        auto retainedXml=missing.p->getXmlFromBinary(retained.getData(),static_cast<int>(retained.getSize()));
+        masterCheck(retainedXml!=nullptr,"missing hosted effect saved XML");
+        auto* retainedEffect=retainedXml?retainedXml->getChildByName("HostedEffectState"):nullptr;
+        masterCheck(retainedEffect!=nullptr
+            &&retainedEffect->getStringAttribute("identifier")==juce::String(HostedGainEffectPlugin::identity.identifier)
+            &&retainedEffect->getStringAttribute("state")==stateAfterSet
+            &&retainedEffect->getStringAttribute("bypass")=="0",
+            "missing hosted effect state is retained on re-save");
+        installGainFactory(*missing.p);
+        missing.p->setStateInformation(savedUnbypassed.getData(),
+            static_cast<int>(savedUnbypassed.getSize()));
+        missing.pump(4096,0.8f,-0.4f);
+        hostedCheck(missing.snapshot().getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="ready"
+            &&std::abs(missing.audio.getSample(0,block-1)-0.05f)<1e-5f
+            &&std::abs(missing.audio.getSample(1,block-1)-0.05f)<1e-5f,
+            "missing hosted effect recovers when identity becomes available");
+    }
+    // Project archive save/open exact restore, missing retention and recovery.
+    {
+        hostedCheck(static_cast<bool>(pluginLibraryAction(f,"bypass",[&](juce::DynamicObject& o){
+            o.setProperty("key",static_cast<juce::int64>(goodKey));o.setProperty("bypass",false);
+        }).getProperty("ok",{})),"hosted effect project unbypass");
+        f.pump(4096,0.8f,-0.4f);
+        const auto projectRoot=f.historyRoot.getChildFile("hosted-effect-project");
+        masterCheck(projectRoot.createDirectory().wasOk(),"hosted effect project dir");
+        const auto archive=projectRoot.getChildFile("hosted-effect.aionp");
+        auto save=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","project");o.setProperty("action","save");
+            o.setProperty("path",archive.getFullPathName());
+            o.setProperty("overwrite",false);o.setProperty("projectName","Hosted Effect Project");
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(save.getProperty("ok",{})),
+            save.getProperty("error",{}).toString().toRawUTF8());
+        const auto saveWanted=static_cast<int>(save.getProperty("requestId",{}));
+        auto snapshot=f.snapshot();
+        for(unsigned n=0;n<20000;++n){
+            f.p->processBlock(f.flush,f.midi);f.midi.clear();
+            snapshot=f.snapshot();
+            if(static_cast<int>(snapshot.getProperty("projectSaveRequest",{}))==saveWanted
+                &&!static_cast<bool>(snapshot.getProperty("projectSaveBusy",true)))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(snapshot.getProperty("projectSaveState",{}).toString()=="saved",
+            "hosted effect project archive saved");
+        auto makeRestored=[&](bool withFactory){
+            auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+                projectRoot.getChildFile(withFactory?"restore-ready-recent.json":"restore-missing-recent.json"),
+                projectRoot.getChildFile(withFactory?"restore-ready-recovery":"restore-missing-recovery"));
+            p->setPlayConfigDetails(2,2,48000,block);
+            p->prepareToPlay(48000,block);
+            if(withFactory)installGainFactory(*p);
+            return p;
+        };
+        auto pumpProcessor=[&](AionProcessor& processor,float left,float right){
+            juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+            for(int i=0;i<block;++i){audio.setSample(0,i,left);audio.setSample(1,i,right);}
+            processor.processBlock(audio,midi);
+        };
+        auto openArchive=[&](AionProcessor& processor,const char* why){
+            auto request=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+            request.getDynamicObject()->setProperty("path",archive.getFullPathName());
+            const auto reply=processor.request({request});
+            // Processor request is message-thread; tests call it directly like the existing fixture.
+            const int wanted=static_cast<int>(reply.getProperty("requestId",{}));
+            juce::var state;
+            for(unsigned n=0;n<20000;++n){
+                pumpProcessor(processor,0.8f,-0.4f);
+                state=processor.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+                if(static_cast<int>(state.getProperty("projectOpenRequest",{}))==wanted
+                    &&!static_cast<bool>(state.getProperty("projectOpenBusy",true)))return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            masterCheck(false,why);return state;
+        };
+        auto missing=makeRestored(false);
+        pumpProcessor(*missing,0.8f,-0.4f);
+        const auto missingState=openArchive(*missing,"missing effect project open terminal");
+        hostedCheck(missingState.getProperty("projectOpenState",{}).toString()=="opened",
+            (juce::String("missing hosted effect project open should retain: ")
+                +missingState.getProperty("projectOpenStatus",{}).toString()).toRawUTF8());
+        hostedCheck(static_cast<bool>(missingState.getProperty("hostedEffect",{}).getProperty("selected",false))
+            &&missingState.getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="missing",
+            "project open retains missing hosted effect identity/status");
+        for(unsigned n=0;n<80;++n)pumpProcessor(*missing,0.8f,-0.4f);
+        hostedCheck(missingState.hasProperty("projectOpenState"),"missing effect project state observed");
+        auto ready=makeRestored(true);
+        pumpProcessor(*ready,0.8f,-0.4f);
+        const auto readyState=openArchive(*ready,"ready effect project open terminal");
+        hostedCheck(readyState.getProperty("projectOpenState",{}).toString()=="opened",
+            (juce::String("ready hosted effect project open: ")
+                +readyState.getProperty("projectOpenStatus",{}).toString()).toRawUTF8());
+        hostedCheck(static_cast<bool>(readyState.getProperty("hostedEffect",{}).getProperty("selected",false))
+            &&readyState.getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="ready"
+            &&static_cast<int>(readyState.getProperty("hostedEffect",{}).getProperty("latencySamples",{}))==32,
+            "project open restores ready hosted effect identity/latency");
+        for(unsigned n=0;n<80;++n)pumpProcessor(*ready,0.8f,-0.4f);
+        juce::AudioBuffer<float> checkAudio(2,block);juce::MidiBuffer checkMidi;
+        for(int i=0;i<block;++i){checkAudio.setSample(0,i,0.8f);checkAudio.setSample(1,i,-0.4f);}
+        ready->processBlock(checkAudio,checkMidi);
+        hostedCheck(std::abs(checkAudio.getSample(0,block-1)-0.05f)<1e-5f
+            &&std::abs(checkAudio.getSample(1,block-1)-0.05f)<1e-5f,
+            "project open renders restored hosted effect opaque state audio");
+        juce::MemoryBlock afterProject;
+        ready->getStateInformation(afterProject);
+        auto afterProjectXml=ready->getXmlFromBinary(afterProject.getData(),static_cast<int>(afterProject.getSize()));
+        masterCheck(afterProjectXml!=nullptr,"ready project re-save XML");
+        auto* afterEffect=afterProjectXml?afterProjectXml->getChildByName("HostedEffectState"):nullptr;
+        masterCheck(afterEffect!=nullptr&&afterEffect->getStringAttribute("state")==stateAfterSet,
+            "project restore preserves exact hosted effect opaque state");
+    }
+    // Stale/expired unload/bypass fencing and final unload.
+    const auto expiredBypass=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","pluginLibrary");o.setProperty("action","bypass");
+        o.setProperty("key",static_cast<juce::int64>(goodKey));o.setProperty("bypass",true);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+    });
+    hostedCheck(!static_cast<bool>(expiredBypass.getProperty("ok",true))
+        &&expiredBypass.getProperty("error",{}).toString().contains("expired"),
+        "expired hosted effect bypass rejected");
+    const auto expiredUnload=hostedEffectAction(f,"unload",{},false);
+    hostedCheck(!static_cast<bool>(expiredUnload.getProperty("ok",true))
+        &&expiredUnload.getProperty("error",{}).toString().contains("expir"),
+        "un-enveloped hosted effect unload rejected");
+    gainLatency=17;
+    const auto replace=hostedEffectAction(f,"setState",[&](juce::DynamicObject& o){
+        o.setProperty("state",stateAfterSet);
+    });
+    const auto replaceSnapshot=replace.getProperty("hostedEffect",{});
+    hostedCheck(static_cast<bool>(replace.getProperty("ok",{}))
+        &&replaceSnapshot.getProperty("status",{}).toString()=="ready"
+        &&static_cast<bool>(replaceSnapshot.getProperty("available",{}))
+        &&static_cast<int>(replaceSnapshot.getProperty("latencySamples",{}))==17
+        &&static_cast<int>(replaceSnapshot.getProperty("stateBytes",{}))
+            ==static_cast<int>(sizeof(GainState)),
+        "immediate active hosted effect replacement reports pending runtime latency");
+    gainLatency=32;
+    const auto unload=pluginLibraryAction(f,"unload",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(goodKey));
+    });
+    hostedCheck(static_cast<bool>(unload.getProperty("ok",{})),
+        unload.getProperty("error",{}).toString().toRawUTF8());
+    const auto unloadSnapshot=unload.getProperty("hostedEffect",{});
+    hostedCheck(!static_cast<bool>(unloadSnapshot.getProperty("selected",true))
+        &&unloadSnapshot.getProperty("status",{}).toString()=="empty"
+        &&!static_cast<bool>(unloadSnapshot.getProperty("available",true))
+        &&static_cast<int>(unloadSnapshot.getProperty("latencySamples",-1))==0,
+        "immediate hosted effect unload reports empty selected=false and zero latency");
+    f.pump(block,0.8f,-0.4f);
+    (void)f.snapshot();
+    hostedCheck(!static_cast<bool>(f.snapshot().getProperty("hostedEffect",{}).getProperty("selected",true))
+        &&gainLive.load()==0,
+        "hosted effect unload clears insert and destroys instance off audio");
+    hostedCheck(entryFor(f.snapshot(),"G1").isVoid()==false,
+        "hosted effect unload keeps plugin library entry");
+    runTake(0.8f,-0.4f,0.4f,-0.2f,0.2f,-0.1f,
+        "hosted effect unloaded path restores direct unprocessed WET");
+    hostedCheck(gainMaxLive.load()<=2,"bounded hosted effect runtime handoff count");
+    // Hosted instrument source combined with an active hosted effect insert:
+    // exercises the Engine chunked hosted-input branch and aligned stems.
+    {
+        MixerFixture g(block);
+        installFactory(*g.p);
+        installGainFactory(*g.p);
+        g.setParameter("masterGain",1.0);
+        g.setParameter("inputMonitor",1.0);
+        auto envelopeCall=[&](const char* operation,const char* action,
+                const std::function<void(juce::DynamicObject&)>& build){
+            return g.call([&](juce::DynamicObject& o){
+                o.setProperty("operation",operation);o.setProperty("action",action);
+                o.setProperty("generation",static_cast<int>(g.snapshot().getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                if(build)build(o);
+            });
+        };
+        const auto loadInstrument=envelopeCall("hostedInstrument","load",
+            [](juce::DynamicObject& o){
+                o.setProperty("format","VST3");
+                o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+                o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            });
+        hostedCheck(static_cast<bool>(loadInstrument.getProperty("ok",{})),
+            loadInstrument.getProperty("error",{}).toString().toRawUTF8());
+        const auto addEffect=envelopeCall("pluginLibrary","add",[](juce::DynamicObject& o){
+            o.setProperty("reference","G1");
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedGainEffectPlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedGainEffectPlugin::identity.uniqueId));
+        });
+        hostedCheck(static_cast<bool>(addEffect.getProperty("ok",{})),
+            addEffect.getProperty("error",{}).toString().toRawUTF8());
+        const auto effectKey=static_cast<juce::int64>(addEffect.getProperty("key",{}));
+        const auto openEffect=envelopeCall("pluginLibrary","open",[&](juce::DynamicObject& o){
+            o.setProperty("key",effectKey);
+        });
+        hostedCheck(static_cast<bool>(openEffect.getProperty("ok",{})),
+            openEffect.getProperty("error",{}).toString().toRawUTF8());
+        const auto strip=g.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(strip.getProperty("ok",{})),"combined hosted strip settings");
+        g.pump(4096,0.8f,-0.4f);
+        const auto combined=g.snapshot();
+        hostedCheck(combined.getProperty("mixer",{}).getProperty("inputs",{})[0]
+                .getProperty("sourceMode",{}).toString()=="hosted-instrument"
+            &&combined.getProperty("hostedInstrument",{}).getProperty("status",{}).toString()=="ready"
+            &&combined.getProperty("hostedEffect",{}).getProperty("status",{}).toString()=="ready"
+            &&static_cast<bool>(combined.getProperty("hostedEffect",{}).getProperty("available",{})),
+            "combined hosted instrument source and active effect insert are ready");
+        const auto path=g.historyRoot.getChildFile("hosted-combined.wav");
+        const int frames=512;
+        const auto run=runProcessorMaster(g,frames,0.8f,-0.4f,path);
+        hostedCheck(run.takeLeft.size()==static_cast<std::size_t>(frames)
+            &&run.monitorLeft.size()==static_cast<std::size_t>(frames),
+            "combined hosted source/effect take frame count");
+        const auto dry=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-dry.wav"));
+        const auto wet=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-wet.wav"));
+        if(dry.left.size()!=512||wet.left.size()!=512)
+            hostedCheck(false,"combined hosted source/effect stem decode");
+        const float expectedWetL=rawLeft*0.5f*0.5f;
+        const float expectedWetR=rawRight*0.5f*0.5f;
+        const float expectedOutL=expectedWetL*0.5f;
+        const float expectedOutR=expectedWetR*0.5f;
+        double outputEnergy=0;
+        for(int i=0;i<frames;++i){
+            const std::size_t index=static_cast<std::size_t>(i);
+            hostedCheck(std::abs(dry.left[index]-rawLeft)<1e-6f
+                &&std::abs(dry.right[index]-rawRight)<1e-6f,
+                "combined hosted DRY stem stays raw instrument source");
+            hostedCheck(std::abs(wet.left[index]-expectedWetL)<1e-6f
+                &&std::abs(wet.right[index]-expectedWetR)<1e-6f,
+                "combined hosted WET stem carries instrument audio through effect");
+            hostedCheck(std::abs(run.takeLeft[index]-expectedOutL)<1e-6f
+                &&std::abs(run.takeRight[index]-expectedOutR)<1e-6f
+                &&std::abs(run.monitorLeft[index]-expectedOutL)<1e-6f
+                &&std::abs(run.monitorRight[index]-expectedOutR)<1e-6f,
+                "combined hosted instrument/effect performed and monitor PCM");
+            for(const float value:{run.takeLeft[index],run.takeRight[index],
+                    run.monitorLeft[index],run.monitorRight[index]}){
+                hostedCheck(std::isfinite(value)&&std::abs(value)<=1.0f,
+                    "combined hosted output finite and bounded");
+                outputEnergy+=std::abs(static_cast<double>(value));
+            }
+        }
+        hostedCheck(outputEnergy>1e-3,"combined hosted effect output nonzero");
+    }
+    std::cout<<"PASS: hosted InputId 0 effect insert, real WET/DRY PCM, bypass, state/project restore, missing retention and unload at "<<block<<'\n';
+    return 0;
+}
 int hostedInstrumentProcessorTests(int block){
     using namespace hosted_fixture;
     hostedCheck(block==64||block==128,"hosted block size 64/128");
@@ -771,9 +1504,10 @@ int hostedInstrumentProcessorTests(int block){
                 o.setProperty("key",static_cast<juce::int64>(effectKey));
             });
             hostedCheck(!static_cast<bool>(openEffect.getProperty("ok",true))
-                &&openEffect.getProperty("error",{}).toString().contains("Effect insert runtime is not enabled")
-                &&!static_cast<bool>(f.snapshot().getProperty("hostedInstrument",{}).getProperty("selected",true)),
-                "effect open stays distinct and gated without loading an instrument");
+                &&!openEffect.getProperty("error",{}).toString().isEmpty()
+                &&!static_cast<bool>(f.snapshot().getProperty("hostedInstrument",{}).getProperty("selected",true))
+                &&!static_cast<bool>(f.snapshot().getProperty("hostedEffect",{}).getProperty("selected",true)),
+                "missing-effect binary open fails honestly without loading an instrument or fake effect");
             stripResult(f);
             const int beforeLibraryLoad=toneCreated.load();
             const auto openInstrument=pluginLibraryAction("open",[&](juce::DynamicObject& o){
@@ -925,7 +1659,7 @@ int hostedInstrumentProcessorTests(int block){
         }
     }
     std::cout<<"PASS: hosted InputId 0 VST3/LV2 owner plumbing, stereo routing, stems, state, failure and project open at "<<block<<'\n';
-    return 0;
+    return hostedEffectProcessorTests(block);
 }
 int hostedInstrumentCoreTests(int block){
     using namespace hosted_fixture;
@@ -956,6 +1690,20 @@ int hostedInstrumentCoreTests(int block){
         invalid.plugin.name.clear();invalid.plugin.manufacturer.clear();invalid.plugin.pluginVersion.clear();
         invalid.plugin.uniqueId=0;
         hostedCheck(!aion::validHostedInstrumentState(invalid),"partial hosted identity rejected");
+    }
+    {
+        aion::HostedEffectState effectState{};
+        hostedCheck(aion::validHostedEffectState(effectState)
+            &&aion::emptyHostedEffectState(effectState),"empty hosted effect state valid");
+        effectState.plugin=HostedTonePlugin::identity;
+        effectState.state={1,2,3,4,5};effectState.bypass=true;
+        hostedCheck(aion::validHostedEffectState(effectState),"hosted effect state valid");
+        auto invalidEffect=effectState;invalidEffect.plugin.format="AU";
+        hostedCheck(!aion::validHostedEffectState(invalidEffect),"unsupported hosted effect format rejected");
+        invalidEffect=effectState;invalidEffect.plugin.identifier.clear();
+        hostedCheck(!aion::validHostedEffectState(invalidEffect),"empty hosted effect identifier rejected");
+        invalidEffect=effectState;invalidEffect.state.assign(aion::hostedInstrumentStateMaxBytes+1,0);
+        hostedCheck(!aion::validHostedEffectState(invalidEffect),"oversized hosted effect state rejected");
     }
     // Plugin library value validation: canonical references, stable keys,
     // collision rejection and verified identities.
