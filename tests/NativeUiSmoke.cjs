@@ -427,8 +427,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  }
  // Master Rec reuses the original project/menu button and timer; no duplicate
  // recording controls/paragraphs exist in MASTER OUTPUT/VU. Presentation
- // fixtures drive recording/chooser state and elapsed timing without opening a
- // native destination dialog or writing audio.
+ // fixtures drive recording/chooser/save state and elapsed timing without
+ // starting a real capture or opening a destination dialog in this GUI smoke.
  {
   const masterRec=await evaluate(`(()=>{
    const btn=document.getElementById('masterRecBtn'),timer=document.getElementById('masterRecTimeDisplay'),section=btn?.closest('.project-capture-section'),vu=document.getElementById('mod-master');
@@ -454,8 +454,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await fixture('idle',0,'');
   if(snapshot.audioReady){
    // Reference KeyM parity through the real WebView2 keyboard path. The backend
-   // invoke is intercepted only to avoid opening an OS destination dialog; its
-   // synthesized completion uses the same bridge reply path as native.
+   // invoke is intercepted only to avoid creating a real local take in the GUI
+   // smoke; its synthesized completion uses the same bridge reply path as native.
    await evaluate(`window.masterKeyLog=[];window.masterEmitEvent=__JUCE__.backend.emitEvent;window.masterEmitByBackend=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitEvent=function(name,params){if(name==='__juce__invoke'&&params?.name==='aionRequest'&&params.params?.[0]?.operation==='masterRecord'){const request=params.params[0];window.masterKeyLog.push(request);window.masterEmitByBackend.call(this,'__juce__complete',JSON.stringify({promiseId:params.resultId,result:{_aionSession:request._aionSession,ok:true}}));return;}return window.masterEmitEvent.call(this,name,params);};window.masterDown=AionPerformance.prototype.down;AionPerformance.prototype.down=function(event){window.masterKeyboard=this;return window.masterDown.call(this,event);};document.activeElement?.blur();`);
    const sendM=async()=>{await call('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyM',key:'m',windowsVirtualKeyCode:77});await call('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyM',key:'m',windowsVirtualKeyCode:77});await delay(100);};
    // Choosing and idle share pressed=false/00:00, so wait for the idle snapshot
@@ -465,7 +465,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    await sendM();
    let masterKeys=await evaluate(`window.masterKeyLog`);
    assert.equal(masterKeys.length,1,'one M press sends exactly one master-record request: '+JSON.stringify(masterKeys));
-   assert.equal(masterKeys[0].action,'start');assert.equal(masterKeys[0].choose,true);assert.equal(typeof masterKeys[0].generation,'number');
+   assert.equal(masterKeys[0].action,'start');assert.equal(masterKeys[0].local,true);assert(!('choose' in masterKeys[0]));assert.equal(typeof masterKeys[0].generation,'number');
    assert.deepEqual(await evaluate(`({pressed:document.getElementById('masterRecBtn').getAttribute('aria-pressed'),timer:document.getElementById('masterRecTimeDisplay').textContent})`),{pressed:'false',timer:'00:00'},'M start leaves idle button/timer presentation unchanged');
    await fixture('recording',125.9,'RECORDING TEST TAKE');
    await sendM();
@@ -490,7 +490,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await evaluate(`if(window.savedMasterRecEmit){__JUCE__.backend.emitByBackend=window.savedMasterRecEmit;delete window.savedMasterRecEmit;}delete window.masterRecFixture;`);
   for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')==='false'`))break;await delay(50);}
   assert.equal(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')`),'false','idle restore clears pressed state');
-  console.log('PASS: Master Rec reuses original project/menu button and timer, removes VU duplicates and exposes recording/chooser state and timing');
+  console.log('PASS: Master Rec reuses original project/menu button and timer, removes VU duplicates and starts immediately in local take storage without a pre-capture picker');
  }
  // LIVE master mixer retains original master + InputId 0 strips and routes
  // through existing masterGain and InputMixer owners; unported strips stay out.

@@ -106,12 +106,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             <output id="native-master-value">0.50</output>`;
         document.querySelector('#mod-master .module-content').append(output);
         // Explicit performed-master recording reuses the original project/menu
-        // button and elapsed-time display. The native processor owns the
-        // destination dialog, sample-accurate start/stop, the performed-mix tap
-        // and the off-audio WAV writer; these original controls only order and
-        // present those commands. Never inject duplicate recording UI into VU.
+        // button and elapsed-time display. One press starts immediately into
+        // unique native local take storage with no destination picker; the next
+        // press stops and finalizes. Destination choice is deferred to explicit
+        // native save/export. Never inject duplicate recording UI into VU.
         const masterRecBtn=document.getElementById('masterRecBtn');
         const masterRecTimeDisplay=document.getElementById('masterRecTimeDisplay');
+        const exportMasterBtn=document.getElementById('exportMasterBtn');
+        const exportInputBtn=document.getElementById('exportInputBtn');
+        const exportAllBtn=document.getElementById('exportAllBtn');
         const masterHeader=document.querySelector('#mod-master .module-header span:first-child');
         const masterLabel=masterHeader?.textContent??'MASTER OUTPUT';
         // Capture original semantic selectors before stripping inline browser audio handlers.
@@ -1554,18 +1557,35 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const toggleMasterRecord=async()=>{
             if(!enabled()||!snapshot)return;
             const state=snapshot.masterRecordState||'idle';
-            if(state==='choosing')return;
+            if(state==='choosing'||snapshot.masterRecordSaveBusy)return;
             const active=state==='starting'||state==='recording'||state==='stopping';
             error='';
             try{
                 const reply=await rpc(active
                     ?{operation:'masterRecord',action:'stop'}
-                    :{operation:'masterRecord',action:'start',choose:true,generation:snapshot.generation});
+                    :{operation:'masterRecord',action:'start',local:true,generation:snapshot.generation});
                 if(!reply.ok)throw Error(reply.error||'RECORD MASTER was not accepted');
             }catch(e){notify(e.message);}
             refresh();
         };
         if(masterRecBtn)masterRecBtn.addEventListener('click',toggleMasterRecord);
+        const exportMasterTake=async()=>{
+            if(!enabled()||!snapshot)return;
+            const state=snapshot.masterRecordState||'idle';
+            if(state==='choosing'||snapshot.masterRecordSaveBusy)return;
+            if(state!=='saved'||!snapshot.masterRecordLocal||!snapshot.masterRecordLocalFinalized){
+                notify('No completed local RECORD MASTER take is available to save');
+                return;
+            }
+            error='';
+            try{
+                const reply=await rpc({operation:'masterRecord',action:'save',choose:true});
+                if(!reply.ok)throw Error(reply.error||'RECORD MASTER save was not accepted');
+            }catch(e){notify(e.message);}
+            refresh();
+        };
+        for(const exportButton of [exportMasterBtn,exportInputBtn,exportAllBtn])
+            if(exportButton)exportButton.addEventListener('click',exportMasterTake);
         monitor.addEventListener('change', () => setParameter('inputMonitor',monitor.checked?1:0));
         autoPlay.addEventListener('change',()=>setParameter('autoPlayAfterRecord',autoPlay.checked?1:0));
         const releaseStutter=track=>{if(snapshot)rpc({operation:'releaseStutter',track,generation:snapshot.generation}).catch(e=>notify(e.message));};
@@ -2191,19 +2211,34 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const state=snapshot.masterRecordState||'idle';
                 const recording=state==='recording'||state==='starting'||state==='stopping';
                 const choosing=state==='choosing';
+                const saving=!!snapshot.masterRecordSaveBusy;
                 if(masterRecBtn){
-                    masterRecBtn.disabled=!active||choosing;
+                    masterRecBtn.disabled=!active||choosing||saving;
                     masterRecBtn.setAttribute('aria-pressed',String(recording));
                     masterRecBtn.title=choosing
                         ?'Choose a master recording destination in the native dialog'
+                        :saving
+                        ?'Saving the completed master take to the chosen destination; the local take stays kept'
                         :recording
                         ?'Stop and finalize the current unmastered master take, input 0, loop, drone and sampler stems'
-                        :'Record the performed input+loop mix plus input 0, loop track, active drone and active sampler DRY/WET stems (drones and samplers also include the performed mix), excluding metronome/count-in, as unmastered float32 WAVs';
+                        :'Record the performed input+loop mix plus input 0, loop track, active drone and active sampler DRY/WET stems (drones and samplers also include the performed mix), excluding metronome/count-in, as unmastered float32 WAVs; starts immediately into local take storage and save/export chooses the destination later';
                 }
                 if(masterRecTimeDisplay){
                     const seconds=Math.max(0,Number(snapshot.masterRecordSeconds)||0);
                     const minutes=Math.floor(seconds/60),remainder=Math.floor(seconds%60);
                     masterRecTimeDisplay.textContent=`${String(minutes).padStart(2,'0')}:${String(remainder).padStart(2,'0')}`;
+                }
+                const exportReady=active&&state==='saved'&&!!snapshot.masterRecordLocal
+                    &&!!snapshot.masterRecordLocalFinalized&&!choosing&&!saving;
+                const exportTitle=saving
+                    ?'Saving the completed RECORD MASTER take; the local take stays kept'
+                    :exportReady
+                    ?'Save the completed local RECORD MASTER take plus its aligned input/loop/drone/sampler DRY/WET stems to a chosen destination'
+                    :'Record and finish a local RECORD MASTER take before exporting';
+                for(const exportButton of [exportMasterBtn,exportInputBtn,exportAllBtn]){
+                    if(!exportButton)continue;
+                    exportButton.disabled=!exportReady;
+                    exportButton.title=exportTitle;
                 }
             }
             const metroOn=!!snapshot.metronomeEnabled,metroFlash=metroOn&&!!snapshot.metronomeFlash;

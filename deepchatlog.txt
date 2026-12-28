@@ -22122,3 +22122,31 @@ OUTCOME: HostedInstrumentHost::discover() now filters explicit-directory LV2 res
 CHANGED: source/plugin/HostedInstrumentHost.h, tests/HostedInstrumentTests.cpp (staged; no protected path staged).
 EVIDENCE: build/agent-automation/runs/dev-hosted-scope-20261227/build-windows-20261227T210408046147Z-fe061fbe.log; build/agent-automation/runs/dev-hosted-scope-20261227/win-hosted64-20261227T210650449740Z-90842f6d.log; build/agent-automation/runs/dev-hosted-scope-20261227/linux-gate-20261227T210702396098Z-e73a4a83.log; build/agent-automation/runs/linux-gate-25577b7eae5847d98a8e4d3f3e0f6cf1/run-manifest.json (Linux kernel/project-save 64 and 128 PASS).
 REMAINING: coordinator Windows processor 64/128, core-sampler, processor-sampler 64/128, standalone/mouse-host build, mouse-sampler 64/128, master-record 64/128, full-preset UI/standalone; fresh independent audit. No hardware/listening claims.
+TASK TYPE: implementation
+FEATURE IDENTITY: Immediate MASTER REC local recording and export repairs reconciled from candidate patch 6470625 at current main
+ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/master.patch and its advisory report build/agent-automation/owner-master-shared-fx-20261227/master/audit-report.json against current main as source material only, without replacing newer accepted work or importing handoff files. Review the report and repair all six findings or record reviewed evidence that a finding no longer applies. Repair scope: protect active recording and save state against duplicate starts. Preserve the last completed take across failed starts. Keep chooser cancellation on the UI thread during device changes. Restore GUI export via existing EXP MASTER and applicable stem controls with no redesign. Require explicit safe overwrite handling for all outputs and clear invalid paths/status after cancellation or failure. Test these cases and playback. Preserve the accepted hosted-instrument work and other newer main changes. Keep repairs on this stage until accepted, then guarded commit and push before advancing to fx.patch.
+ACCEPTANCE CHECKLIST:
+- Reconcile master.patch against current main and document resolution of every conflict without replacing newer accepted work.
+- Duplicate or stale start during active recording or save preserves active recording/save state and status, with native regression evidence.
+- Completed local take metadata survives a subsequent failed or cancelled start, with evidence that saving the prior take still succeeds.
+- Chooser cancellation during prepare or device change stays on the UI thread with no cross-thread save-state race, with focused regression evidence.
+- Existing EXP MASTER and applicable stem GUI export controls work without redesign and completed takes can be saved from the UI.
+- Overwrite handling is explicit and consistent for master and all derived stem outputs, and cancelled/failed takes clear invalid paths and status.
+- Playback and focused master-record 64/128 native, CLI, UI and real pointer checks pass on current main, with protected paths untouched.
+- Fresh independent audio/state/concurrency review accepts the repaired stage, and only reviewed source is committed and pushed before advancing to fx.patch.TASK TYPE: implementation
+FEATURE IDENTITY: Immediate MASTER REC local recording and export repairs reconciled from candidate patch 6470625 at current main
+ACTIVE ASSIGNMENT: Candidate handoff - implementation complete; awaiting deterministic validation and fresh independent review.
+OUTCOME: Reconciled master.patch onto 318205b preserving hosted-instrument work. Repaired all six audit findings: busy start state/status preservation, separate last-completed local take recovery across failed/cancelled starts, atomic message-owned prepare/release save/take cleanup, existing EXP MASTER/EXP INPUT/EXP ALL GUI save wiring, consistent save-chooser full-set overwrite, and stale path/status/save-outcome/export clearing.
+CHANGED FILES: source/plugin/Processor.h and Processor.cpp, resources/native/looper.js, tests/MasterRecordTests.cpp, tests/MasterRecordUiTests.cjs, tests/NativeUiSmoke.cjs, tools/aion.py, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md.
+SOURCE CHECKPOINT: 318205b plus these working-tree changes; unrelated pre-existing working-tree changes untouched.
+EVIDENCE: build/repair-master-build.log; build/repair-master-64.log; build/repair-master-128.log; MasterRecordUiTests.cjs PASS; node --check PASS.
+REMAINING: Coordinator mapped build/syntax/Windows+Linux tests, fresh audio/state/concurrency audit and guarded push. Real WebView2/Standalone export click and OS save-dialog checks not run here.
+TASK TYPE: implementation
+FEATURE IDENTITY: Immediate MASTER REC local recording and deferred EXP MASTER/EXP INPUT/EXP ALL save repairs reconciled from master.patch onto 318205b
+ACTIVE ASSIGNMENT: Fix the Linux GCC compile failure in source/plugin/Processor.cpp at lines 2266, 2399, 2614, 3054 and 3168 where `masterRecordLocalDirectory={};` is an ambiguous juce::File assignment (File has operator=(const File&), operator=(File&&) and operator=(const String&); GCC rejects the braced empty initializer though MSVC accepted it). Replace each with an explicit unambiguously typed empty reset such as `masterRecordLocalDirectory = juce::File();` without changing behavior, keep the rest of the diff unchanged, then rerun the coordinator mapped validation so the blocked checks execute.
+ACCEPTANCE CHECKLIST:
+- Linux build/agent-automation/linux_gate.py isolated project-contracts run compiles Processor.cpp with no ambiguous operator= errors at the five lines and completes the gate.
+- Coordinator mapped validation reruns on the repaired working tree and passes source-whitespace, syntax, Windows builds/tests and linux-isolated-project-contracts with fresh exact-input evidence.
+- Previously blocked master-record-64, master-record-128, master-record-ui and downstream sampler/mouse/full-preset checks run and pass.
+- Windows 64/128 RECORD MASTER repair production-processor coverage stays passing with no behavioral change.
+- Fresh independent review confirms the fix is portability-only and records real WebView2 export/save-dialog checks honestly if still not run.

@@ -473,13 +473,30 @@ the CLI reports an unconfirmed outcome.
 python tools/aion.py master record --output "C:/Exports/Set-master.wav"
 python tools/aion.py master status
 python tools/aion.py master stop
+python tools/aion.py master save --output "C:/Exports/Set-master.wav"
 ```
 
-`master record` starts an explicit performed-master take at the next rendered
-sample; `master stop` stops it at an exact sample boundary and waits for the
-finalized file. The GUI master panel exposes the same `RECORD MASTER` /
-`STOP MASTER` control and uses the native save dialog; no second recorder or
-DSP graph exists. Capture is the performed input+loop mix after loop gain/pan/
+The existing project/menu `[M]ASTER REC` button and `M` key start capture
+immediately on one press into a unique local take directory (under
+`Aion-Looper/MasterTakes` in the platform application-data directory); no
+destination picker opens before capture. The next press stops and finalizes the
+complete local take. `masterRecord` action `start` with `local: true` is the
+shared GUI request; the explicit `master record --output` path still records
+directly to an authorized destination. `master stop` stops at an exact sample
+boundary and waits for the finalized file. Explicit save/export after stop is
+`master save --output` (or the `masterRecord` `save` request, with `choose: true`
+for the native destination dialog): the existing `EXP MASTER`, `EXP INPUT` and
+`EXP ALL` project controls open that save chooser for the completed local take.
+It copies the finalized master plus all aligned stems transactionally to the
+chosen `.wav` base, refuses existing destinations/derived stems unless overwrite
+is authorized, and keeps the completed local take recoverable if the save is
+cancelled or fails. The save-chooser selection authorizes replacing the chosen
+master and its derived stems consistently; a cancelled/failed save clears stale
+outcome/export fields while keeping the completed take. Snapshot
+fields report `masterRecordLocal`, `masterRecordLocalDirectory`,
+`masterRecordSaveBusy`, `masterRecordSaveOutcome`, `masterRecordExportPath` and
+`masterRecordExportStems` in addition to the take path/stems. No second recorder
+or DSP graph exists. Capture is the performed input+loop mix after loop gain/pan/
 mute and the MASTER fader, before the output limiter, and excludes the metronome
 and count-in. The first delivery writes canonical format-3 32-bit IEEE float WAV
 without normalization or limiting, so headroom above 0 dBFS is preserved; it is
@@ -493,9 +510,11 @@ trim, FX, fader, pan and mute; WET is after trim/empty FX and before fader, pan,
 mute, solo and monitor. Input mute, monitor-only solo, `inputMonitor` and monitor
 level never gate the stems. `master stop` and `master status` report `stems`
 entries with stable `inputId:0`, `tap` and `path`; snapshots expose the same
-`masterRecordStems`. `--overwrite` authorizes replacing the complete set; the
-native chooser confirmation covers the selected master destination and rejects
-an existing derived stem rather than silently replacing it. The audio callback
+`masterRecordStems`. `--overwrite` authorizes replacing the complete set for the
+direct record path; its native chooser covers the selected master destination
+and rejects an existing derived stem rather than silently replacing it, while
+the explicit completed-take save chooser authorizes replacing master and derived
+stems as one set. The audio callback
 writes only to prepared
 bounded storage; the message timer drains it to temporary siblings and publishes
 the complete master + stem set after successful header finalizes. Disk/write/

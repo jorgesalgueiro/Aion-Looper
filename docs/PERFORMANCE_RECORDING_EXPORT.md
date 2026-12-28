@@ -808,3 +808,50 @@ and physical-device checks are not established by software regressions.
   implemented. The pending runtime handoff is an unconditional audio-owner
   exchange (no stale revision gate), so an interleaved publish cannot retire the
   newest runtime or silence hosted input.
+
+## Immediate master recording and deferred local-take save/export - candidate 27 December 2026
+
+- The existing `[M]ASTER REC` control and `M` key now start capture immediately
+  on the first press with no destination dialog: the shared controller sends
+  `masterRecord action=start local:true generation=...`. The next press sends
+  `action=stop`, stops at an exact rendered sample boundary and finalizes the
+  complete master plus aligned EXP INPUT / EXP ALL stems into a safe unique
+  per-take local directory under `Aion-Looper/MasterTakes` (overridable only by
+  the native test seam). Repeated takes never overwrite earlier local takes.
+- The existing native recorder, tap positions, frame-aligned stem rings and
+  off-audio message-timer WAV writer are unchanged; the audio callback still
+  performs zero allocation/free/I/O and no second recorder or DSP graph exists.
+  The idle/recording title and elapsed `MM:SS` timer continue to reflect the
+  native `masterRecordFrames`/`masterRecordSeconds` state; completed local takes
+  keep their exact duration and path.
+- Destination choice is deferred to explicit save/export: the existing
+  `EXP MASTER` / `EXP INPUT` / `EXP ALL` project controls open the native save
+  destination for the completed local take when it is available. Direct export
+  also remains available through `masterRecord action=save` (direct `output` +
+  `overwrite`, or `choose:true` for the native save dialog) and CLI
+  `master save --output ... [--overwrite]`. The save copies the latest completed
+  local take set to the chosen base with transactional temporaries,
+  backup/rollback on authorized overwrite, conflict refusal, and clear disk/
+  publish failures. The save-chooser selection authorizes replacing the chosen
+  master and all derived stems consistently. Cancel/failure removes only
+  destination temporaries, clears stale save outcome/export fields and keeps the
+  completed local take recoverable for retry. The explicit CLI
+  `master record --output` direct-destination path remains unchanged.
+- The last completed local take is tracked separately from an in-progress
+  candidate: failed or cancelled new takes, local-storage failures, release and
+  cancellation restore its metadata/state so it remains saveable. Duplicate or
+  stale starts while a take or save is active preserve the active state and
+  status. Preparation/device-release cleanup is requested atomically and serviced
+  on the message thread, so prepare/reconfigure cannot race message-owned save
+  storage. Unfinished takes are cleaned on explicit cancel, preparation/device
+  release and failure, with clear status and cleared invalid paths.
+- Focused production-processor tests cover immediate local start with no
+  chooser, signal beyond a compact loop boundary without playing loops,
+  non-silent PCM, exact duration/timer, unique repeated takes, aligned stems,
+  explicit save/export/overwrite/conflict/rollback/cancel/failure recovery,
+  duplicate/stale start preservation, completed-take recovery across cancelled
+  and failed starts, chooser full-set overwrite, prepare-during-save
+  cancellation, unfinished-take cleanup, device release and bad local storage;
+  UI regressions cover the no-picker request shape, save-busy/export control
+  state and bounded detail. Heavy Windows/Linux 64/128 builds, real desktop UI
+  smoke and independent review are pending main coordinator integration.

@@ -512,7 +512,10 @@ public:
     void setMasterRecordDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
         masterRecordDestination=std::move(destination);
     }
+    // Deterministic unique local-take directory seam for immediate GUI recording.
+    void setMasterRecordLocalStorageForTest(juce::File root) {masterRecordLocalStorageOverride=std::move(root);}
     void injectMasterRecordFailureForTest(int failure) noexcept {masterRecordFailureInjection.store(failure,std::memory_order_release);}
+    void injectMasterRecordSaveFailureForTest(int failure) noexcept {masterRecordSaveFailureInjection.store(failure,std::memory_order_release);}
     MasterRecordState masterRecordStateForTest() const noexcept {return masterRecordState;}
     std::uint64_t masterRecordFramesForTest() const noexcept {return masterRecordFrames;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
@@ -1002,6 +1005,47 @@ private:
         bool dryTap=true;
         unsigned trackId=0;
     };
+    // Metadata of the last successfully finalized local take. It is kept
+    // separately from an in-progress candidate so a failed or cancelled new take
+    // never destroys the recoverable completed take.
+    struct MasterRecordOutputInfo {
+        juce::File target;
+        juce::String path;
+        bool loopStem=false;
+        bool droneStem=false;
+        bool samplerStem=false;
+        bool dryTap=true;
+        unsigned trackId=0;
+    };
+    struct MasterRecordCompletedTake {
+        bool valid=false;
+        std::vector<MasterRecordOutputInfo> outputs;
+        juce::File localDirectory;
+        bool limitReached=false;
+        std::uint32_t generation=0;
+        double captureRate=0;
+        std::uint64_t frames=0,startFrame=0;
+        aion::LoopTrackMask loopMask=0;
+        std::array<unsigned,aion::loopTrackMaskCount> loopTracks{};
+        unsigned loopTrackCount=0;
+        aion::DroneStemMask droneMask=0;
+        std::array<unsigned,aion::droneCapacity> droneTracks{};
+        unsigned droneTrackCount=0;
+        aion::SamplerStemMask samplerMask=0;
+        std::array<unsigned,aion::samplerCapacity> samplerTracks{};
+        unsigned samplerTrackCount=0;
+        juce::String status;
+    };
+    // Explicit save/export of the completed local take: copy sources to
+    // transactional destination temporaries in bounded message-service chunks.
+    struct MasterRecordSaveOutput {
+        juce::File source,target;
+        juce::String path,label;
+        std::unique_ptr<juce::TemporaryFile> temp;
+        std::unique_ptr<juce::FileInputStream> input;
+        std::unique_ptr<juce::FileOutputStream> output;
+        std::uint64_t totalBytes=0,copiedBytes=0;
+    };
     MasterRecordState masterRecordState=MasterRecordState::idle;
     juce::String masterRecordStatus;
     std::vector<MasterRecordOutput> masterRecordOutputs=std::vector<MasterRecordOutput>(3);
@@ -1013,6 +1057,22 @@ private:
     std::atomic<std::uint32_t> masterRecordChooserToken{0};
     bool masterRecordChooserOpen=false,masterRecordAudioStopped=false,masterRecordLimitReached=false;
     bool masterRecordCancelRequested=false,masterRecordOverwrite=false,masterRecordStemOverwrite=false;
+    // Unique local take storage for immediate GUI recording. Destination choice
+    // is deferred to the explicit save/export transaction.
+    juce::File masterRecordLocalStorageOverride,masterRecordLocalDirectory;
+    bool masterRecordLocalTake=false,masterRecordLocalFinalized=false;
+    MasterRecordCompletedTake masterRecordCompletedLocalTake;
+    bool masterRecordChooserForSave=false;
+    bool masterRecordSaving=false,masterRecordSaveOverwrite=false,masterRecordSaveStemOverwrite=false;
+    std::vector<MasterRecordSaveOutput> masterRecordSaveOutputs;
+    std::size_t masterRecordSaveIndex=0;
+    std::vector<char> masterRecordSaveBuffer;
+    std::uint32_t masterRecordSaveId=0;
+    int masterRecordSaveOutcome=0; // 0 idle, 1 saving, 2 saved, 3 failed, 4 cancelled.
+    std::atomic<int> masterRecordSaveFailureInjection{0};
+    double masterRecordCaptureRate=0;
+    juce::String masterRecordExportPath;
+    juce::Array<juce::var> masterRecordExportStems;
     std::vector<std::vector<float>> masterRecordChunkLeft=std::vector<std::vector<float>>(3);
     std::vector<std::vector<float>> masterRecordChunkRight=std::vector<std::vector<float>>(3);
     aion::LoopTrackMask masterRecordLoopMask=0;
@@ -1025,17 +1085,36 @@ private:
     std::array<unsigned,aion::samplerCapacity> masterRecordSamplerTracks{};
     unsigned masterRecordSamplerTrackCount=0;
     std::atomic<int> masterRecordFailureInjection{0};
-    // Device release may run on the audio/host thread. It publishes only this
-    // lock-free terminal request; the message timer owns chooser/file cleanup.
+    // Device release/prepare may run on the audio/host thread. They publish only
+    // lock-free terminal requests; the message timer owns chooser/file cleanup.
     std::atomic<bool> masterRecordReleaseRequested{false};
+    std::atomic<bool> masterRecordPrepareRequested{false};
     void serviceMasterRecord();
     juce::Array<juce::var> masterRecordStemSnapshot() const;
+    void appendMasterRecordStem(juce::Array<juce::var>& stems,const MasterRecordOutput& output,
+        std::size_t index,const juce::String& path) const;
+    juce::File masterRecordLocalStorageRoot() const;
     void discardMasterRecordOutputs() noexcept;
+    void clearMasterRecordOutputMetadata() noexcept;
+    void storeCompletedLocalTake();
+    void restoreCompletedLocalTake(const juce::String& status);
+    void rejectMasterRecordAdmission(const juce::String& error);
+    void failMasterRecordSaveAdmission(const juce::String& error);
+    bool ensureCompletedLocalTakeActive();
     bool beginMasterRecordChooser(std::uint32_t generation,juce::String& error);
+    bool beginMasterRecordLocal(std::uint32_t generation,juce::String& error);
+    bool beginMasterRecordSaveChooser(juce::String& error);
     void launchMasterRecordChooser(std::uint32_t generation);
     void completeMasterRecordChooser(std::uint32_t chooserToken,const juce::File& selected);
+    void completeMasterRecordSaveChooser(std::uint32_t chooserToken,const juce::File& selected);
     bool beginMasterRecord(const juce::File& target,bool overwriteAuthorized,bool overwriteStemsAuthorized,
         std::uint32_t generation,juce::String& error);
+    bool beginMasterRecordSave(const juce::File& destination,bool overwriteMasterAuthorized,
+        bool overwriteStemsAuthorized,juce::String& error);
+    void serviceMasterRecordSave();
+    void publishMasterRecordSave();
+    void failMasterRecordSave(const juce::String& status);
+    void cancelMasterRecordSave();
     bool stopMasterRecord(juce::String& error);
     void cancelMasterRecord(bool userCancel);
     void abortMasterRecord(const juce::String& status,bool userCancel=false);

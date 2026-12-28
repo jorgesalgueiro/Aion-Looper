@@ -1091,6 +1091,12 @@ def main(argv=None):
     master_record.add_argument('--overwrite', action='store_true',
         help='Allow replacing an existing destination')
     master_commands.add_parser('stop', help='Stop and finalize the current master take')
+    master_save = master_commands.add_parser('save',
+        help='Save the completed local master take to a chosen .wav destination plus its aligned stems')
+    master_save.add_argument('--output', required=True,
+        help='Absolute .wav destination for the saved unmastered master take')
+    master_save.add_argument('--overwrite', action='store_true',
+        help='Allow replacing an existing destination and its derived stems')
     master_commands.add_parser('status', help='Report the current master-recording state')
     sampler = commands.add_parser('sampler',
         help='Native sampler tracks: load/play/stop, destructive reverse/normalize, mixer controls, isolated regular FX chain and presets')
@@ -1740,6 +1746,17 @@ def main(argv=None):
                        'output': str(path), 'overwrite': bool(args.overwrite),
                        'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
+        elif args.master_action == 'save':
+            path = Path(args.output).expanduser()
+            if not path.is_absolute():
+                raise ValueError('master save --output must be absolute')
+            if path.suffix.lower() != '.wav':
+                raise ValueError('master save --output must end in .wav')
+            if path.exists() and not args.overwrite:
+                return {'ok': False, 'error': 'Master save destination exists; pass --overwrite to authorize replacement'}
+            request = {'operation': 'masterRecord', 'action': 'save',
+                       'output': str(path), 'overwrite': bool(args.overwrite),
+                       'expiresAt': int(time.time() * 1000) + 4000}
         elif args.master_action == 'stop':
             request = {'operation': 'masterRecord', 'action': 'stop'}
         else:
@@ -1965,6 +1982,33 @@ def main(argv=None):
                             error=observed.get('projectSaveStatus') or ('Project save ended as ' + (state or 'unknown')))
             time.sleep(.01)
         return dict(reply, ok=False, error='Project save outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'master' and args.master_action == 'save' and reply.get('ok'):
+        wanted = reply.get('saveId')
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if wanted and observed.get('masterRecordSaveId') == wanted:
+                outcome = observed.get('masterRecordSaveOutcome')
+                if outcome != 1:
+                    if outcome == 2:
+                        return dict(reply, ok=True, saveBusy=False,
+                                    state=observed.get('masterRecordState', ''),
+                                    status=observed.get('masterRecordStatus', ''),
+                                    path=observed.get('masterRecordExportPath', ''),
+                                    stems=observed.get('masterRecordExportStems', []),
+                                    localPath=observed.get('masterRecordPath', ''),
+                                    localStems=observed.get('masterRecordStems', []))
+                    return dict(reply, ok=False, saveBusy=False,
+                                state=observed.get('masterRecordState', ''),
+                                status=observed.get('masterRecordStatus', ''),
+                                error=observed.get('masterRecordStatus') or 'Master save did not complete',
+                                localPath=observed.get('masterRecordPath', ''),
+                                localStems=observed.get('masterRecordStems', []))
+            time.sleep(.02)
+        return dict(reply, ok=False, saveBusy=False,
+                    error='Master save outcome is unconfirmed; inspect status before retrying')
     if args.command == 'master' and args.master_action == 'stop' and reply.get('ok'):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:

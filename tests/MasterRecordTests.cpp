@@ -6005,6 +6005,793 @@ static void samplerMasterStemProcessorTests(int block){
     p.reset();
     masterCheck(root.deleteRecursively(),"sampler stem temp cleanup");
 }
+static void localMasterRecordProcessorTests(int block){
+    using namespace aion;
+    masterCheck(block==64||block==128,"local master record block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-master-local-"+juce::Uuid().toString());
+    masterCheck(root.createDirectory().wasOk(),"local master temp directory");
+    auto p=std::make_unique<AionProcessor>();
+    p->setPlayConfigDetails(2,2,48000,block);
+    p->prepareToPlay(48000,block);
+    const auto localRoot=root.getChildFile("takes");
+    p->setMasterRecordLocalStorageForTest(localRoot);
+    juce::AudioBuffer<float> audio(2,block),flush(2,0);
+    juce::MidiBuffer midi;
+    auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto call=[&](const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        juce::var value(object);
+        build(*object);
+        return p->request({value});
+    };
+    auto setParameter=[&](const char* id,double value){
+        auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","setParameter");
+            object.setProperty("id",id);
+            object.setProperty("value",value);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"local master parameter");
+    };
+    auto stateOf=[&](const juce::var& value){return value.getProperty("masterRecordState",{}).toString();};
+    auto waitState=[&](const char* wanted,const char* why,bool audioFlush=false){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            if(audioFlush){p->processBlock(flush,midi);midi.clear();}
+            observed=snapshot();
+            const auto state=stateOf(observed);
+            if(state==wanted)return observed;
+            if(state=="failed"&&juce::String(wanted)!="failed")
+                masterCheck(false,(juce::String(why)+": ").toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+        return observed;
+    };
+    auto waitSave=[&](juce::int64 wanted){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            observed=snapshot();
+            if(wanted>0&&static_cast<juce::int64>(observed.getProperty("masterRecordSaveId",0))!=wanted){
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            if(static_cast<int>(observed.getProperty("masterRecordSaveOutcome",0))!=1
+                &&!static_cast<bool>(observed.getProperty("masterRecordSaveBusy",true)))
+                return observed;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,"local master save settles");
+        return observed;
+    };
+    auto decode=[&](const juce::File& file,int frames,const char* why){
+        const auto bytes=readMasterFile(file);
+        WavData decoded;
+        masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            48000,static_cast<std::uint32_t>(frames),decoded)==WavDecodeStatus::ok,why);
+        masterCheck(decoded.channels==2&&decoded.left.size()==static_cast<std::size_t>(frames)
+            &&decoded.right.size()==static_cast<std::size_t>(frames),why);
+        return decoded;
+    };
+    setParameter("masterGain",1.0);
+    setParameter("inputMonitor",1.0);
+    setParameter("syncMode",1.0);
+    setParameter("syncBpm",999.0);
+    setParameter("syncBars",1.0);
+    setParameter("syncNum",1.0);
+    setParameter("syncDen",16.0);
+    for(int n=0;n<2048;n+=block){
+        audio.clear();
+        p->processBlock(audio,midi);midi.clear();
+    }
+    const auto initial=snapshot();
+    const double gridSeconds=static_cast<double>(initial.getProperty("gridLength",0.0));
+    const int frames=4096;
+    masterCheck(gridSeconds>0.0&&static_cast<double>(frames)>gridSeconds*48000.0,
+        "local take test records beyond a compact loop boundary without playing loops");
+    auto chooserCalls=std::make_shared<int>(0);
+    p->setMasterRecordDestinationForTest([chooserCalls](const juce::String&,std::function<void(juce::File)> complete){
+        ++*chooserCalls;
+        if(complete)complete(juce::File{});
+    });
+    auto startLocal=[&]{
+        const auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("local",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+            reply.getProperty("error",{}).toString().toRawUTF8());
+        return reply;
+    };
+    auto stopTake=[&]{
+        auto reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"local take stop accepted");
+        p->processBlock(flush,midi);midi.clear();
+        return waitState("saved","local take finalizes");
+    };
+    startLocal();
+    masterCheck(*chooserCalls==0,"local take start never invokes the native destination chooser");
+    const auto started=snapshot();
+    masterCheck(stateOf(started)=="starting"||stateOf(started)=="recording",
+        "local take starts immediately without choosing state");
+    waitState("recording","local take starts recording",true);
+    std::vector<float> expectedLeft(static_cast<std::size_t>(frames)),expectedRight(static_cast<std::size_t>(frames));
+    for(int n=0;n<frames;n+=block){
+        for(int i=0;i<block;++i){
+            const auto index=n+i;
+            const float t=static_cast<float>(index);
+            const float left=0.25f*std::sin(t*0.07f)+0.1f;
+            const float right=-0.2f*std::cos(t*0.05f);
+            expectedLeft[static_cast<std::size_t>(index)]=left;
+            expectedRight[static_cast<std::size_t>(index)]=right;
+            audio.setSample(0,i,left);audio.setSample(1,i,right);
+        }
+        p->processBlock(audio,midi);midi.clear();
+    }
+    const auto during=snapshot();
+    masterCheck(stateOf(during)=="recording","local take keeps recording beyond the loop boundary");
+    masterCheck(static_cast<bool>(during.getProperty("masterRecordLocal",false)),"local take is identified in the snapshot");
+    const double duringSeconds=static_cast<double>(during.getProperty("masterRecordSeconds",0.0));
+    const auto duringFrames=static_cast<juce::int64>(during.getProperty("masterRecordFrames",0));
+    masterCheck(duringFrames>0&&duringSeconds>0.0
+        &&std::abs(duringSeconds-static_cast<double>(duringFrames)/48000.0)<1e-9,
+        "local recording timer follows rendered frames while running");
+    auto saved=stopTake();
+    masterCheck(static_cast<bool>(saved.getProperty("masterRecordLocal",false))
+        &&static_cast<bool>(saved.getProperty("masterRecordLocalFinalized",false)),
+        "local take is marked finalized");
+    const auto firstMaster=juce::File(saved.getProperty("masterRecordPath",{}).toString());
+    masterCheck(firstMaster.existsAsFile()&&firstMaster.getFileName()=="master.wav"
+        &&firstMaster.isAChildOf(localRoot),"local master is finalized in unique local storage");
+    const auto firstDirectory=firstMaster.getParentDirectory();
+    masterCheck(firstDirectory.isAChildOf(localRoot),"local take has its own unique directory");
+    masterCheck(static_cast<juce::int64>(saved.getProperty("masterRecordFrames",0))==frames,
+        "local take exact frame duration");
+    masterCheck(std::abs(static_cast<double>(saved.getProperty("masterRecordSeconds",0.0))
+        -static_cast<double>(frames)/48000.0)<1e-9,"local saved timer keeps exact duration");
+    masterCheck(saved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("saved locally")
+        &&saved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage"),
+        "saved local take reports recoverable local storage");
+    const auto decodedFirst=decode(firstMaster,frames,"local master WAV decodes");
+    double peak=0.0,rms=0.0;
+    for(int i=0;i<frames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        masterCheck(std::abs(decodedFirst.left[index]-expectedLeft[index])<1e-4f
+            &&std::abs(decodedFirst.right[index]-expectedRight[index])<1e-4f,
+            "local master captures the performed signal beyond the loop boundary");
+        peak=std::max(peak,static_cast<double>(std::abs(decodedFirst.left[index])));
+        rms+=static_cast<double>(decodedFirst.left[index])*static_cast<double>(decodedFirst.left[index]);
+    }
+    rms=std::sqrt(rms/static_cast<double>(frames));
+    masterCheck(peak>0.1&&rms>0.05,"local master is non-silent PCM with signal");
+    auto* stems=saved.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(stems&&stems->size()==2,"local take writes aligned input dry/wet stems");
+    for(const auto& entry:*stems){
+        const auto stemFile=juce::File(entry.getProperty("path",{}).toString());
+        masterCheck(stemFile.existsAsFile()&&stemFile.getParentDirectory()==firstDirectory,
+            "local stem is finalized beside the local master");
+        const auto decodedStem=decode(stemFile,frames,"local stem WAV decodes");
+        double stemPeak=0.0;
+        for(int i=0;i<frames;++i)stemPeak=std::max(stemPeak,static_cast<double>(
+            std::abs(decodedStem.left[static_cast<std::size_t>(i)])));
+        masterCheck(stemPeak>0.01,"local aligned stem carries signal");
+    }
+    const auto firstBytes=readMasterFile(firstMaster);
+    // Repeated take: a new unique local directory never overwrites the prior take.
+    startLocal();
+    waitState("recording","second local take starts recording",true);
+    const int secondFrames=block*5;
+    for(int n=0;n<secondFrames;n+=block){
+        for(int i=0;i<block;++i){audio.setSample(0,i,0.3f);audio.setSample(1,i,-0.25f);}
+        p->processBlock(audio,midi);midi.clear();
+    }
+    auto secondSaved=stopTake();
+    const auto secondMaster=juce::File(secondSaved.getProperty("masterRecordPath",{}).toString());
+    masterCheck(secondMaster.existsAsFile()&&secondMaster!=firstMaster
+        &&secondMaster.getParentDirectory()!=firstDirectory,"second local take gets a new unique directory");
+    masterCheck(firstMaster.existsAsFile()&&readMasterFile(firstMaster)==firstBytes,
+        "repeated local take leaves the earlier completed take untouched");
+    masterCheck(static_cast<juce::int64>(secondSaved.getProperty("masterRecordFrames",0))==secondFrames,
+        "second local take has its exact distinct duration");
+    auto* secondStems=secondSaved.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(secondStems&&secondStems->size()==2,"second local take has aligned stems");
+    const auto localDryStem=juce::File((*secondStems)[0].getProperty("path",{}).toString());
+    // Explicit save/export after stop: copies the complete set transactionally and
+    // leaves the completed local take available for recovery/retry.
+    const auto exportTarget=root.getChildFile("exported-master.wav");
+    const auto exportDry=root.getChildFile("exported-master.input0-dry.wav");
+    const auto exportWet=root.getChildFile("exported-master.input0-wet.wav");
+    auto saveReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",exportTarget.getFullPathName());
+    });
+    masterCheck(static_cast<bool>(saveReply.getProperty("ok",{})),
+        saveReply.getProperty("error",{}).toString().toRawUTF8());
+    const auto saveId=static_cast<juce::int64>(saveReply.getProperty("saveId",0));
+    masterCheck(static_cast<bool>(saveReply.getProperty("saveBusy",false))&&saveId>0,"explicit save is admitted asynchronously");
+    auto saveSettled=waitSave(saveId);
+    masterCheck(static_cast<int>(saveSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&!static_cast<bool>(saveSettled.getProperty("masterRecordSaveBusy",true)),
+        "explicit save succeeds");
+    masterCheck(exportTarget.existsAsFile()&&exportDry.existsAsFile()&&exportWet.existsAsFile(),
+        "explicit save publishes destination master and aligned stems");
+    masterCheck(readMasterFile(exportTarget)==readMasterFile(secondMaster),
+        "explicit save master bytes match the completed local take");
+    masterCheck(saveSettled.getProperty("masterRecordExportPath",{}).toString()==exportTarget.getFullPathName(),
+        "explicit save reports export destination path");
+    masterCheck(secondMaster.existsAsFile(),"completed local take remains after explicit save");
+    // Existing destination and derived stem conflicts are refused without overwrite.
+    auto conflictReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",exportTarget.getFullPathName());
+    });
+    masterCheck(!static_cast<bool>(conflictReply.getProperty("ok",true))
+        &&conflictReply.getProperty("error",{}).toString().containsIgnoreCase("save destination exists"),
+        "explicit save refuses to overwrite without authorization");
+    masterCheck(secondMaster.existsAsFile(),"refused overwrite keeps completed local take");
+    const auto stemConflict=root.getChildFile("save-stem-conflict.wav");
+    const auto stemConflictDry=root.getChildFile("save-stem-conflict.input0-dry.wav");
+    masterCheck(stemConflictDry.replaceWithText("keep-save-dry"),"save stem conflict fixture");
+    conflictReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",stemConflict.getFullPathName());
+    });
+    masterCheck(!static_cast<bool>(conflictReply.getProperty("ok",true))
+        &&conflictReply.getProperty("error",{}).toString().containsIgnoreCase("input stem destination exists"),
+        "explicit save refuses an existing derived stem without authorization");
+    masterCheck(!stemConflict.existsAsFile()&&stemConflictDry.loadFileAsString()=="keep-save-dry",
+        "rejected save stem conflict leaves files untouched");
+    masterCheck(exportTarget.replaceWithText("old-export")&&exportDry.replaceWithText("old-dry"),
+        "save overwrite fixture");
+    auto overwriteReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",exportTarget.getFullPathName());
+        object.setProperty("overwrite",true);
+    });
+    masterCheck(static_cast<bool>(overwriteReply.getProperty("ok",{})),
+        overwriteReply.getProperty("error",{}).toString().toRawUTF8());
+    saveSettled=waitSave(static_cast<juce::int64>(overwriteReply.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(saveSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&readMasterFile(exportTarget)==readMasterFile(secondMaster)
+        &&readMasterFile(exportDry)==readMasterFile(localDryStem),
+        "authorized save overwrite publishes the complete replacement set");
+    // Save chooser cancel/failure keeps the completed local take recoverable.
+    auto chooserCb=std::make_shared<std::function<void(juce::File)>>();
+    p->setMasterRecordDestinationForTest([chooserCb](const juce::String&,std::function<void(juce::File)> complete){
+        *chooserCb=std::move(complete);
+    });
+    auto chooseSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("choose",true);
+    });
+    masterCheck(static_cast<bool>(chooseSave.getProperty("ok",{}))
+        &&stateOf(snapshot())=="choosing","explicit save chooser opens only on request");
+    masterCheck(chooserCb&&*chooserCb,"save chooser callback captured");
+    (*chooserCb)(juce::File{});
+    const auto chooserCancelled=snapshot();
+    masterCheck(stateOf(chooserCancelled)=="saved"
+        &&chooserCancelled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("save cancelled")
+        &&chooserCancelled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage"),
+        "cancelled save chooser returns to saved with the local take kept");
+    masterCheck(secondMaster.existsAsFile(),"local take survives save chooser cancellation");
+    const auto chooserTarget=root.getChildFile("chooser-saved.wav");
+    chooseSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("choose",true);
+    });
+    masterCheck(static_cast<bool>(chooseSave.getProperty("ok",{}))&&chooserCb&&*chooserCb,
+        "save chooser reopens after cancellation");
+    (*chooserCb)(chooserTarget);
+    auto chooserStarted=snapshot();
+    const auto chooserSaveId=static_cast<juce::int64>(chooserStarted.getProperty("masterRecordSaveId",0));
+    saveSettled=waitSave(chooserSaveId);
+    masterCheck(static_cast<int>(saveSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&chooserTarget.existsAsFile()&&readMasterFile(chooserTarget)==readMasterFile(secondMaster),
+        "save chooser saves the completed local take");
+    // Disk write/publish failure during save cleans destination temporaries and
+    // keeps the completed local take; an authorized replacement rolls back.
+    const auto failedSaveTarget=root.getChildFile("failed-save.wav");
+    p->injectMasterRecordSaveFailureForTest(1);
+    auto failedSaveReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",failedSaveTarget.getFullPathName());
+    });
+    masterCheck(static_cast<bool>(failedSaveReply.getProperty("ok",{})),"save write failure admission");
+    saveSettled=waitSave(static_cast<juce::int64>(failedSaveReply.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(saveSettled.getProperty("masterRecordSaveOutcome",0))==3
+        &&saveSettled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("could not write")
+        &&saveSettled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage"),
+        "save write failure reports clearly and keeps the local take");
+    masterCheck(!failedSaveTarget.existsAsFile()&&secondMaster.existsAsFile(),
+        "failed save publishes no partial destination and keeps local take");
+    const auto rollbackTarget=root.getChildFile("save-rollback.wav");
+    const auto rollbackDry=root.getChildFile("save-rollback.input0-dry.wav");
+    const auto rollbackWet=root.getChildFile("save-rollback.input0-wet.wav");
+    masterCheck(rollbackTarget.replaceWithText("previous-master")
+        &&rollbackDry.replaceWithText("previous-dry")&&rollbackWet.replaceWithText("previous-wet"),
+        "save rollback fixture");
+    p->injectMasterRecordSaveFailureForTest(2);
+    auto rollbackReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",rollbackTarget.getFullPathName());
+        object.setProperty("overwrite",true);
+    });
+    masterCheck(static_cast<bool>(rollbackReply.getProperty("ok",{})),"save rollback admission");
+    saveSettled=waitSave(static_cast<juce::int64>(rollbackReply.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(saveSettled.getProperty("masterRecordSaveOutcome",0))==3
+        &&saveSettled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("could not publish"),
+        "save publish failure reports clearly");
+    masterCheck(rollbackTarget.loadFileAsString()=="previous-master"
+        &&rollbackDry.loadFileAsString()=="previous-dry"
+        &&rollbackWet.loadFileAsString()=="previous-wet"
+        &&secondMaster.existsAsFile(),"save publish failure restores prior set and keeps local take");
+    // Explicit cancel of a new local take cleans only that unfinished take.
+    const auto completedDirectories=localRoot.getNumberOfChildFiles(juce::File::findDirectories);
+    masterCheck(completedDirectories==2,"two completed local takes remain in storage");
+    startLocal();
+    waitState("recording","cancelled local take starts",true);
+    for(int i=0;i<block;++i){audio.setSample(0,i,0.2f);audio.setSample(1,i,0.2f);}
+    p->processBlock(audio,midi);midi.clear();
+    auto cancelReply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","cancel");
+    });
+    masterCheck(static_cast<bool>(cancelReply.getProperty("ok",{})),"local take cancel accepted");
+    auto cancelledTake=snapshot();
+    masterCheck(stateOf(cancelledTake)=="saved"
+        &&cancelledTake.getProperty("masterRecordPath",{}).toString()==secondMaster.getFullPathName()
+        &&cancelledTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("cancelled")
+        &&cancelledTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage")
+        &&localRoot.getNumberOfChildFiles(juce::File::findDirectories)==completedDirectories,
+        "cancelled local take removes its unfinished directory and restores the completed take");
+    masterCheck(firstMaster.existsAsFile()&&secondMaster.existsAsFile(),
+        "completed local takes survive subsequent cancellation");
+    // Device release cleans an unfinished local take and reports clearly;
+    // resolution of the completed local take is not destroyed by the release.
+    p->releaseResources();
+    p->prepareToPlay(48000,block);
+    for(int n=0;n<2048;n+=block){audio.clear();p->processBlock(audio,midi);midi.clear();}
+    startLocal();
+    waitState("recording","release local take starts",true);
+    for(int i=0;i<block;++i){audio.setSample(0,i,0.15f);audio.setSample(1,i,-0.15f);}
+    p->processBlock(audio,midi);midi.clear();
+    p->releaseResources();
+    auto releasedTake=snapshot();
+    masterCheck(stateOf(releasedTake)=="saved"
+        &&releasedTake.getProperty("masterRecordPath",{}).toString()==secondMaster.getFullPathName()
+        &&releasedTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("audio device released")
+        &&releasedTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage")
+        &&localRoot.getNumberOfChildFiles(juce::File::findDirectories)==completedDirectories,
+        "device release cancels unfinished local take and restores the completed take");
+    masterCheck(firstMaster.existsAsFile()&&secondMaster.existsAsFile(),
+        "completed local takes survive device release of a later take");
+    // A failing local storage root is refused before recording with a clear error.
+    p->prepareToPlay(48000,block);
+    for(int n=0;n<2048;n+=block){audio.clear();p->processBlock(audio,midi);midi.clear();}
+    const auto badRoot=root.getChildFile("not-a-directory");
+    masterCheck(badRoot.replaceWithText("occupied"),"local storage failure fixture");
+    p->setMasterRecordLocalStorageForTest(badRoot);
+    const auto badReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("local",true);
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(!static_cast<bool>(badReply.getProperty("ok",true))
+        &&badReply.getProperty("error",{}).toString().containsIgnoreCase("local take storage"),
+        "unavailable local take storage is refused clearly");
+    const auto afterBadRoot=snapshot();
+    masterCheck(stateOf(afterBadRoot)=="saved"
+        &&afterBadRoot.getProperty("masterRecordPath",{}).toString()==secondMaster.getFullPathName()
+        &&afterBadRoot.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage"),
+        "failed local storage start preserves the completed take for recovery");
+    p->setMasterRecordDestinationForTest({});
+    p->setMasterRecordLocalStorageForTest({});
+    p.reset();
+    masterCheck(root.deleteRecursively(),"local master temp cleanup");
+    std::cout<<"PASS: immediate local RECORD MASTER at "<<block<<" frames: no pre-capture chooser, signal beyond loop "
+        "boundary without loops, exact duration/timer, unique repeated takes, explicit transactional save/export, "
+        "cancel/failure recovery and disk/device failure cleanup\n";
+}
+static void masterRecordRepairProcessorTests(int block){
+    using namespace aion;
+    masterCheck(block==64||block==128,"master record repair block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-master-repair-"+juce::Uuid().toString());
+    masterCheck(root.createDirectory().wasOk(),"master repair temp directory");
+    auto p=std::make_unique<AionProcessor>();
+    p->setPlayConfigDetails(2,2,48000,block);
+    p->prepareToPlay(48000,block);
+    const auto localRoot=root.getChildFile("takes");
+    p->setMasterRecordLocalStorageForTest(localRoot);
+    juce::AudioBuffer<float> audio(2,block),flush(2,0);
+    juce::MidiBuffer midi;
+    for(int n=0;n<2048;n+=block){audio.clear();p->processBlock(audio,midi);midi.clear();}
+    auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto call=[&](const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        juce::var value(object);
+        build(*object);
+        return p->request({value});
+    };
+    auto stateOf=[&](const juce::var& value){return value.getProperty("masterRecordState",{}).toString();};
+    auto arraySize=[&](const juce::var& value,const char* key){
+        const auto* array=value.getProperty(key,{}).getArray();
+        return array?array->size():0;
+    };
+    auto waitState=[&](const char* wanted,const char* why,bool audioFlush=false){
+        juce::var observed;
+        for(unsigned n=0;n<40000;++n){
+            if(audioFlush){p->processBlock(flush,midi);midi.clear();}
+            observed=snapshot();
+            const auto state=stateOf(observed);
+            if(state==wanted)return observed;
+            if(state=="failed"&&juce::String(wanted)!="failed")
+                masterCheck(false,(juce::String(why)+" got failed: "+observed.getProperty("masterRecordStatus",{}).toString()).toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+        return observed;
+    };
+    auto waitSave=[&](juce::int64 wanted){
+        juce::var observed;
+        for(unsigned n=0;n<40000;++n){
+            observed=snapshot();
+            if(wanted>0&&static_cast<juce::int64>(observed.getProperty("masterRecordSaveId",0))!=wanted){
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            if(static_cast<int>(observed.getProperty("masterRecordSaveOutcome",0))!=1
+                &&!static_cast<bool>(observed.getProperty("masterRecordSaveBusy",true)))
+                return observed;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,"master repair save settles");
+        return observed;
+    };
+    auto startLocal=[&]{
+        const auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("local",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),reply.getProperty("error",{}).toString().toRawUTF8());
+        return reply;
+    };
+    auto startDirect=[&](const juce::File& target,int generationOverride=-1){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",target.getFullPathName());
+            object.setProperty("generation",generationOverride>=0
+                ?generationOverride
+                :static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+    };
+    auto stopTake=[&]{
+        auto reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"master repair take stop accepted");
+        p->processBlock(flush,midi);midi.clear();
+        return waitState("saved","master repair take finalizes");
+    };
+    auto recordFrames=[&](int frames,bool varying){
+        for(int n=0;n<frames;n+=block){
+            for(int i=0;i<block;++i){
+                const auto index=static_cast<float>(n+i);
+                const float value=varying?0.22f*std::sin(index*0.031f):(n+i)%2?0.2f:-0.2f;
+                audio.setSample(0,i,value);audio.setSample(1,i,-value*0.5f);
+            }
+            p->processBlock(audio,midi);midi.clear();
+        }
+    };
+    p->setMasterRecordDestinationForTest({});
+    // Cancelled/failed unfinished takes without a completed take clear paths,
+    // stem metadata, local directory and save/export outcome.
+    startLocal();
+    waitState("recording","repair first unfinished take records",true);
+    recordFrames(block*2,true);
+    auto cancelReply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","cancel");
+    });
+    masterCheck(static_cast<bool>(cancelReply.getProperty("ok",{})),"repair cancel accepted");
+    auto cancelledFresh=snapshot();
+    masterCheck(stateOf(cancelledFresh)=="cancelled"
+        &&cancelledFresh.getProperty("masterRecordPath",{}).toString().isEmpty()
+        &&arraySize(cancelledFresh,"masterRecordStems")==0
+        &&cancelledFresh.getProperty("masterRecordLocalDirectory",{}).toString().isEmpty()
+        &&!static_cast<bool>(cancelledFresh.getProperty("masterRecordLocal",true))
+        &&!static_cast<bool>(cancelledFresh.getProperty("masterRecordLocalFinalized",true))
+        &&cancelledFresh.getProperty("masterRecordExportPath",{}).toString().isEmpty()
+        &&arraySize(cancelledFresh,"masterRecordExportStems")==0
+        &&static_cast<int>(cancelledFresh.getProperty("masterRecordSaveOutcome",-1))==0
+        &&localRoot.getNumberOfChildFiles(juce::File::findDirectories)==0,
+        "cancelled unfinished local take clears deleted paths and save/export fields");
+    startLocal();
+    waitState("recording","repair failed unfinished take records",true);
+    recordFrames(block,true);
+    (void)call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","stop");
+    });
+    p->processBlock(flush,midi);midi.clear();
+    p->injectMasterRecordFailureForTest(2);
+    const auto failedFresh=waitState("failed","repair finalize failure reported",true);
+    masterCheck(failedFresh.getProperty("masterRecordPath",{}).toString().isEmpty()
+        &&arraySize(failedFresh,"masterRecordStems")==0
+        &&failedFresh.getProperty("masterRecordLocalDirectory",{}).toString().isEmpty()
+        &&static_cast<int>(failedFresh.getProperty("masterRecordSaveOutcome",-1))==0
+        &&failedFresh.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("finalize")
+        &&localRoot.getNumberOfChildFiles(juce::File::findDirectories)==0,
+        "failed unfinished local take clears deleted paths and status keeps failure");
+    // Duplicate/stale starts during an active take preserve state, status and path.
+    startLocal();
+    waitState("recording","repair active take records",true);
+    const auto activeBefore=snapshot();
+    const auto activeStatus=activeBefore.getProperty("masterRecordStatus",{}).toString();
+    const auto activePath=activeBefore.getProperty("masterRecordPath",{}).toString();
+    const auto generationNow=static_cast<int>(activeBefore.getProperty("generation",0));
+    const auto duplicateLocal=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("local",true);
+        object.setProperty("generation",generationNow);
+    });
+    masterCheck(!static_cast<bool>(duplicateLocal.getProperty("ok",true))
+        &&duplicateLocal.getProperty("error",{}).toString().containsIgnoreCase("already in progress"),
+        "duplicate local start during active recording is rejected");
+    const auto duplicateDirect=startDirect(root.getChildFile("duplicate-active.wav"));
+    masterCheck(!static_cast<bool>(duplicateDirect.getProperty("ok",true))
+        &&!root.getChildFile("duplicate-active.wav").existsAsFile(),
+        "duplicate direct start during active recording is rejected");
+    const auto staleLocal=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("local",true);
+        object.setProperty("generation",generationNow-1);
+    });
+    masterCheck(!static_cast<bool>(staleLocal.getProperty("ok",true)),
+        "stale generation start during active recording is rejected");
+    const auto stillActive=snapshot();
+    masterCheck(stateOf(stillActive)=="recording"
+        &&stillActive.getProperty("masterRecordStatus",{}).toString()==activeStatus
+        &&stillActive.getProperty("masterRecordPath",{}).toString()==activePath
+        &&static_cast<bool>(stillActive.getProperty("masterRecordActive",false)),
+        "rejected duplicate/stale starts keep the active recording state and status");
+    recordFrames(block*3,true);
+    const auto savedTake=stopTake();
+    const auto savedPath=savedTake.getProperty("masterRecordPath",{}).toString();
+    const auto savedStems=savedTake.getProperty("masterRecordStems",{});
+    const auto savedFrames=static_cast<juce::int64>(savedTake.getProperty("masterRecordFrames",0));
+    const auto* savedStemsArray=savedStems.getArray();
+    masterCheck(juce::File(savedPath).existsAsFile()&&savedStemsArray&&savedStemsArray->size()==2&&savedFrames>0,
+        "active take still records and finalizes after duplicate/stale starts");
+    // Completed local take survives a cancelled next take and a failed storage start.
+    startLocal();
+    waitState("recording","repair second take records",true);
+    recordFrames(block,true);
+    const auto cancelNext=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","cancel");
+    });
+    masterCheck(static_cast<bool>(cancelNext.getProperty("ok",{})),"repair cancel next take accepted");
+    const auto afterCancelNext=snapshot();
+    const auto* afterCancelStems=afterCancelNext.getProperty("masterRecordStems",{}).getArray();
+    masterCheck(stateOf(afterCancelNext)=="saved"
+        &&afterCancelNext.getProperty("masterRecordPath",{}).toString()==savedPath
+        &&afterCancelStems&&afterCancelStems->size()==2
+        &&savedStemsArray&&(*afterCancelStems)[0].getProperty("path",{}).toString()
+            ==(*savedStemsArray)[0].getProperty("path",{}).toString()
+        &&static_cast<bool>(afterCancelNext.getProperty("masterRecordLocal",false))
+        &&static_cast<bool>(afterCancelNext.getProperty("masterRecordLocalFinalized",false))
+        &&afterCancelNext.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("cancelled")
+        &&afterCancelNext.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage")
+        &&static_cast<int>(afterCancelNext.getProperty("masterRecordSaveOutcome",-1))==0
+        &&afterCancelNext.getProperty("masterRecordExportPath",{}).toString().isEmpty(),
+        "cancelled new take restores the completed local take metadata and saved state");
+    const auto badRoot=root.getChildFile("not-a-directory");
+    masterCheck(badRoot.replaceWithText("occupied"),"repair bad local root fixture");
+    p->setMasterRecordLocalStorageForTest(badRoot);
+    const auto failedStorage=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("local",true);
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(!static_cast<bool>(failedStorage.getProperty("ok",true))
+        &&failedStorage.getProperty("error",{}).toString().containsIgnoreCase("local take storage"),
+        "failed local storage start is rejected clearly");
+    const auto afterStorageFailure=snapshot();
+    masterCheck(stateOf(afterStorageFailure)=="saved"
+        &&afterStorageFailure.getProperty("masterRecordPath",{}).toString()==savedPath
+        &&arraySize(afterStorageFailure,"masterRecordStems")==2
+        &&static_cast<bool>(afterStorageFailure.getProperty("masterRecordLocal",false))
+        &&static_cast<bool>(afterStorageFailure.getProperty("masterRecordLocalFinalized",false)),
+        "failed storage start keeps the previous completed local take available");
+    p->setMasterRecordLocalStorageForTest(localRoot);
+    const auto recoveredTarget=root.getChildFile("recovered-local-save.wav");
+    auto recoveredSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",recoveredTarget.getFullPathName());
+    });
+    masterCheck(static_cast<bool>(recoveredSave.getProperty("ok",{})),
+        recoveredSave.getProperty("error",{}).toString().toRawUTF8());
+    auto recoveredSettled=waitSave(static_cast<juce::int64>(recoveredSave.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(recoveredSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&recoveredTarget.existsAsFile()
+        &&root.getChildFile("recovered-local-save.input0-dry.wav").existsAsFile()
+        &&root.getChildFile("recovered-local-save.input0-wet.wav").existsAsFile(),
+        "prior completed local take saves successfully after cancelled/failed next starts");
+    // Save chooser authorizes replacing the complete existing master+stem set.
+    masterCheck(recoveredTarget.replaceWithText("stale-master")
+        &&root.getChildFile("recovered-local-save.input0-dry.wav").replaceWithText("stale-dry")
+        &&root.getChildFile("recovered-local-save.input0-wet.wav").replaceWithText("stale-wet"),
+        "repair chooser overwrite fixtures");
+    auto chooser=std::make_shared<std::function<void(juce::File)>>();
+    p->setMasterRecordDestinationForTest([chooser](const juce::String&,std::function<void(juce::File)> complete){
+        *chooser=std::move(complete);
+    });
+    auto chooseSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("choose",true);
+    });
+    masterCheck(static_cast<bool>(chooseSave.getProperty("ok",{}))&&chooser&&*chooser,
+        "repair save chooser opens for overwrite regression");
+    (*chooser)(recoveredTarget);
+    const auto chooserState=snapshot();
+    const auto chooserSaveId=static_cast<juce::int64>(chooserState.getProperty("masterRecordSaveId",0));
+    auto chooserSettled=waitSave(chooserSaveId);
+    masterCheck(static_cast<int>(chooserSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&readMasterFile(recoveredTarget)==readMasterFile(juce::File(savedPath))
+        &&root.getChildFile("recovered-local-save.input0-dry.wav").existsAsFile()
+        &&root.getChildFile("recovered-local-save.input0-wet.wav").existsAsFile(),
+        "save chooser overwrites existing master and derived stem set consistently");
+    masterCheck(root.getChildFile("recovered-local-save.input0-dry.wav").loadFileAsString()!="stale-dry"
+        &&root.getChildFile("recovered-local-save.input0-wet.wav").loadFileAsString()!="stale-wet"
+        &&root.getChildFile("recovered-local-save.input0-dry.wav").getSize()>44,
+        "chooser overwrite replaces existing derived stems");
+    // Cancelled/failed save chooser clears stale save outcome/export while keeping the take.
+    const auto exportBeforeCancel=snapshot();
+    masterCheck(exportBeforeCancel.getProperty("masterRecordExportPath",{}).toString()==recoveredTarget.getFullPathName(),
+        "chooser save published export metadata");
+    chooseSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("choose",true);
+    });
+    masterCheck(static_cast<bool>(chooseSave.getProperty("ok",{}))&&chooser&&*chooser,"save chooser reopens");
+    (*chooser)(juce::File{});
+    const auto saveCancelled=snapshot();
+    masterCheck(static_cast<int>(saveCancelled.getProperty("masterRecordSaveOutcome",0))==4
+        &&saveCancelled.getProperty("masterRecordExportPath",{}).toString().isEmpty()
+        &&arraySize(saveCancelled,"masterRecordExportStems")==0
+        &&saveCancelled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("save cancelled")
+        &&saveCancelled.getProperty("masterRecordPath",{}).toString()==savedPath,
+        "cancelled save chooser clears stale export/outcome and keeps completed take");
+    const auto conflictSave=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",recoveredTarget.getFullPathName());
+    });
+    masterCheck(!static_cast<bool>(conflictSave.getProperty("ok",true))
+        &&conflictSave.getProperty("error",{}).toString().containsIgnoreCase("destination exists"),
+        "repair no-overwrite save refusal regression");
+    const auto saveRefused=snapshot();
+    masterCheck(static_cast<int>(saveRefused.getProperty("masterRecordSaveOutcome",0))==3
+        &&saveRefused.getProperty("masterRecordExportPath",{}).toString().isEmpty()
+        &&arraySize(saveRefused,"masterRecordExportStems")==0
+        &&saveRefused.getProperty("masterRecordPath",{}).toString()==savedPath
+        &&static_cast<bool>(saveRefused.getProperty("masterRecordLocalFinalized",false)),
+        "failed save admission clears stale export/outcome and keeps completed take");
+    // A long local take exercises busy save rejection and prepare-during-save.
+    p->setMasterRecordDestinationForTest({});
+    startLocal();
+    waitState("recording","repair long take records",true);
+    constexpr int longFrames=199680;
+    recordFrames(longFrames,false);
+    const auto longSaved=stopTake();
+    const auto longPath=longSaved.getProperty("masterRecordPath",{}).toString();
+    masterCheck(static_cast<juce::int64>(longSaved.getProperty("masterRecordFrames",0))==longFrames
+        &&juce::File(longPath).getSize()>1500000,
+        "long local take is large enough for multi-chunk save");
+    const auto longSaveTarget=root.getChildFile("long-save.wav");
+    const auto longGenerate=static_cast<int>(snapshot().getProperty("generation",0));
+    auto longSaveReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",longSaveTarget.getFullPathName());
+    });
+    masterCheck(static_cast<bool>(longSaveReply.getProperty("ok",{}))
+        &&static_cast<bool>(longSaveReply.getProperty("saveBusy",false)),
+        "long multi-chunk save is admitted");
+    const auto savingStatus=longSaveReply.getProperty("status",{}).toString();
+    const auto dupDuringSaveLocal=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("local",true);
+        object.setProperty("generation",longGenerate);
+    });
+    masterCheck(!static_cast<bool>(dupDuringSaveLocal.getProperty("ok",true))
+        &&dupDuringSaveLocal.getProperty("error",{}).toString().containsIgnoreCase("save is in progress"),
+        "duplicate local start during active save is rejected");
+    const auto dupDuringSaveDirect=startDirect(root.getChildFile("duplicate-save.wav"),longGenerate);
+    masterCheck(!static_cast<bool>(dupDuringSaveDirect.getProperty("ok",true))
+        &&!root.getChildFile("duplicate-save.wav").existsAsFile(),
+        "duplicate direct start during active save is rejected");
+    const auto stillSaving=snapshot();
+    masterCheck(static_cast<bool>(stillSaving.getProperty("masterRecordSaveBusy",false))
+        &&static_cast<int>(stillSaving.getProperty("masterRecordSaveOutcome",0))==1
+        &&stillSaving.getProperty("masterRecordStatus",{}).toString()==savingStatus
+        &&stateOf(stillSaving)=="saved"
+        &&stillSaving.getProperty("masterRecordPath",{}).toString()==longPath,
+        "duplicate starts during active save preserve save state and status");
+    const auto longSettled=waitSave(static_cast<juce::int64>(longSaveReply.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(longSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&longSaveTarget.existsAsFile(),
+        "admitted long save completes after rejected duplicate starts");
+    // Prepare/reconfigure during an active chunked save is routed to the message
+    // owner: the save is cancelled safely, no destination publishes, and the
+    // completed local take remains intact.
+    const auto prepareCancelTarget=root.getChildFile("prepare-cancel.wav");
+    auto prepareSaveReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",prepareCancelTarget.getFullPathName());
+    });
+    masterCheck(static_cast<bool>(prepareSaveReply.getProperty("ok",{}))
+        &&static_cast<bool>(prepareSaveReply.getProperty("saveBusy",false)),
+        "prepare-cancel multi-chunk save is admitted");
+    const auto chunked=snapshot();
+    masterCheck(static_cast<bool>(chunked.getProperty("masterRecordSaveBusy",false)),
+        "prepare-cancel save remains active after one chunk");
+    std::thread prepareWorker([&]{
+        p->prepareToPlay(48000,block);
+    });
+    prepareWorker.join();
+    const auto afterPrepare=snapshot();
+    masterCheck(static_cast<int>(afterPrepare.getProperty("masterRecordSaveOutcome",0))==4
+        &&!static_cast<bool>(afterPrepare.getProperty("masterRecordSaveBusy",true))
+        &&afterPrepare.getProperty("masterRecordExportPath",{}).toString().isEmpty()
+        &&!prepareCancelTarget.existsAsFile()
+        &&afterPrepare.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("audio configuration changed")
+        &&afterPrepare.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("kept in local storage"),
+        "prepare during chunked save cancels save on the message owner and publishes no destination");
+    masterCheck(stateOf(afterPrepare)=="saved"
+        &&afterPrepare.getProperty("masterRecordPath",{}).toString()==longPath
+        &&juce::File(longPath).existsAsFile()
+        &&static_cast<bool>(afterPrepare.getProperty("masterRecordLocalFinalized",false)),
+        "prepare during save preserves completed local take metadata and files");
+    for(int n=0;n<2048;n+=block){audio.clear();p->processBlock(audio,midi);midi.clear();}
+    const auto playable=snapshot();
+    masterCheck(stateOf(playable)=="saved"&&juce::File(longPath).existsAsFile(),
+        "recorded local take remains available after prepare recovery");
+    p->setMasterRecordDestinationForTest({});
+    p->setMasterRecordLocalStorageForTest({});
+    p.reset();
+    masterCheck(root.deleteRecursively(),"master repair temp cleanup");
+    std::cout<<"PASS: RECORD MASTER repair at "<<block<<" frames: duplicate/stale starts preserve active state/status, "
+        "completed take survives cancelled/failed starts and saves, chooser full-set overwrite, stale export/outcome clear, "
+        "prepare-during-save message-owned cancellation\n";
+}
 int masterRecordProcessorTests(int block){
     const auto mixerResult=inputMixerProcessorTests(block);
     if(mixerResult)return mixerResult;
@@ -7636,6 +8423,8 @@ int masterRecordProcessorTests(int block){
         "release recovery exact frame count");
     p->setMasterRecordDestinationForTest({});
     cleanup();
+    localMasterRecordProcessorTests(block);
+    masterRecordRepairProcessorTests(block);
     droneMasterStemProcessorTests(block);
     samplerMasterStemProcessorTests(block);
     std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: exact start/stop performed input+loop mix,"
