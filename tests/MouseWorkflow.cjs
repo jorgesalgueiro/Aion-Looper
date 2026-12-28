@@ -117,15 +117,17 @@ let socket;
     await call('Runtime.enable');await call('Page.enable');
     await call('Emulation.setFocusEmulationEnabled',{enabled:true});
     await call('Page.bringToFront'); // Activate the owned WebView before compositor-routed wheel input.
+    const expectedMainTabs=['LOOP TRACKS','DRONE SYNTH','SONG TRACKER','LIVE PERFORMANCE','INPUTS & PLUGINS'];
+    const pageReadyOk=value=>!!value&&value.native&&value.tabs===5&&JSON.stringify(value.tabLabels)===JSON.stringify(expectedMainTabs)&&value.inputsPluginsTab&&value.loops===20&&value.samplers===10;
     let pageReady=null;
     for(let n=0;n<300;++n){
         try{
-            pageReady=await evaluate(`(()=>{const buttons=document.querySelectorAll('.main-tab-btn');return {native:typeof window.AionNative?.request==='function',tabs:buttons.length,loops:document.querySelectorAll('#loopContainer > div').length,samplers:document.querySelectorAll('#samplers-content .sampler-track').length,url:location.href,ready:document.readyState};})()`);
-            if(pageReady.native&&pageReady.tabs===4&&pageReady.loops===20&&pageReady.samplers===10)break;
+            pageReady=await evaluate(`(()=>{const buttons=[...document.querySelectorAll('.main-tab-btn')];const inputsPluginsTab=document.getElementById('native-main-tab-inputs-plugins');return {native:typeof window.AionNative?.request==='function',tabs:buttons.length,tabLabels:buttons.map(button=>button.textContent.trim()),inputsPluginsTab:!!inputsPluginsTab&&inputsPluginsTab.classList.contains('main-tab-btn'),loops:document.querySelectorAll('#loopContainer > div').length,samplers:document.querySelectorAll('#samplers-content .sampler-track').length,url:location.href,ready:document.readyState};})()`);
+            if(pageReadyOk(pageReady))break;
         }catch{pageReady=null;}
         await delay(100);
     }
-    assert(pageReady&&pageReady.native&&pageReady.tabs===4&&pageReady.loops===20&&pageReady.samplers===10,'Real WebView2 page did not become ready: '+JSON.stringify(pageReady));
+    assert(pageReadyOk(pageReady),'Real WebView2 page did not become ready: '+JSON.stringify(pageReady));
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
     if(process.argv.includes('--sampler-only')){

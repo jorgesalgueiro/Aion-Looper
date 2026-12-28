@@ -15,7 +15,7 @@
         input.innerHTML = `<div class="mixer-row input-track-row" style="display:block">
             <div class="mixer-label">INPUT 0</div>
             <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
-                <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option></select></label>
+                <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option><option value="hosted-instrument">HOSTED INST</option></select></label>
                 <label>LOOP CAPTURE <select id="native-input-loop-tap" aria-label="Armed-loop input capture tap (WET includes input trim/FX; DRY is unprinted input)"><option value="wet">WET</option><option value="dry">DRY</option></select></label>
                 <label>TRIM <input id="native-input-trim" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input trim"><output id="native-input-trim-value">1.00</output></label>
                 <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
@@ -100,6 +100,80 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         inputFxStrip.className='input-fx-strip loop-track-fx-toolbar';
         inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="${inputFxSharedChainExample}" title="${inputFxChainTitle(window.AionEffectCatalog)}"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
+        // One Inputs & Plugins workspace with Inputs and Plugins sub-tabs. The
+        // existing InputId 0 strip element moves intact, so its IDs, listeners,
+        // meters, routing, capture taps and shared FX controls stay single-owned.
+        const inputsPluginsStyle=document.createElement('style');
+        inputsPluginsStyle.textContent=`.main-tab-btn:nth-child(5){--tab-color:#4fd;}
+.main-tab-btn:nth-child(5).active{background:#4fd !important;}
+.inputs-plugins-tabs{display:flex;gap:4px;margin-bottom:8px;border-bottom:1px solid #244;}
+.inputs-plugins-tab-btn{font-family:'Courier New',monospace;font-weight:bold;padding:5px 12px;border:1px solid #255;background:#031018;color:#9aa;cursor:pointer;}
+.inputs-plugins-tab-btn.active{background:#4fd;color:#001;}
+.inputs-plugins-panel{display:none;}
+.inputs-plugins-panel.active{display:block;}
+.plugin-scan-row,.plugin-section-title,.native-plugin-row,.native-plugin-scan-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+.plugin-scan-row{margin:6px 0;font-size:10px;}
+.plugin-section{margin-top:10px;padding-top:6px;border-top:1px dashed var(--term-dim,#444);}
+.plugin-section-title{font-size:10px;color:#4fd;margin-bottom:4px;}
+.plugin-note{font-size:10px;color:#888;}
+.native-plugin-row,.native-plugin-scan-row{padding:3px 0;font-size:10px;border-bottom:1px dotted #222;}
+.native-plugin-row input{width:92px;font-family:monospace;text-transform:uppercase;}
+.native-plugin-field{white-space:nowrap;color:#ccc;}
+.native-plugin-name{color:#fff;}
+.native-plugin-status[data-status="ready"]{color:#0f0;}
+.native-plugin-status[data-status="missing"]{color:#ff0;}
+.native-plugin-status[data-status="failed"]{color:#f55;}
+.native-plugin-status[data-status="unscanned"]{color:#888;}
+.native-plugin-active{color:#4fd;font-weight:bold;}
+.native-plugin-active[hidden]{display:none;}
+.plugin-active{background:#03151a;}`;
+        document.head.append(inputsPluginsStyle);
+        const inputsPluginsTab=document.createElement('button');
+        inputsPluginsTab.type='button';inputsPluginsTab.className='main-tab-btn';
+        inputsPluginsTab.id='native-main-tab-inputs-plugins';inputsPluginsTab.textContent='INPUTS & PLUGINS';
+        inputsPluginsTab.title='Inputs and plugin library';
+        document.querySelector('.main-tabs')?.append(inputsPluginsTab);
+        const inputsPluginsWorkspace=document.createElement('div');
+        inputsPluginsWorkspace.id='ws-inputs-plugins';inputsPluginsWorkspace.className='workspace-panel';
+        inputsPluginsWorkspace.innerHTML=`<div class="section-title" style="background: linear-gradient(90deg, #002233, transparent); color:#4fd; margin-bottom:10px; border-left: 4px solid #4fd; padding:4px;">INPUTS &amp; PLUGINS</div>
+<div class="inputs-plugins-tabs" role="tablist" aria-label="Inputs and Plugins">
+ <button type="button" class="tab-btn inputs-plugins-tab-btn active" id="native-inputs-tab-btn" data-inputs-plugins-tab="inputs" role="tab" aria-selected="true" aria-controls="native-inputs-panel">INPUTS</button>
+ <button type="button" class="tab-btn inputs-plugins-tab-btn" id="native-plugins-tab-btn" data-inputs-plugins-tab="plugins" role="tab" aria-selected="false" aria-controls="native-plugins-panel">PLUGINS</button>
+</div>
+<div id="native-inputs-panel" class="inputs-plugins-panel active" data-inputs-plugins-panel="inputs" role="tabpanel" aria-labelledby="native-inputs-tab-btn"></div>
+<div id="native-plugins-panel" class="inputs-plugins-panel" data-inputs-plugins-panel="plugins" role="tabpanel" aria-labelledby="native-plugins-tab-btn">
+ <div class="plugin-scan-row">
+  <label>SCAN PATH <input id="native-plugin-scan-path" type="text" maxlength="1024" placeholder="Optional folder or plugin file (default VST3/LV2 locations)" aria-label="Optional plugin scan folder"></label>
+  <button type="button" class="small" id="native-plugin-scan">SCAN</button>
+ </div>
+ <p id="native-plugins-status" role="status" aria-live="polite">Plugins ready. SCAN reads installed VST3/LV2 plugin metadata; OPEN uses the existing hosted InputId 0 instrument loader.</p>
+ <p id="native-plugins-active" style="font-size:11px;color:#4fd;">INPUT 0 SOURCE: hardware input</p>
+ <div class="plugin-section"><div class="plugin-section-title">PLUGIN LIBRARY</div><div id="native-plugin-library" class="plugin-library"></div></div>
+ <div class="plugin-section"><div class="plugin-section-title">SCAN RESULTS <label>REFERENCE <input id="native-plugin-add-reference" type="text" maxlength="16" placeholder="e.g. C1" aria-label="Reference for a newly added plugin"></label></div><div id="native-plugin-scan-results" class="plugin-scan-results"></div></div>
+ <p class="plugin-note">Effects are shown distinctly and stay library-only until hosted insert runtime, state, latency and safety acceptance. No plugin loads during UI polling.</p>
+</div>`;
+        document.getElementById('ws-live')?.insertAdjacentElement('afterend',inputsPluginsWorkspace);
+        const inputsPluginsTabButtons=[...inputsPluginsWorkspace.querySelectorAll('.inputs-plugins-tab-btn')];
+        const inputsPluginsPanels=[...inputsPluginsWorkspace.querySelectorAll('.inputs-plugins-panel')];
+        const showInputsPluginsSubtab=name=>{
+            const target=name==='plugins'?'plugins':'inputs';
+            for(const button of inputsPluginsTabButtons){
+                const active=button.dataset.inputsPluginsTab===target;
+                button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));
+            }
+            for(const panel of inputsPluginsPanels)panel.classList.toggle('active',panel.dataset.inputsPluginsPanel===target);
+        };
+        for(const button of inputsPluginsTabButtons){
+            button.disabled=false;
+            button.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '||event.code==='Space')event.stopPropagation();});
+            button.addEventListener('click',()=>showInputsPluginsSubtab(button.dataset.inputsPluginsTab));
+        }
+        const modInput=document.getElementById('mod-input');
+        const inputsSubtPanel=document.getElementById('native-inputs-panel');
+        if(modInput&&inputsSubtPanel)inputsSubtPanel.append(modInput);
+        window.AionInputsPlugins={showInputsSubtab:()=>showInputsPluginsSubtab('inputs'),
+            showPluginsSubtab:()=>showInputsPluginsSubtab('plugins'),
+            selectedSubtab:()=>inputsPluginsPanels.find(panel=>panel.classList.contains('active'))?.dataset.inputsPluginsPanel||'inputs'};
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0.5" aria-label="Master output volume">
@@ -169,6 +243,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         if (sticky) stickyObserver.observe(sticky);
         fitScrollTargets();
         document.querySelectorAll('button,input,select,textarea').forEach(e => {e.disabled=true; e.title='Unavailable in this preview';});
+        for(const id of ['native-inputs-tab-btn','native-plugins-tab-btn','native-plugin-scan','native-plugin-scan-path','native-plugin-add-reference']){
+            const control=document.getElementById(id);
+            if(control){control.disabled=false;control.title='';}
+        }
         const status = input.querySelector('#native-status');
         const master = output.querySelector('#native-master'), monitor = input.querySelector('#native-monitor');
         const inputSource=input.querySelector('#native-input-source'),inputLoopTap=input.querySelector('#native-input-loop-tap'),inputTrim=input.querySelector('#native-input-trim');
@@ -530,7 +608,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         metroButton.addEventListener('click',toggleMetronome);
         metroVolume.addEventListener('input',()=>{document.getElementById('metroVolDisplay').textContent=Number(metroVolume.value).toFixed(2);setParameter('metronomeVolume',Number(metroVolume.value));});
         let pendingMainTabSwitch=null,lastLoopFxTabFocus=null;
-        const mainTabIds=['ws-loops','ws-drone','ws-tracker','ws-live'];
+        const mainTabIds=['ws-loops','ws-drone','ws-tracker','ws-live','ws-inputs-plugins'];
         const workspaceScope=id=>id==='ws-live'?'live-loop':'loop';
         document.addEventListener('click',event=>{
             const button=event.target?.closest?.('.main-tab-btn');
@@ -571,7 +649,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 }
             });});
         };
-        bindTabs('.main-tab-btn','.workspace-panel',['ws-loops','ws-drone','ws-tracker','ws-live']);
+        bindTabs('.main-tab-btn','.workspace-panel',['ws-loops','ws-drone','ws-tracker','ws-live','ws-inputs-plugins']);
         bindTabs('.manual-tab-btn','.manual-content',['manual-en','manual-es','manual-pt']);
         // Native manual addendum; preserved reference assets remain byte-identical.
         const holdManual={
@@ -2140,6 +2218,245 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 liveRows.push({row,header,reverse,text:row.querySelector('.live-state-text'),number:row.querySelector('strong'),name:row.querySelector('.loop-header span:not(.live-state-text)')});
             }
         }
+        // Plugins library UI: the only source of availability is a real scan or
+        // verified hosted load. UI polling renders cached metadata and never loads
+        // or scans plugins; all scans and loads run through native message requests.
+        const pluginScanPath=document.getElementById('native-plugin-scan-path');
+        const pluginScanButton=document.getElementById('native-plugin-scan');
+        const pluginAddReference=document.getElementById('native-plugin-add-reference');
+        const pluginStatusLine=document.getElementById('native-plugins-status');
+        const pluginActiveLine=document.getElementById('native-plugins-active');
+        const pluginLibraryEl=document.getElementById('native-plugin-library');
+        const pluginScanResultsEl=document.getElementById('native-plugin-scan-results');
+        const pluginRows=new Map();
+        let pluginRowKey='',pluginScanResults=[],pluginScanButtons=[],pluginScanKey='',pluginScanPerformed=false,pluginBusy=false;
+        let pluginStatusText=pluginStatusLine?.textContent||'';
+        function pluginEntryByKey(key){
+            const entries=snapshot?.pluginLibrary?.entries;
+            if(!Array.isArray(entries))return null;
+            return entries.find(entry=>Number(entry.key)===Number(key))||null;
+        }
+        function pluginStatusLabel(status){return String(status||'unscanned').toUpperCase();}
+        function setPluginStatus(message){
+            pluginStatusText=String(message??'');
+            if(pluginStatusLine&&pluginStatusLine.textContent!==pluginStatusText)pluginStatusLine.textContent=pluginStatusText;
+        }
+        function pluginCanMutate(){
+            if(pluginBusy)return false;
+            const generation=Number(snapshot?.generation);
+            return Number.isInteger(generation)&&generation>0;
+        }
+        async function sendPluginLibrary(payload){
+            if(pluginBusy)return null;
+            const generation=Number(snapshot?.generation);
+            if(!Number.isInteger(generation)||generation<=0){notify('Audio is not ready');return null;}
+            pluginBusy=true;error='';refresh();
+            try{
+                const reply=await rpc({operation:'pluginLibrary',generation,expiresAt:Date.now()+4000,...payload});
+                if(!reply.ok)throw Error(reply.error||'Plugin library request rejected');
+                if(snapshot){
+                    if(reply.pluginLibrary)snapshot.pluginLibrary=reply.pluginLibrary;
+                    if(reply.hostedInstrument)snapshot.hostedInstrument=reply.hostedInstrument;
+                }
+                return reply;
+            }catch(e){notify(e.message);setPluginStatus(e.message);return null;}
+            finally{pluginBusy=false;refresh();}
+        }
+        function ensurePluginRows(entries){
+            const key=entries.map(entry=>String(entry.key)).join('|');
+            if(key===pluginRowKey)return;
+            pluginRowKey=key;pluginRows.clear();pluginLibraryEl.replaceChildren();
+            if(!entries.length){
+                const empty=document.createElement('p');empty.className='plugin-note';
+                empty.id='native-plugin-library-empty';
+                empty.textContent='No library plugins yet. Scan, then add a verified VST3/LV2 instrument or effect.';
+                pluginLibraryEl.append(empty);return;
+            }
+            for(const entry of entries){
+                const row=document.createElement('div');
+                row.className='native-plugin-row';row.id=`native-plugin-row-${entry.key}`;row.dataset.key=String(entry.key);
+                const refLabel=document.createElement('label');refLabel.className='native-plugin-field';refLabel.textContent='REF ';
+                const refInput=document.createElement('input');
+                refInput.type='text';refInput.maxLength=16;refInput.id=`native-plugin-reference-${entry.key}`;
+                refInput.value=String(entry.reference||'');refInput.autocomplete='off';refInput.spellcheck=false;
+                refInput.setAttribute('aria-label',`Reference for ${entry.name||entry.reference}`);
+                refInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();renamePlugin(entry.key,refInput.value);}});
+                refLabel.append(refInput);
+                const rename=document.createElement('button');
+                rename.type='button';rename.className='small';rename.id=`native-plugin-rename-${entry.key}`;
+                rename.textContent='RENAME';rename.setAttribute('aria-label',`Rename plugin ${entry.reference}`);
+                rename.addEventListener('click',()=>renamePlugin(entry.key,refInput.value));
+                const name=document.createElement('span');name.className='native-plugin-field native-plugin-name';
+                const format=document.createElement('span');format.className='native-plugin-field';
+                const type=document.createElement('span');type.className='native-plugin-field';
+                const status=document.createElement('span');status.className='native-plugin-field native-plugin-status';
+                status.id=`native-plugin-entry-status-${entry.key}`;status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+                const active=document.createElement('span');active.className='native-plugin-field native-plugin-active';
+                active.id=`native-plugin-active-${entry.key}`;active.hidden=true;active.textContent='INPUT 0 ACTIVE';
+                const open=document.createElement('button');
+                open.type='button';open.className='small';open.id=`native-plugin-open-${entry.key}`;open.textContent='OPEN';
+                open.addEventListener('click',()=>openPlugin(entry.key));
+                const remove=document.createElement('button');
+                remove.type='button';remove.className='small';remove.id=`native-plugin-remove-${entry.key}`;remove.textContent='REMOVE';
+                remove.addEventListener('click',()=>removePlugin(entry.key));
+                row.append(refLabel,rename,name,format,type,status,active,open,remove);
+                pluginLibraryEl.append(row);
+                pluginRows.set(String(entry.key),{row,refInput,rename,name,format,type,status,active,open,remove});
+            }
+        }
+        function renderPluginScanResults(){
+            const key=JSON.stringify(pluginScanResults.map(plugin=>[plugin.format||'',plugin.identifier||'',plugin.uniqueId||0,!!plugin.isInstrument]));
+            if(key!==pluginScanKey){
+                pluginScanKey=key;pluginScanResultsEl.replaceChildren();pluginScanButtons=[];
+                if(!pluginScanPerformed){
+                    const note=document.createElement('p');note.className='plugin-note';
+                    note.textContent='No scan results yet. Use SCAN to read installed VST3/LV2 plugin metadata.';
+                    pluginScanResultsEl.append(note);
+                }else if(!pluginScanResults.length){
+                    const note=document.createElement('p');note.className='plugin-note';
+                    note.textContent='Scan found no plugins in the selected/default locations.';
+                    pluginScanResultsEl.append(note);
+                }
+                pluginScanResults.forEach((plugin,index)=>{
+                    const row=document.createElement('div');
+                    row.className='native-plugin-scan-row';row.id=`native-plugin-scan-row-${index}`;
+                    row.dataset.format=String(plugin.format||'');row.dataset.type=plugin.isInstrument?'instrument':'effect';
+                    const name=document.createElement('span');name.className='native-plugin-field native-plugin-name';
+                    name.textContent=String(plugin.name||plugin.identifier||'');
+                    const meta=document.createElement('span');meta.className='native-plugin-field';
+                    meta.textContent=`${plugin.format||''} | ${plugin.isInstrument?'INSTRUMENT':'EFFECT'}${plugin.manufacturer?` | ${plugin.manufacturer}`:''}`;
+                    meta.title=String(plugin.identifier||'');
+                    const add=document.createElement('button');
+                    add.type='button';add.className='small';add.id=`native-plugin-scan-add-${index}`;add.textContent='ADD';
+                    add.setAttribute('aria-label',`Add scanned ${plugin.isInstrument?'instrument':'effect'} ${plugin.name||plugin.identifier}`);
+                    add.addEventListener('click',()=>addPlugin(plugin));
+                    row.append(name,meta,add);pluginScanResultsEl.append(row);pluginScanButtons.push(add);
+                });
+            }
+        }
+        async function scanPlugins(){
+            if(pluginBusy)return;
+            const raw=String(pluginScanPath?.value||'').trim();
+            const paths=raw?raw.split(/[;\n]+/).map(part=>part.trim()).filter(Boolean):null;
+            if(paths&&paths.length>8){notify('Use at most eight plugin scan paths');return;}
+            const payload={action:'scan'};if(paths)payload.paths=paths;
+            const reply=await sendPluginLibrary(payload);
+            if(!reply)return;
+            pluginScanResults=Array.isArray(reply.plugins)?reply.plugins:[];
+            pluginScanPerformed=true;pluginScanKey='';
+            const count=pluginScanResults.length;
+            setPluginStatus(`Scan complete: ${count} plugin${count===1?'':'s'} discovered${reply.truncated?' (results truncated)':''}`);
+            refresh();
+        }
+        async function addPlugin(plugin){
+            const reference=String(pluginAddReference?.value||'').trim();
+            if(!reference){notify('Enter a plugin reference before adding');return;}
+            const reply=await sendPluginLibrary({action:'add',reference,
+                format:String(plugin.format||''),identifier:String(plugin.identifier||''),
+                uniqueId:Number(plugin.uniqueId)});
+            if(reply){
+                if(pluginAddReference)pluginAddReference.value='';
+                setPluginStatus(`Added ${plugin.name||plugin.identifier} as ${reply.reference||reference.toUpperCase()}`);
+                refresh();
+            }
+        }
+        async function renamePlugin(key,value){
+            const reference=String(value??'').trim();
+            if(!reference){notify('Enter a plugin reference');return;}
+            const reply=await sendPluginLibrary({action:'rename',key:Number(key),reference});
+            if(reply){
+                const input=document.getElementById(`native-plugin-reference-${key}`);
+                if(input&&reply.reference)input.value=reply.reference;
+                setPluginStatus(`Renamed plugin reference to ${reply.reference||reference.toUpperCase()}`);
+            }else{
+                const entry=pluginEntryByKey(key),input=document.getElementById(`native-plugin-reference-${key}`);
+                if(input&&entry)input.value=entry.reference||'';
+            }
+            refresh();
+        }
+        async function removePlugin(key){
+            const entry=pluginEntryByKey(key);if(!entry)return;
+            const reply=await sendPluginLibrary({action:'remove',key:Number(key)});
+            if(reply)setPluginStatus(`Removed ${entry.reference} from the plugin library`);
+            refresh();
+        }
+        async function openPlugin(key){
+            const entry=pluginEntryByKey(key);if(!entry)return;
+            if(!entry.instrument){notify('Effect insert runtime is not enabled; effects are library-only for now');return;}
+            const reply=await sendPluginLibrary({action:'open',key:Number(key)});
+            if(reply)setPluginStatus(`Opened ${entry.reference} — ${entry.name} as INPUT 0 source`);
+            refresh();
+        }
+        pluginScanButton?.addEventListener('click',scanPlugins);
+        pluginScanPath?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();scanPlugins();}});
+        function refreshPlugins(){
+            const s=snapshot;if(!s)return;
+            const entries=Array.isArray(s.pluginLibrary?.entries)?s.pluginLibrary.entries:[];
+            const canMutate=pluginCanMutate();
+            if(pluginScanButton){
+                pluginScanButton.disabled=!canMutate;
+                pluginScanButton.title=canMutate?'Scan installed VST3/LV2 plugin metadata off the audio callback':'Audio is not ready';
+            }
+            if(pluginScanPath)pluginScanPath.disabled=pluginBusy;
+            if(pluginAddReference)pluginAddReference.disabled=!canMutate;
+            ensurePluginRows(entries);
+            const hosted=s.hostedInstrument;
+            for(const entry of entries){
+                const item=pluginRows.get(String(entry.key));if(!item)continue;
+                const active=!!hosted?.selected&&hosted.format===entry.format
+                    &&hosted.identifier===entry.identifier&&Number(hosted.uniqueId)===Number(entry.uniqueId);
+                item.row.dataset.format=String(entry.format||'');
+                item.row.dataset.type=String(entry.type||(entry.instrument?'instrument':'effect'));
+                item.row.dataset.status=String(entry.status||'unscanned');
+                if(document.activeElement!==item.refInput&&item.refInput.value!==String(entry.reference||''))
+                    item.refInput.value=String(entry.reference||'');
+                item.refInput.disabled=!canMutate;
+                const nameText=String(entry.name||entry.reference||'');
+                if(item.name.textContent!==nameText)item.name.textContent=nameText;
+                const nameTitle=`${entry.identifier||''}${entry.manufacturer?` | ${entry.manufacturer}`:''}${entry.pluginVersion?` | ${entry.pluginVersion}`:''}`;
+                if(item.name.title!==nameTitle)item.name.title=nameTitle;
+                const nameLabel=`Plugin name ${nameText}`;
+                if(item.name.getAttribute('aria-label')!==nameLabel)item.name.setAttribute('aria-label',nameLabel);
+                const fmt=String(entry.format||'');
+                if(item.format.textContent!==fmt)item.format.textContent=fmt;
+                const typeText=entry.instrument?'INSTRUMENT':'EFFECT';
+                if(item.type.textContent!==typeText)item.type.textContent=typeText;
+                const statusText=pluginStatusLabel(entry.status);
+                if(item.status.textContent!==statusText)item.status.textContent=statusText;
+                item.status.dataset.status=String(entry.status||'unscanned');
+                const errorText=String(entry.error||'');
+                if(item.status.title!==errorText)item.status.title=errorText;
+                const statusLabel=`Plugin ${entry.reference} ${typeText.toLowerCase()} status ${statusText}${errorText?`: ${errorText}`:''}`;
+                if(item.status.getAttribute('aria-label')!==statusLabel)item.status.setAttribute('aria-label',statusLabel);
+                item.active.hidden=!active;
+                item.row.classList.toggle('plugin-active',active);
+                item.row.classList.toggle('plugin-effect',!entry.instrument);
+                item.rename.disabled=!canMutate;
+                item.remove.disabled=!canMutate;
+                item.open.disabled=!canMutate||!entry.instrument;
+                const openTitle=entry.instrument
+                    ?'Open as INPUT 0 hosted instrument source (existing load path)'
+                    :'Effect insert runtime is not enabled; effects are library-only for now';
+                if(item.open.title!==openTitle)item.open.title=openTitle;
+                const openLabel=`Open plugin ${entry.reference}${entry.instrument?'':' (effect inserts gated)'}`;
+                if(item.open.getAttribute('aria-label')!==openLabel)item.open.setAttribute('aria-label',openLabel);
+                const removeLabel=`Remove plugin ${entry.reference}`;
+                if(item.remove.getAttribute('aria-label')!==removeLabel)item.remove.setAttribute('aria-label',removeLabel);
+                const renameLabel=`Rename plugin ${entry.reference}`;
+                if(item.rename.getAttribute('aria-label')!==renameLabel)item.rename.setAttribute('aria-label',renameLabel);
+                const rowLabel=`Library plugin ${entry.reference} ${nameText} ${fmt} ${typeText} ${statusText}`;
+                if(item.row.getAttribute('aria-label')!==rowLabel)item.row.setAttribute('aria-label',rowLabel);
+            }
+            renderPluginScanResults();
+            for(const add of pluginScanButtons)add.disabled=!canMutate;
+            const activeText=hosted?.selected
+                ?`INPUT 0 SOURCE: hosted ${hosted.format||''} ${hosted.name||hosted.identifier||''} | status ${String(hosted.status||'unavailable').toUpperCase()}`
+                :'INPUT 0 SOURCE: hardware input (STEREO/MONO)';
+            if(pluginActiveLine&&pluginActiveLine.textContent!==activeText)pluginActiveLine.textContent=activeText;
+            if(pluginStatusLine&&pluginStatusLine.textContent!==pluginStatusText)pluginStatusLine.textContent=pluginStatusText;
+            const hostedOption=inputSource?.querySelector?.('option[value="hosted-instrument"]');
+            if(hostedOption)hostedOption.disabled=!hosted?.selected;
+        }
         function refresh() {
             if(!snapshot)return;
             equalizer.update();
@@ -2151,6 +2468,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             signalChain.update();
             afx.update();
             fullPreset.update();
+            refreshPlugins();
             droneUi.refresh();
             samplerUi.refresh();
             const active=enabled();

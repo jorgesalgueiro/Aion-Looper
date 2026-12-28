@@ -1,5 +1,57 @@
 # Editable loop effect chain
 
+## External effect roadmap — Inputs & Plugins
+
+The owner approved bracketed VST3 and LV2 references on 28 December 2026.
+For example, `Q[C1]T[C1]DB` runs the native EQ, compressor instance one,
+distortion, compressor instance two, delay and reverb in that order. Both
+compressors use the same library entry and have independent state.
+
+### Library and navigation
+
+Use one **Inputs & Plugins** workspace with **Inputs** and **Plugins** tabs.
+Inputs retains the source strips, metering, routing, monitor, capture tap and
+regular FX workflow. Plugins manages discovery, format, type, user reference,
+availability and editor access. Keep instruments selectable as input sources
+and effects selectable for insert chains. Never load a plugin during a UI poll.
+Use the normal colored links, per-track Effects Controls, return navigation
+and LIVE bypass. Preserve track names and the existing input restrictions.
+
+### Delivery sequence
+
+1. **Foundation candidate.** Parse the new syntax on the control thread and
+   resolve library IDs before changing a track. The proposed editor limits are
+   256 ASCII bytes, 16 native/custom letters and 16 plugin occurrences.
+   References are case-insensitive, start with a letter and allow letters,
+   digits, underscores and hyphens, up to 16 characters. Report errors at the
+   offending position. Keep the prior chain on failure. Keep the legacy reader
+   for existing saved chains. Never send bracketed input to the legacy letter
+   normalizer, which could misread a plugin name as native effects.
+2. **Library.** Validate aliases and prevent collisions. Persist the stable
+   library key and verified plugin identity independently of the display alias.
+   A rename changes display text while preserving existing bindings. Resolve a
+   bounded registry snapshot without loading binaries. Scan on the message
+   thread outside the audio callback; JUCE VST3/LV2 discovery is in-process and
+   only C++ exception-isolated (a VST3 bundle without moduleinfo.json may load
+   its module and call its factory; not crash-isolated). Distinguish missing,
+   failed and ready.
+3. **Runtime.** Assign durable per-placement IDs for each track. Reordering
+   preserves each instance, bypass keeps state and deletion retires it safely.
+   Never use the alias or transient slot index as a saved instance ID.
+   Prepare off audio, hand off at a block boundary and reclaim off audio.
+   Support click-free bypass, latency compensation and aligned dry/wet recording.
+   Preserve the direct path for tracks without external effects.
+4. **Presets and recovery.** Chain presets recall order and bindings. Full
+   presets and projects also restore each instance's opaque state and controls.
+   Retain missing-plugin slots and blobs on restore with visible status.
+   Never substitute a different effect or reinterpret a missing plugin as a
+   letter. Provide the original editor where supported and a parameter fallback.
+5. **Acceptance.** Exercise real VST3 and LV2 hosts, duplicate placements,
+   renames, missing plugins, reload, latency changes, bypass, MIDI, crash
+   recovery, export alignment and rapid tab changes. Require Windows/Linux
+   64/128 checks and independent audio, state and concurrency review before
+   guarded publication. Parsing alone does not establish hosted effect support.
+
 Software-preview acceptance complete for ported Q/C, 10 November 2026.
 `QCATFODBVKZG` is a default, never a fixed path. Product A stays disabled;
 full-chain/release acceptance and the separate platform/device limits below remain.

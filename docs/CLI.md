@@ -1190,6 +1190,44 @@ inside an untrusted plugin binary is not process-isolated; deterministic tests
 use an in-process JUCE `AudioPluginInstance` through the same production owner
 path, not external plugin binaries or physical audio devices.
 
+### Native plugin library for Inputs & Plugins
+
+The approved Inputs & Plugins workspace has a Plugins library under the shared
+`pluginLibrary` owner. `list` (also `get`) is read-only; `scan`, `add`,
+`remove`, `rename` and `open` require the current audio `generation` and a
+fresh `expiresAt` within five seconds. References are canonical
+case-insensitive aliases (1-16 ASCII chars starting with a letter, then
+letters/digits/underscore/hyphen) independent of the stable numeric library
+`key` and verified plugin identity. `scan` uses the existing in-process JUCE
+VST3/LV2 discovery on the message thread, off the audio callback, returns real
+plugin identities and updates library status (`unscanned`, `ready`, `missing`,
+`failed`). Discovery is only C++ exception-isolated: when a VST3 bundle lacks
+`moduleinfo.json`, JUCE loads the VST3 module in-process and calls its factory,
+so scanning may execute native plugin code and a hard crash is not
+process-isolated. `add` accepts only a currently verified identity and preserves
+instruments and effects as distinct types.
+`rename` changes only the display reference; `remove` deletes only that entry
+and never reuses its key. Instruments retain the existing InputId 0 hosted
+instrument load path (`open` switches the strip source atomically). Effects
+remain library-only: `open` rejects honestly until effect runtime, state,
+latency and safety gates are accepted. Bracket chain syntax and library
+resolvers live in `core/PluginChain.h` as control-thread groundwork; live
+external inserts are gated and legacy/`.afx` chains remain unchanged.
+
+```sh
+python tools/aion.py plugins list
+python tools/aion.py plugins scan --path "C:/Program Files/Common Files/VST3"
+python tools/aion.py plugins add --reference C1 --format VST3 --identifier "C:/Plugins/Comp.vst3" --unique-id 1234567
+python tools/aion.py plugins rename --key 1 --reference C1
+python tools/aion.py plugins open --key 2
+python tools/aion.py plugins remove --key 1
+```
+
+Snapshots expose `pluginLibrary.entries` with reference, name, format, type,
+status, error and stable key; `hostedInstrument` remains the active InputId 0
+instrument snapshot. Plugin state and project files persist the library entries
+and keys; restored entries return honestly as `unscanned` until a fresh scan.
+
 ### Native sampler FX chains and chain presets
 
 Each of the ten stable samplers owns an isolated regular FX chain in the

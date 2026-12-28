@@ -1632,6 +1632,94 @@ juce::ValueTree makeHostedInstrumentStateTree(const aion::HostedInstrumentState&
     hosted.setProperty("state",hostedString(aion::encodeHostedStateBase64(settings.state)),nullptr);
     return hosted;
 }
+juce::String pluginLibraryKeyString(std::uint64_t value){
+    return juce::String(std::to_string(value));
+}
+bool parsePluginLibraryStateTree(const juce::ValueTree& state,aion::PluginLibraryState& next,
+                                 juce::String& reason){
+    next={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("PluginLibrary"))++count;
+    if(count==0)return true; // Legacy states without a library load empty.
+    if(count>1){reason="Project plugin library appears more than once";return false;}
+    const auto stored=state.getChildWithName("PluginLibrary");
+    if(stored.getProperty("version").toString()!=juce::String(static_cast<int>(aion::pluginLibraryStateVersion))){
+        reason="Project plugin library uses an unsupported version";return false;
+    }
+    if(stored.getNumProperties()!=2||!stored.hasProperty("version")||!stored.hasProperty("nextKey")){
+        reason="Project plugin library has unsupported properties";return false;
+    }
+    std::uint64_t nextKey=0;
+    if(!mixerUnsigned(stored.getProperty("nextKey"),std::numeric_limits<std::uint64_t>::max(),nextKey)
+        ||nextKey<1){reason="Project plugin library has an invalid key anchor";return false;}
+    aion::PluginLibraryState parsed;
+    parsed.nextKey=nextKey;
+    for(const auto& child:stored){
+        if(!child.hasType("PluginEntry")||child.getNumChildren()!=0
+            ||child.getNumProperties()!=9||!child.hasProperty("key")||!child.hasProperty("reference")
+            ||!child.hasProperty("format")||!child.hasProperty("identifier")||!child.hasProperty("name")
+            ||!child.hasProperty("manufacturer")||!child.hasProperty("pluginVersion")
+            ||!child.hasProperty("uniqueId")||!child.hasProperty("instrument")){
+            reason="Project plugin library contains an invalid entry";return false;
+        }
+        if(parsed.entries.size()>=aion::pluginLibraryCapacity){
+            reason="Project plugin library exceeds its capacity";return false;
+        }
+        aion::PluginLibraryEntry entry;
+        if(!mixerUnsigned(child.getProperty("key"),std::numeric_limits<std::uint64_t>::max(),entry.key)
+            ||entry.key==0){reason="Project plugin library entry key is invalid";return false;}
+        const auto aliasValue=child.getProperty("reference");
+        if(!aliasValue.isString()){reason="Project plugin library reference is invalid";return false;}
+        const auto aliasText=aliasValue.toString().toStdString();
+        if(!aion::plugin_chain::parseAlias(aliasText,entry.reference)
+            ||std::string(entry.reference.text())!=aliasText){
+            reason="Project plugin library reference is invalid";return false;
+        }
+        const auto stringProperty=[&](const char* name,std::string& out)->bool{
+            const auto value=child.getProperty(name);
+            if(!value.isString())return false;
+            const auto text=value.toString();
+            out.assign(text.toRawUTF8(),static_cast<std::size_t>(text.getNumBytesAsUTF8()));
+            return true;
+        };
+        if(!stringProperty("format",entry.plugin.format)
+            ||!stringProperty("identifier",entry.plugin.identifier)
+            ||!stringProperty("name",entry.plugin.name)
+            ||!stringProperty("manufacturer",entry.plugin.manufacturer)
+            ||!stringProperty("pluginVersion",entry.plugin.pluginVersion)
+            ||!parseHostedSignedId(child.getProperty("uniqueId"),entry.plugin.uniqueId)
+            ||!mixerBoolean(child.getProperty("instrument"),entry.instrument)){
+            reason="Project plugin library entry identity is invalid";return false;
+        }
+        entry.status=aion::PluginLibraryStatus::unscanned;
+        parsed.entries.push_back(std::move(entry));
+    }
+    if(!aion::validPluginLibraryState(parsed)){
+        reason="Project plugin library has duplicate or out-of-range entries";return false;
+    }
+    next=std::move(parsed);
+    return true;
+}
+juce::ValueTree makePluginLibraryStateTree(const aion::PluginLibraryState& state){
+    juce::ValueTree library("PluginLibrary");
+    library.setProperty("version",juce::String(static_cast<int>(aion::pluginLibraryStateVersion)),nullptr);
+    library.setProperty("nextKey",pluginLibraryKeyString(state.nextKey),nullptr);
+    for(const auto& entry:state.entries){
+        juce::ValueTree item("PluginEntry");
+        item.setProperty("key",pluginLibraryKeyString(entry.key),nullptr);
+        item.setProperty("reference",juce::String(entry.reference.text().data(),
+            static_cast<int>(entry.reference.text().size())),nullptr);
+        item.setProperty("format",hostedString(entry.plugin.format),nullptr);
+        item.setProperty("identifier",hostedString(entry.plugin.identifier),nullptr);
+        item.setProperty("name",hostedString(entry.plugin.name),nullptr);
+        item.setProperty("manufacturer",hostedString(entry.plugin.manufacturer),nullptr);
+        item.setProperty("pluginVersion",hostedString(entry.plugin.pluginVersion),nullptr);
+        item.setProperty("uniqueId",juce::String(static_cast<juce::int64>(entry.plugin.uniqueId)),nullptr);
+        item.setProperty("instrument",entry.instrument,nullptr);
+        library.appendChild(item,nullptr);
+    }
+    return library;
+}
 juce::var meterReadingValue(const aion::LoopMeter::Reading& reading){
     auto* object=new juce::DynamicObject();
     juce::var value(object);
@@ -1886,6 +1974,260 @@ bool AionProcessor::hostedInstrumentRequest(const juce::var& request,juce::Dynam
         return true;
     }
     return fail("Unsupported hosted instrument action");
+}
+juce::var AionProcessor::pluginLibrarySnapshot(){
+    std::lock_guard guard(midiSettingsMutex);
+    auto* root=new juce::DynamicObject();
+    root->setProperty("version",static_cast<int>(aion::pluginLibraryStateVersion));
+    root->setProperty("nextKey",pluginLibraryKeyString(pluginLibrary.nextKey));
+    juce::Array<juce::var> entries;
+    for(const auto& entry:pluginLibrary.entries){
+        auto* item=new juce::DynamicObject();
+        juce::var value(item);
+        item->setProperty("key",static_cast<juce::int64>(entry.key));
+        item->setProperty("reference",juce::String(entry.reference.text().data(),
+            static_cast<int>(entry.reference.text().size())));
+        item->setProperty("name",hostedString(entry.plugin.name));
+        item->setProperty("format",hostedString(entry.plugin.format));
+        item->setProperty("type",juce::String(entry.instrument?"instrument":"effect"));
+        item->setProperty("instrument",entry.instrument);
+        item->setProperty("identifier",hostedString(entry.plugin.identifier));
+        item->setProperty("manufacturer",hostedString(entry.plugin.manufacturer));
+        item->setProperty("pluginVersion",hostedString(entry.plugin.pluginVersion));
+        item->setProperty("uniqueId",static_cast<juce::int64>(entry.plugin.uniqueId));
+        item->setProperty("status",juce::String(aion::pluginLibraryStatusName(entry.status)));
+        item->setProperty("error",hostedString(entry.error));
+        entries.add(value);
+    }
+    root->setProperty("entries",entries);
+    root->setProperty("status",pluginLibraryStatus);
+    return juce::var(root);
+}
+void AionProcessor::savePluginLibrary(juce::ValueTree& state){
+    state.removeChild(state.getChildWithName("PluginLibrary"),nullptr);
+    state.appendChild(makePluginLibraryStateTree(pluginLibrary),nullptr);
+}
+bool AionProcessor::readPluginLibrary(const juce::ValueTree& state,
+        aion::PluginLibraryState& next,juce::String& reason){
+    return parsePluginLibraryStateTree(state,next,reason);
+}
+bool AionProcessor::hostedInstrumentEnvelope(const juce::var& request,juce::String& error){
+    const auto expiration=request.getProperty("expiresAt",{});
+    if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())){
+        error="Missing command expiration";return false;
+    }
+    const double expiresAt=static_cast<double>(expiration);
+    const double now=static_cast<double>(juce::Time::currentTimeMillis());
+    if(!std::isfinite(expiresAt)||expiresAt<now||expiresAt>now+5000.0){
+        error="Command expired; refresh state before retrying";return false;
+    }
+    const auto generation=request.getProperty("generation",{});
+    if(!generation.isInt()||static_cast<int>(generation)<=0
+        ||static_cast<int>(generation)!=static_cast<int>(engine.generation())){
+        error="Audio generation changed";return false;
+    }
+    return true;
+}
+bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicObject& result){
+    const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
+    const auto action=request.getProperty("action",{}).toString();
+    std::lock_guard guard(midiSettingsMutex);
+    if(action=="get"||action=="list"){
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(!hostedInstrument)return fail("Hosted instrument owner is unavailable");
+    juce::String envelopeError;
+    if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+    const auto envelopeGeneration=static_cast<int>(engine.generation());
+    if(action=="scan"){
+        juce::StringArray paths;
+        const auto value=request.getProperty("paths",{});
+        if(!value.isVoid()){
+            if(!value.isArray())return fail("Expected hosted discovery paths");
+            const auto* array=value.getArray();
+            if(!array||array->size()>8)return fail("Expected at most eight hosted discovery paths");
+            for(const auto& item:*array){
+                if(!item.isString()||item.toString().isEmpty()
+                    ||item.toString().getNumBytesAsUTF8()>1024)
+                    return fail("Invalid hosted discovery path");
+                paths.add(item.toString());
+            }
+        }
+        juce::Array<juce::var> plugins;
+        bool truncated=false;
+        juce::String error;
+        if(!hostedInstrument->discover(paths,plugins,truncated,error))
+            return fail(error.isNotEmpty()?error:"Hosted plugin discovery failed");
+        auto next=pluginLibrary;
+        for(auto& entry:next.entries){
+            bool found=false,typeMismatch=false;
+            const auto format=hostedString(entry.plugin.format);
+            const auto identifier=hostedString(entry.plugin.identifier);
+            for(const auto& candidate:plugins){
+                if(candidate.getProperty("format",{}).toString()!=format
+                    ||candidate.getProperty("identifier",{}).toString()!=identifier
+                    ||candidate.getProperty("uniqueId",{}).isVoid())continue;
+                std::int32_t candidateId=0;
+                if(!parseHostedSignedId(candidate.getProperty("uniqueId",{}),candidateId)
+                    ||candidateId!=entry.plugin.uniqueId)continue;
+                found=true;
+                const bool instrument=static_cast<bool>(candidate.getProperty("isInstrument",{}));
+                if(instrument!=entry.instrument)typeMismatch=true;
+                break;
+            }
+            if(found&&!typeMismatch){
+                entry.status=aion::PluginLibraryStatus::ready;entry.error.clear();
+            }else if(found&&typeMismatch){
+                entry.status=aion::PluginLibraryStatus::failed;
+                entry.error="Plugin type changed";
+            }else{
+                entry.status=aion::PluginLibraryStatus::missing;
+                entry.error="Plugin not found in scan";
+            }
+        }
+        if(!aion::validPluginLibraryState(next))return fail("Plugin library state is invalid");
+        pluginLibrary=std::move(next);
+        pluginLibraryStatus=juce::String("Scan complete: ")+juce::String(plugins.size())
+            +" plugin(s) discovered"+(truncated?" (truncated)":"");
+        result.setProperty("plugins",plugins);
+        result.setProperty("truncated",truncated);
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="add"){
+        const auto referenceValue=request.getProperty("reference",{});
+        if(!referenceValue.isString())return fail("Expected plugin reference");
+        const auto referenceText=referenceValue.toString().toStdString();
+        aion::plugin_chain::Alias alias;
+        if(!aion::plugin_chain::parseAlias(referenceText,alias))
+            return fail("Invalid plugin reference");
+        if(!aion::pluginLibraryReferenceAvailable(pluginLibrary,alias))
+            return fail("Plugin reference already exists");
+        if(pluginLibrary.entries.size()>=aion::pluginLibraryCapacity)
+            return fail("Plugin library is full");
+        const auto formatValue=request.getProperty("format",{});
+        const auto identifierValue=request.getProperty("identifier",{});
+        if(!formatValue.isString()||!identifierValue.isString())
+            return fail("Expected hosted plugin identity");
+        std::int32_t uniqueId=0;
+        if(!parseHostedSignedId(request.getProperty("uniqueId",{}),uniqueId))
+            return fail("Invalid hosted plugin ID");
+        const auto format=formatValue.toString().toStdString();
+        const auto identifier=identifierValue.toString().toStdString();
+        if(!aion::validHostedPluginFormat(format)
+            ||!aion::validHostedUtf8Text(identifier,1,aion::hostedIdentifierBytes))
+            return fail("Invalid hosted plugin identity");
+        aion::HostedPluginIdentity identity;
+        bool instrument=false;
+        juce::String reason;
+        if(!hostedInstrument->inspect(format,identifier,uniqueId,identity,instrument,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted plugin unavailable");
+        if(!aion::validHostedPluginIdentity(identity))
+            return fail("Hosted plugin identity is invalid");
+        if(aion::pluginLibraryIdentityPresent(pluginLibrary,identity))
+            return fail("Plugin is already in the library");
+        if(pluginLibrary.nextKey==0
+            ||pluginLibrary.nextKey==std::numeric_limits<std::uint64_t>::max())
+            return fail("Plugin library key space is exhausted");
+        aion::PluginLibraryEntry entry;
+        entry.key=pluginLibrary.nextKey;
+        entry.reference=alias;
+        entry.plugin=identity;
+        entry.instrument=instrument;
+        entry.status=aion::PluginLibraryStatus::ready;
+        auto next=pluginLibrary;
+        next.entries.push_back(entry);
+        ++next.nextKey;
+        if(!aion::validPluginLibraryState(next))return fail("Plugin library state is invalid");
+        pluginLibrary=std::move(next);
+        pluginLibraryStatus="Plugin added";
+        result.setProperty("key",static_cast<juce::int64>(entry.key));
+        result.setProperty("reference",juce::String(entry.reference.text().data(),
+            static_cast<int>(entry.reference.text().size())));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="rename"){
+        std::uint64_t key=0;
+        if(!mixerUnsigned(request.getProperty("key",{}),std::numeric_limits<std::uint64_t>::max(),key)
+            ||key==0)return fail("Invalid plugin key");
+        const auto referenceValue=request.getProperty("reference",{});
+        if(!referenceValue.isString())return fail("Expected plugin reference");
+        const auto referenceText=referenceValue.toString().toStdString();
+        aion::plugin_chain::Alias alias;
+        if(!aion::plugin_chain::parseAlias(referenceText,alias))
+            return fail("Invalid plugin reference");
+        auto* entry=aion::findPluginLibraryEntry(pluginLibrary,key);
+        if(!entry)return fail("Unknown plugin key");
+        if(!aion::pluginLibraryReferenceAvailable(pluginLibrary,alias,key))
+            return fail("Plugin reference already exists");
+        entry->reference=alias;
+        pluginLibraryStatus="Plugin renamed";
+        result.setProperty("key",static_cast<juce::int64>(key));
+        result.setProperty("reference",juce::String(alias.text().data(),
+            static_cast<int>(alias.text().size())));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="remove"){
+        std::uint64_t key=0;
+        if(!mixerUnsigned(request.getProperty("key",{}),std::numeric_limits<std::uint64_t>::max(),key)
+            ||key==0)return fail("Invalid plugin key");
+        bool removed=false;
+        for(auto it=pluginLibrary.entries.begin();it!=pluginLibrary.entries.end();++it){
+            if(it->key!=key)continue;
+            pluginLibrary.entries.erase(it);
+            removed=true;
+            break;
+        }
+        if(!removed)return fail("Unknown plugin key");
+        pluginLibraryStatus="Plugin removed";
+        result.setProperty("key",static_cast<juce::int64>(key));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    if(action=="open"){
+        std::uint64_t key=0;
+        if(!mixerUnsigned(request.getProperty("key",{}),std::numeric_limits<std::uint64_t>::max(),key)
+            ||key==0)return fail("Invalid plugin key");
+        auto* entry=aion::findPluginLibraryEntry(pluginLibrary,key);
+        if(!entry)return fail("Unknown plugin key");
+        if(!entry->instrument){
+            pluginLibraryStatus="Effect insert runtime is not enabled";
+            return fail("Effect insert runtime is not enabled; effects remain library-only until runtime, state, latency and safety checks pass");
+        }
+        auto* fields=new juce::DynamicObject();
+        juce::var loadRequest(fields);
+        fields->setProperty("operation","hostedInstrument");
+        fields->setProperty("action","load");
+        fields->setProperty("format",hostedString(entry->plugin.format));
+        fields->setProperty("identifier",hostedString(entry->plugin.identifier));
+        fields->setProperty("uniqueId",static_cast<juce::int64>(entry->plugin.uniqueId));
+        fields->setProperty("generation",envelopeGeneration);
+        fields->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        juce::DynamicObject loadResultObject;
+        if(!hostedInstrumentRequest(loadRequest,loadResultObject)){
+            const auto error=loadResultObject.getProperty("error").toString();
+            entry->status=aion::PluginLibraryStatus::failed;
+            const auto errorBytes=error.toStdString();
+            entry->error=errorBytes.size()<=aion::pluginLibraryErrorBytes
+                &&aion::validHostedUtf8Text(errorBytes,0,aion::pluginLibraryErrorBytes)
+                ?errorBytes:std::string("Hosted instrument unavailable");
+            pluginLibraryStatus=error.isNotEmpty()?error:juce::String("Hosted instrument unavailable");
+            result.setProperty("error",pluginLibraryStatus);
+            return false;
+        }
+        entry->status=aion::PluginLibraryStatus::ready;
+        entry->error.clear();
+        pluginLibraryStatus=juce::String("Opened ")+juce::String(entry->reference.text().data(),
+            static_cast<int>(entry->reference.text().size()));
+        result.setProperty("hostedInstrument",loadResultObject.getProperty("hostedInstrument"));
+        result.setProperty("key",static_cast<juce::int64>(entry->key));
+        result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    return fail("Unsupported plugin library action");
 }
 bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
     if(name.getNumBytesAsUTF8()>4096){error="Project name exceeds 4096 UTF-8 bytes";return false;}
@@ -5852,6 +6194,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         &&hostedInstrument.plugin.identifier.empty()){
         reason="Project selects a hosted instrument without a persisted plugin identity";return false;
     }
+    aion::PluginLibraryState pluginLibrary;
+    if(!parsePluginLibraryStateTree(state,pluginLibrary,reason))return false;
     DroneSession restoredDrones;
     if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
     SamplerSession restoredSamplers;
@@ -5910,8 +6254,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
-            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="HostedInstrumentState"||type=="DroneState"
-            ||type=="SamplerState"||type=="TrackerState"){
+            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="HostedInstrumentState"
+            ||type=="PluginLibrary"||type=="DroneState"||type=="SamplerState"||type=="TrackerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -5954,6 +6298,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->mixer=mixer;
         staged->inputFxLibrary=inputFxLibrary;
         staged->hostedInstrument=hostedInstrument;
+        staged->pluginLibrary=pluginLibrary;
         staged->drone=restoredDrones;
         staged->sampler=restoredSamplers;
         staged->tracker=restoredTracker;
@@ -6742,6 +7087,8 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         hostedInstrument->publish(std::move(projectOpenHostedRuntime));
         std::swap(hostedInstrumentState,staged.hostedInstrument);
         if(!hostedInstrumentError.isEmpty())hostedInstrumentError={};
+        pluginLibrary=std::move(staged.pluginLibrary);
+        pluginLibraryStatus={};
         const auto droneChainRevision=droneSession.chainRevision;
         const auto droneParamRevision=droneSession.paramRevision;
         const auto samplerChainRevision=samplerSession.chainRevision;
@@ -8161,6 +8508,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     state.appendChild(makeMixerStateTree(mixerSettings,inputFxLibrary),nullptr);
     state.removeChild(state.getChildWithName("HostedInstrumentState"),nullptr);
     state.appendChild(makeHostedInstrumentStateTree(hostedInstrumentState),nullptr);
+    savePluginLibrary(state);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
@@ -8192,6 +8540,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!parseHostedInstrumentStateTree(state,restoredHosted,hostedReason))return;
         if(restoredMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
             &&restoredHosted.plugin.identifier.empty())return;
+        aion::PluginLibraryState restoredPluginLibrary;
+        juce::String pluginLibraryReason;
+        if(!parsePluginLibraryStateTree(state,restoredPluginLibrary,pluginLibraryReason))return;
         DroneSession restoredDrones;
         if(!readDrones(state,restoredDrones))return;
         SamplerSession restoredSamplers;
@@ -8226,6 +8577,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             hostedInstrument->publish(std::move(preparedHosted));
             hostedInstrumentState=restoredHosted;
             hostedInstrumentError={};
+            pluginLibrary=std::move(restoredPluginLibrary);
+            pluginLibraryStatus={};
             const auto droneChainRevision=droneSession.chainRevision;
             const auto droneParamRevision=droneSession.paramRevision;
             const auto samplerChainRevision=samplerSession.chainRevision;
@@ -8326,6 +8679,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status"||action=="save";
     if(operation=="mixer")return action=="presets";
     if(operation=="hostedInstrument")return action=="formats"||action=="discover"||action=="get";
+    if(operation=="pluginLibrary")return action=="get"||action=="list";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
 }
@@ -8510,6 +8864,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;libraryCopy=inputFxLibrary;}
             result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,effectiveInputAvailable()));
             result->setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
+            result->setProperty("pluginLibrary",pluginLibrarySnapshot());
             result->setProperty("inputMeter",meterReadingValue(latest.inputMeter));
             result->setProperty("recordMeter",meterReadingValue(latest.recordMeter));
         }
@@ -9925,6 +10280,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
     } else if(operation == "hostedInstrument") {
         if(!hostedInstrumentRequest(request,*result))return reply;
+        result->setProperty("ok",true);
+    } else if(operation == "pluginLibrary") {
+        if(!pluginLibraryRequest(request,*result))return reply;
         result->setProperty("ok",true);
     } else if (operation == "setParameter") {
         const auto id = request.getProperty("id", {}).toString();

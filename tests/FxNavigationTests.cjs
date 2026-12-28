@@ -147,7 +147,7 @@ module.exports=(async()=>{
  {
   const makeNode=tag=>{const node={tag,children:[],dataset:{},style:{},listeners:{},textContent:'',append(...nodes){for(const n of nodes){this.children.push(n);n.parent=this;}},remove(){if(this.parent){const i=this.parent.children.indexOf(this);if(i>=0)this.parent.children.splice(i,1);}},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);},setAttribute(name,value){this[name]=String(value);},getAttribute(name){return this[name]??null;},querySelector(selector){if(selector==='[data-fx-return]')return this.children.find(child=>child.dataset.fxReturn)||null;return null;}};return node;};
   const clicks=[];
-  const tabs=[0,1,2,3].map(index=>({click(){clicks.push(index);}}));
+  const tabs=[0,1,2,3,4].map(index=>({click(){clicks.push(index);}}));
   const sticky={getBoundingClientRect:()=>({height:32})};
   const document={createElement:tag=>makeNode(tag),querySelectorAll:selector=>selector==='.main-tab-btn'?tabs:null,querySelector:selector=>selector==='.sticky-top'?sticky:null};
   const context={window:{},document,console,Array,Math,Object,String};
@@ -175,6 +175,11 @@ module.exports=(async()=>{
   const beforeClicks=clicks.length;nav.reveal(loopSource);
   assert.equal(clicks.length,beforeClicks,'revealing a source already in the active workspace does not click tabs');
   assert.equal(loopSource.revealed,true,'active-workspace source still scrolls into view');
+  let inputsShown=0;context.window.AionInputsPlugins={showInputsSubtab(){++inputsShown;}};
+  const inputSource={style:{},closest:selector=>selector==='.workspace-panel'?workspace('ws-inputs-plugins',false):null,scrollIntoView(options){this.revealOptions=options;}};
+  nav.reveal(inputSource);
+  assert.equal(clicks.at(-1),4,'returning to an input activates the Inputs & Plugins workspace tab');
+  assert.equal(inputsShown,1,'returning to an input selects the Inputs sub-tab');
   console.log('PASS: shared return navigation switches exact workspace, offsets sticky header, reveals source, stays idempotent and tracks renamed labels');
  }
 }).then(async()=>{

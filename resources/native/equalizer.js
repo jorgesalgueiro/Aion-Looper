@@ -870,8 +870,11 @@
         reveal(element){
             if(!element)return;
             const workspace=element.closest?.('.workspace-panel');
-            const index=['ws-loops','ws-drone','ws-tracker','ws-live'].indexOf(workspace?.id);
-            if(index>=0&&!workspace.classList.contains('active'))document.querySelectorAll('.main-tab-btn')[index]?.click();
+            const index=['ws-loops','ws-drone','ws-tracker','ws-live','ws-inputs-plugins'].indexOf(workspace?.id);
+            if(index===4)window.AionInputsPlugins?.showInputsSubtab?.();
+            if(index>=0&&!workspace.classList.contains('active')){
+                document.querySelectorAll('.main-tab-btn')[index]?.click();
+            }
             element.style.scrollMarginTop=`${Math.ceil(document.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;
             element.scrollIntoView({block:'start',behavior:'instant'});
         },

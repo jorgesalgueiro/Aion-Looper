@@ -2,6 +2,7 @@
 // Bounded .afx definition/planning contracts. Everything here is offline: no
 // Engine, no processor, no audio callback and no product registry is created.
 #include "core/AfxDefinition.h"
+#include "core/PluginChain.h"
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -680,6 +681,52 @@ void plannerContract() {
               "planning is deterministic");
     }
 }
+void pluginChainContract() {
+    namespace pc = aion::plugin_chain;
+    pc::Plan plan;
+    check(pc::parse("qC[c1]T[C1]d[dark_2]Q", plan) &&
+          plan.text()=="QC[C1]T[C1]D[DARK_2]" && plan.size==7,
+          "Bracketed instances preserve order and native letters remain unique");
+    const auto saved=plan;
+    pc::Alias comp, dark;
+    check(pc::parseAlias("C1", comp) && pc::parseAlias("dark_2", dark),"Library aliases normalize");
+    pc::LibraryEntry library[]={{comp,81,false},{dark,29,false}};
+    pc::Bindings ids{};
+    check(pc::resolve(plan,library,ids).error==pc::Error::none &&
+          ids[1]==0 && ids[2]==81 && ids[4]==81 && ids[6]==29,
+          "Repeated placements have separate slots referencing the same effect");
+    const auto original=ids;
+    library[1].instrument=true;
+    check(pc::resolve(plan,library,ids).error==pc::Error::instrument && ids==original,
+          "Reject instruments in an insert chain atomically");
+    library[1]=library[0];
+    check(pc::resolve(plan,library,ids).error==pc::Error::ambiguousAlias && ids==original,
+          "Reject ambiguous references");
+    const auto missing=pc::resolve(plan,{},ids);
+    check(missing.error==pc::Error::unknownAlias && missing.slot==2 && ids==original,
+          "Missing plugin is never decoded as a native effect");
+    for (auto bad : {"Q[C1", "[]", "Q[C1]]", "[[C1]]", "Q[1]", "Q[../C1]", "Q[FX 1]",
+                     "Q[ABCDEFGHIJKLMNOPQ]", "Q[C1]?", "Q[FX]E"}) {
+        check(!pc::parse(bad,plan) && plan==saved,"Rejected chain keeps the prior plan");
+    }
+    check(pc::parse("Q[C1",plan).offset==1 && pc::parse("Q[C1]!",plan).offset==5,
+          "Report exact error offsets");
+    check(pc::parse("E[E]D",plan,signalChainLetterBit('E')) && plan.text()=="E[E]D",
+          "Registered file effect and plugin alias stay distinct");
+    for (const auto& preset : factoryChainPresets)
+        check(pc::parse(preset.order,plan) && plan.text()==normalizedSignalChain(preset.order).text(),
+              "Regular factory orders unchanged");
+    check(pc::parse("",plan) && plan.size==0,"Preserve intentionally empty editor chains");
+    std::string full;
+    for (unsigned i=0;i<pc::Plan::maxExternal;++i) full+="[C1]";
+    check(pc::parse(full,plan) && plan.size==pc::Plan::maxExternal,"External placement limit");
+    check(pc::parse(full+"[C1]",plan).error==pc::Error::tooManyPlugins && plan.text()==full,
+          "No silent truncation on plugin overflow");
+    check(pc::parse(std::string(257,'Q'),plan).error==pc::Error::tooLong && plan.text()==full,
+          "Bound text before parsing");
+    check(pc::parse("ABCDEFGHIJKLMNOPQ",plan,0x03ffffffu).error==pc::Error::tooManyLetters,
+          "Native capacity remains independent");
+}
 void noMutationContract() {
     const Definition definition=parsedDocument(single(
         "\"name\":\"Test Gain\",\"code\":\"E\",\"processorName\":\"ValidatorProcessor\","
@@ -824,6 +871,7 @@ int main(int argc,char** argv) {
     compatibilityContract();
     libraryContract();
     plannerContract();
+    pluginChainContract();
     noMutationContract();
     if(failures){
         std::cerr<<failures<<" failure(s)\n";
@@ -831,5 +879,7 @@ int main(int argc,char** argv) {
     }
     std::cout<<"PASS bounded .afx parser/planner: limits, schema separation, "
                "all-or-nothing planning, immutable registry\n";
+    std::cout<<"PASS plugin chain parser/resolver: bracketed aliases, placement "
+               "limits, immutable resolution\n";
     return 0;
 }

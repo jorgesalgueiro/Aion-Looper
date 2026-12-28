@@ -24,6 +24,8 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await wait(`!!document.getElementById('native-input-fx-chain')&&!!document.getElementById('native-input-fx-panels')&&!!document.getElementById('native-fx-tab-input-0')`,'shared input FX mounted');
   await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[0]?.click();document.getElementById('native-fx-tab-input-0')?.click();})()`);
   await wait(`document.getElementById('native-fx-tab-input-0')?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height>0`,'input FX scope selected');
+  await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[4]?.click();document.getElementById('native-inputs-tab-btn')?.click();})()`);
+  await wait(`document.getElementById('ws-inputs-plugins')?.classList.contains('active')&&document.getElementById('native-inputs-panel')?.classList.contains('active')&&document.getElementById('inputTracksContainer')?.getBoundingClientRect().height>0`,'Inputs workspace strip visible for focus interactions');
   original=await evaluate(`AionNative.request({operation:'snapshot'})`);
   const originalTrackFx=JSON.stringify(original.tracks.map(t=>({equalizer:t.equalizer,compressor:t.compressor,delay:t.delay,drives:t.drives,reverb:t.reverb,dusk:t.dusk})));
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
@@ -126,6 +128,8 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const finalState=await evaluate(`AionNative.request({operation:'snapshot'})`);
   assert.equal(JSON.stringify(finalState.tracks.map(t=>({equalizer:t.equalizer,compressor:t.compressor,delay:t.delay,drives:t.drives,reverb:t.reverb,dusk:t.dusk}))),originalTrackFx,'shared input panel edits leave loop track FX unchanged');
   const output=path.resolve(__dirname,'../build/input-ui-codex');fs.mkdirSync(output,{recursive:true});
+  await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[4]?.click();document.getElementById('native-inputs-tab-btn')?.click();})()`);
+  await wait(`document.getElementById('ws-inputs-plugins')?.classList.contains('active')&&document.getElementById('native-inputs-panel')?.classList.contains('active')&&document.getElementById('inputTracksContainer')?.getBoundingClientRect().height>0`,'Inputs workspace visible for input strip screenshot');
   await evaluate(`(()=>{const e=document.getElementById('inputTracksContainer');e.style.scrollMarginTop=(Math.ceil(document.querySelector('.sticky-top').getBoundingClientRect().height)+16)+'px';e.scrollIntoView({behavior:'instant',block:'start'});})()`);await delay(200);
   let screenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(output,'input-strip.png'),Buffer.from(screenshot.data,'base64'));
   await evaluate(`(()=>{const e=document.getElementById('native-input-fx-panel');e.style.scrollMarginTop=(Math.ceil(document.querySelector('.sticky-top').getBoundingClientRect().height)+16)+'px';e.scrollIntoView({behavior:'instant',block:'start'});})()`);await delay(200);
@@ -307,6 +311,8 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await evaluate(`(()=>{delete window.__oldFocusControl;delete window.__presetFocusOld;delete window.__removedFocusControl;document.activeElement?.blur?.();})()`);
   // Loop-track effect placement focus: same descriptor/fallback behavior on
   // actual DOM nodes across chain reorder, preset recall and removal.
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[0]?.click()`);
+  await wait(`document.getElementById('ws-loops')?.classList.contains('active')&&!!document.getElementById('loop-19-compressor')&&document.getElementById('loop-19-compressor').getBoundingClientRect().height>0`,'Loop Tracks workspace visible for focus restoration');
   {
    const loopTrack=19;
    const loopOrder=()=>evaluate(`[...document.querySelector('#loop-fx-container-${loopTrack}').children].map(span=>span.querySelector('input').id.split('-').at(-1))`);

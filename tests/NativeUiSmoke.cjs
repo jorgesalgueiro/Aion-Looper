@@ -175,6 +175,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const originalTrackFx=JSON.stringify(originalInputState.tracks.map(t=>({equalizer:t.equalizer,compressor:t.compressor,delay:t.delay,drives:t.drives,reverb:t.reverb,dusk:t.dusk})));
   const inputPresetPrefix='SMOKE SHARED '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
   let temporaryInputPreset=null;
+  await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[4]?.click();document.getElementById('native-inputs-tab-btn')?.click();})()`);
+  await waitFor(`document.getElementById('ws-inputs-plugins')?.classList.contains('active')&&document.getElementById('native-inputs-panel')?.classList.contains('active')&&document.getElementById('native-input-trim')?.getBoundingClientRect().height>0`,'Inputs & Plugins workspace Inputs visible');
   {
    const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {
     present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),
@@ -1655,5 +1657,6 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // The layout regression uses a separate CDP connection while this suite is
  // idle, restores native input state, and exercises actual per-input panels.
  console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'InputFxLayoutUi.cjs')],{encoding:'utf8',timeout:45000}));
+ console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'PluginLibraryUi.cjs')],{encoding:'utf8',timeout:90000}));
  ws.close();
 })().catch(e=>{console.error(e);debugSocket?.close();process.exitCode=1;});

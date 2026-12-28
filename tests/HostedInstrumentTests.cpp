@@ -17,6 +17,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "core/PluginLibrary.h"
 #include "plugin/HostedInstrumentHost.h"
 namespace hosted_fixture {
 struct ToneState { float left=0.25f,right=-0.125f; };
@@ -128,7 +129,8 @@ struct ConstantHostedSource final : aion::HostedInstrumentSource {
     }
     void endBlock() noexcept override {++ends;}
 };
-void writeHostedLv2Fixture(const juce::File& bundle,const juce::String& uri,const juce::String& name){
+void writeHostedLv2Fixture(const juce::File& bundle,const juce::String& uri,const juce::String& name,
+                           bool instrument=true){
     hostedCheck(bundle.createDirectory().wasOk(),"hosted LV2 discovery fixture directory");
     const auto manifest=bundle.getChildFile("manifest.ttl");
     const auto plugin=bundle.getChildFile("plugin.ttl");
@@ -143,7 +145,7 @@ void writeHostedLv2Fixture(const juce::File& bundle,const juce::String& uri,cons
         "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
         "@prefix doap: <http://usefulinc.com/ns/doap#> .\n\n"
         "<"+uri+">\n"
-        "    a lv2:Plugin, lv2:GeneratorPlugin ;\n"
+        "    a lv2:Plugin"+(instrument?juce::String(", lv2:GeneratorPlugin"):juce::String())+" ;\n"
         "    doap:name \""+name+"\" ;\n"
         "    lv2:port [\n"
         "        a lv2:AudioPort, lv2:OutputPort ;\n"
@@ -219,6 +221,20 @@ int hostedInstrumentProcessorTests(int block){
             if(envelope)generation=static_cast<int>(f.snapshot().getProperty("generation",{}));
             return f.call([&](juce::DynamicObject& o){
                 o.setProperty("operation","hostedInstrument");
+                o.setProperty("action",action);
+                if(envelope){
+                    o.setProperty("generation",generation);
+                    o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                }
+                if(build)build(o);
+            });
+        };
+        auto pluginLibraryAction=[&](const char* action,
+                const std::function<void(juce::DynamicObject&)>& build,bool envelope=true){
+            int generation=0;
+            if(envelope)generation=static_cast<int>(f.snapshot().getProperty("generation",{}));
+            return f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","pluginLibrary");
                 o.setProperty("action",action);
                 if(envelope){
                     o.setProperty("generation",generation);
@@ -627,6 +643,183 @@ int hostedInstrumentProcessorTests(int block){
             hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.75f*0.5f*0.5f)<1e-5f,
                 "hardware source after hosted unload");
         }
+        // Plugin library: verified VST3/LV2 instrument/effect entries, stable key,
+        // alias validation/collision, rename, missing status, effect open gate and
+        // instrument open through the same hosted input load path.
+        {
+            auto libraryEntries=[](const juce::var& reply)->const juce::Array<juce::var>*{
+                return reply.getProperty("pluginLibrary",{}).getProperty("entries",{}).getArray();
+            };
+            auto entryFor=[&](const juce::var& reply,const juce::String& reference){
+                if(const auto* entries=libraryEntries(reply))
+                    for(const auto& entry:*entries)
+                        if(entry.getProperty("reference",{}).toString()==reference)return entry;
+                return juce::var{};
+            };
+            const auto bundles=f.historyRoot.getChildFile("library-bundles");
+            hostedCheck(bundles.createDirectory().wasOk(),"plugin library fixture root");
+            const auto instrumentBundle=bundles.getChildFile("library-inst.lv2");
+            const auto effectBundle=bundles.getChildFile("library-fx.lv2");
+            writeHostedLv2Fixture(instrumentBundle,"http://aion.invalid/library/inst","Library Inst",true);
+            writeHostedLv2Fixture(effectBundle,"http://aion.invalid/library/fx","Library Effect",false);
+            auto scanBundles=[&](const juce::String& path){
+                return pluginLibraryAction("scan",[&](juce::DynamicObject& o){
+                    juce::Array<juce::var> paths;paths.add(path);o.setProperty("paths",paths);
+                });
+            };
+            const auto scanned=scanBundles(bundles.getFullPathName());
+            hostedCheck(static_cast<bool>(scanned.getProperty("ok",{})),"plugin library scan ok");
+            const auto* discovered=scanned.getProperty("plugins",{}).getArray();
+            hostedCheck(discovered!=nullptr&&discovered->size()==2,
+                "plugin library scan returns both fixture plugins");
+            juce::var discoveredInstrument,discoveredEffect;
+            for(const auto& plugin:*discovered){
+                const auto id=plugin.getProperty("identifier",{}).toString();
+                if(id=="http://aion.invalid/library/inst")discoveredInstrument=plugin;
+                if(id=="http://aion.invalid/library/fx")discoveredEffect=plugin;
+            }
+            hostedCheck(static_cast<bool>(discoveredInstrument.getProperty("isInstrument",{}))
+                &&!static_cast<bool>(discoveredEffect.getProperty("isInstrument",{})),
+                "plugin library keeps instrument and effect discovery distinct");
+            hostedCheck(entryFor(scanned,"C1").isVoid(),"scan does not invent library entries");
+            auto addFrom=[&](const juce::var& plugin,const char* reference,bool instrument){
+                return pluginLibraryAction("add",[&](juce::DynamicObject& o){
+                    o.setProperty("reference",juce::String(reference));
+                    o.setProperty("format",plugin.getProperty("format",{}).toString());
+                    o.setProperty("identifier",plugin.getProperty("identifier",{}).toString());
+                    o.setProperty("uniqueId",plugin.getProperty("uniqueId",{}));
+                });
+            };
+            const auto addedEffect=addFrom(discoveredEffect,"efx",false);
+            hostedCheck(static_cast<bool>(addedEffect.getProperty("ok",{})),
+                addedEffect.getProperty("error",{}).toString().toRawUTF8());
+            const auto effectEntry=entryFor(addedEffect,"EFX");
+            hostedCheck(!effectEntry.isVoid()
+                &&effectEntry.getProperty("type",{}).toString()=="effect"
+                &&!static_cast<bool>(effectEntry.getProperty("instrument",true))
+                &&effectEntry.getProperty("status",{}).toString()=="ready"
+                &&static_cast<juce::int64>(effectEntry.getProperty("key",{}))>0,
+                "verified effect added with reference/type/status/key");
+            const auto effectKey=static_cast<std::uint64_t>(static_cast<juce::int64>(addedEffect.getProperty("key",{})));
+            const auto addedLv2Instrument=addFrom(discoveredInstrument,"lin",true);
+            hostedCheck(static_cast<bool>(addedLv2Instrument.getProperty("ok",{})),
+                addedLv2Instrument.getProperty("error",{}).toString().toRawUTF8());
+            const auto lv2InstrumentEntry=entryFor(addedLv2Instrument,"LIN");
+            hostedCheck(!lv2InstrumentEntry.isVoid()
+                &&lv2InstrumentEntry.getProperty("type",{}).toString()=="instrument"
+                &&static_cast<bool>(lv2InstrumentEntry.getProperty("instrument",{}))
+                &&lv2InstrumentEntry.getProperty("identifier",{}).toString()
+                    =="http://aion.invalid/library/inst",
+                "verified LV2 instrument added with instrument type and stable identity");
+            const auto lv2InstrumentKey=static_cast<std::uint64_t>(static_cast<juce::int64>(addedLv2Instrument.getProperty("key",{})));
+            const auto duplicateReference=addFrom(discoveredInstrument,"EFX",true);
+            hostedCheck(!static_cast<bool>(duplicateReference.getProperty("ok",true))
+                &&duplicateReference.getProperty("error",{}).toString().contains("reference"),
+                "duplicate plugin reference rejected");
+            hostedCheck(libraryEntries(f.snapshot())!=nullptr
+                &&libraryEntries(f.snapshot())->size()==2,
+                "rejected add preserves library");
+            const auto addedInstrument=pluginLibraryAction("add",[&](juce::DynamicObject& o){
+                o.setProperty("reference","c1");
+                o.setProperty("format","VST3");
+                o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+                o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            });
+            hostedCheck(static_cast<bool>(addedInstrument.getProperty("ok",{})),
+                addedInstrument.getProperty("error",{}).toString().toRawUTF8());
+            const auto instrumentEntry=entryFor(addedInstrument,"C1");
+            hostedCheck(!instrumentEntry.isVoid()
+                &&instrumentEntry.getProperty("type",{}).toString()=="instrument"
+                &&static_cast<bool>(instrumentEntry.getProperty("instrument",{}))
+                &&instrumentEntry.getProperty("status",{}).toString()=="ready",
+                "verified instrument added with reference C1");
+            const auto instrumentKey=static_cast<std::uint64_t>(static_cast<juce::int64>(addedInstrument.getProperty("key",{})));
+            hostedCheck(instrumentKey!=effectKey&&instrumentKey>effectKey,
+                "stable library keys increase independently of aliases");
+            const auto duplicateIdentity=pluginLibraryAction("add",[&](juce::DynamicObject& o){
+                o.setProperty("reference","other");
+                o.setProperty("format","VST3");
+                o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+                o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            });
+            hostedCheck(!static_cast<bool>(duplicateIdentity.getProperty("ok",true)),
+                "duplicate plugin identity rejected");
+            const auto invalidAlias=pluginLibraryAction("rename",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(effectKey));
+                o.setProperty("reference","1bad");
+            });
+            hostedCheck(!static_cast<bool>(invalidAlias.getProperty("ok",true)),
+                "invalid plugin reference rejected");
+            const auto renamed=pluginLibraryAction("rename",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(effectKey));
+                o.setProperty("reference","space_1");
+            });
+            hostedCheck(static_cast<bool>(renamed.getProperty("ok",{}))
+                &&renamed.getProperty("reference",{}).toString()=="SPACE_1"
+                &&entryFor(renamed,"SPACE_1").getProperty("identifier",{}).toString()
+                    =="http://aion.invalid/library/fx"
+                &&entryFor(renamed,"SPACE_1").getProperty("status",{}).toString()=="ready",
+                "rename changes display reference while preserving identity/status");
+            const auto collisionRename=pluginLibraryAction("rename",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(effectKey));
+                o.setProperty("reference","c1");
+            });
+            hostedCheck(!static_cast<bool>(collisionRename.getProperty("ok",true))
+                &&collisionRename.getProperty("error",{}).toString().contains("exists"),
+                "rename collision rejected without editing library");
+            const auto openEffect=pluginLibraryAction("open",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(effectKey));
+            });
+            hostedCheck(!static_cast<bool>(openEffect.getProperty("ok",true))
+                &&openEffect.getProperty("error",{}).toString().contains("Effect insert runtime is not enabled")
+                &&!static_cast<bool>(f.snapshot().getProperty("hostedInstrument",{}).getProperty("selected",true)),
+                "effect open stays distinct and gated without loading an instrument");
+            stripResult(f);
+            const int beforeLibraryLoad=toneCreated.load();
+            const auto openInstrument=pluginLibraryAction("open",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(instrumentKey));
+            });
+            hostedCheck(static_cast<bool>(openInstrument.getProperty("ok",{})),
+                openInstrument.getProperty("error",{}).toString().toRawUTF8());
+            hostedCheck(toneCreated.load()==beforeLibraryLoad+1,
+                "library instrument open creates one hosted runtime");
+            const auto openedInstrument=f.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(static_cast<bool>(openedInstrument.getProperty("selected",{}))
+                &&openedInstrument.getProperty("status",{}).toString()=="ready"
+                &&f.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0]
+                    .getProperty("sourceMode",{}).toString()=="hosted-instrument",
+                "library open selects the verified instrument as InputId 0 source");
+            f.pump(4096,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-rawLeft*0.25f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)-rawRight*0.25f)<1e-5f,
+                "library opened instrument renders through the existing input path");
+            hostedCheck(static_cast<bool>(hostedAction("unload",{}).getProperty("ok",{})),
+                "library test unloads hosted input");
+            hostedCheck(effectBundle.deleteRecursively(),
+                "plugin library removed-effect fixture cleanup");
+            const auto rescanned=scanBundles(bundles.getFullPathName());
+            hostedCheck(static_cast<bool>(rescanned.getProperty("ok",{}))
+                &&entryFor(rescanned,"SPACE_1").getProperty("status",{}).toString()=="missing"
+                &&entryFor(rescanned,"C1").getProperty("status",{}).toString()=="missing",
+                "rescan marks absent library plugins missing");
+            const auto removed=pluginLibraryAction("remove",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(effectKey));
+            });
+            hostedCheck(static_cast<bool>(removed.getProperty("ok",{}))
+                &&entryFor(removed,"SPACE_1").isVoid()
+                &&libraryEntries(removed)!=nullptr&&libraryEntries(removed)->size()==2,
+                "library remove deletes only the selected entry");
+            const auto removedLv2=pluginLibraryAction("remove",[&](juce::DynamicObject& o){
+                o.setProperty("key",static_cast<juce::int64>(lv2InstrumentKey));
+            });
+            hostedCheck(static_cast<bool>(removedLv2.getProperty("ok",{}))
+                &&libraryEntries(removedLv2)!=nullptr&&libraryEntries(removedLv2)->size()==1,
+                "library removes the temporary LV2 instrument entry");
+            const auto readOnly=pluginLibraryAction("list",{},false);
+            hostedCheck(static_cast<bool>(readOnly.getProperty("ok",{}))
+                &&entryFor(readOnly,"C1").getProperty("status",{}).toString()=="missing",
+                "plugin library list is read-only without an envelope");
+        }
         // Save/load hosted project archive through the shared project transaction.
         {
             const auto projectRoot=f.historyRoot.getChildFile("hosted-project");
@@ -711,6 +904,18 @@ int hostedInstrumentProcessorTests(int block){
                 &&opened.getProperty("hostedInstrument",{}).getProperty("identifier",{}).toString()
                     ==juce::String(HostedTonePlugin::identity.identifier),
                 "hosted project open restores identity/source");
+            {
+                const auto* entries=opened.getProperty("pluginLibrary",{}).getProperty("entries",{}).getArray();
+                bool restoredEntry=false;
+                if(entries)for(const auto& entry:*entries)
+                    if(entry.getProperty("reference",{}).toString()=="C1"
+                        &&entry.getProperty("format",{}).toString()=="VST3"
+                        &&entry.getProperty("type",{}).toString()=="instrument"
+                        &&entry.getProperty("status",{}).toString()=="unscanned")
+                        restoredEntry=true;
+                hostedCheck(restoredEntry,
+                    "hosted project open restores plugin library entries honestly as unscanned");
+            }
             for(unsigned n=0;n<80;++n)restorePump(0.75f,-0.5f);
             hostedCheck(std::abs(restoreAudio.getSample(0,block-1)-0.1f)<1e-5f
                 &&std::abs(restoreAudio.getSample(1,block-1)+0.05f)<1e-5f,
@@ -751,6 +956,43 @@ int hostedInstrumentCoreTests(int block){
         invalid.plugin.name.clear();invalid.plugin.manufacturer.clear();invalid.plugin.pluginVersion.clear();
         invalid.plugin.uniqueId=0;
         hostedCheck(!aion::validHostedInstrumentState(invalid),"partial hosted identity rejected");
+    }
+    // Plugin library value validation: canonical references, stable keys,
+    // collision rejection and verified identities.
+    {
+        aion::PluginLibraryState library{};
+        hostedCheck(aion::emptyPluginLibrary(library)&&aion::validPluginLibraryState(library),
+            "empty plugin library valid");
+        aion::plugin_chain::Alias alias,c1;
+        hostedCheck(aion::plugin_chain::parseAlias("c1",alias)&&alias.text()=="C1"
+            &&aion::plugin_chain::parseAlias("space_2",c1)&&c1.text()=="SPACE_2",
+            "library references normalize to canonical aliases");
+        for(const char* bad:{"","1C","A B","A.B","ABCDEFGHIJKLMNOPQ","_A"}){
+            aion::plugin_chain::Alias rejected{};
+            hostedCheck(!aion::plugin_chain::parseAlias(bad,rejected),"invalid library reference rejected");
+        }
+        aion::PluginLibraryEntry entry{};
+        entry.key=1;entry.reference=alias;entry.plugin=HostedTonePlugin::identity;
+        entry.instrument=true;entry.status=aion::PluginLibraryStatus::ready;
+        library.entries.push_back(entry);library.nextKey=2;
+        hostedCheck(aion::validPluginLibraryState(library),"valid plugin library entry");
+        hostedCheck(aion::findPluginLibraryEntry(library,1)==&library.entries[0]
+            &&aion::findPluginLibraryEntry(library,2)==nullptr,"plugin library key lookup");
+        hostedCheck(aion::pluginLibraryReferenceAvailable(library,c1)
+            &&!aion::pluginLibraryReferenceAvailable(library,alias)
+            &&aion::pluginLibraryReferenceAvailable(library,alias,1),
+            "plugin library alias collision check");
+        hostedCheck(aion::pluginLibraryIdentityPresent(library,HostedTonePlugin::identity)
+            &&!aion::pluginLibraryIdentityPresent(library,HostedTonePlugin::identity,1),
+            "plugin library duplicate identity check");
+        auto duplicate=library;duplicate.entries.push_back(entry);
+        hostedCheck(!aion::validPluginLibraryState(duplicate),"duplicate key/reference rejected");
+        auto badAlias=library;badAlias.entries[0].reference.size=0;
+        hostedCheck(!aion::validPluginLibraryState(badAlias),"empty library alias rejected");
+        auto badKey=library;badKey.entries[0].key=2;
+        hostedCheck(!aion::validPluginLibraryState(badKey),"library key beyond nextKey rejected");
+        auto badIdentity=library;badIdentity.entries[0].plugin.format.clear();
+        hostedCheck(!aion::validPluginLibraryState(badIdentity),"library invalid plugin identity rejected");
     }
     // Interleaved publish between pending-swap observation and swap: the newest
     // runtime must remain active across subsequent blocks. A revision-gated

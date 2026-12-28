@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from unittest import mock
 
@@ -15,6 +16,19 @@ CLIENT = Path(__file__).resolve().parents[1] / 'tools' / 'aion.py'
 SPEC = importlib.util.spec_from_file_location('aion_cli_discovery', CLIENT)
 API = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(API)
+
+
+def retry_transient_io(action, stop, timeout=1.0, delay=.005):
+    """Retry short-lived Windows sharing/access errors, bounded by timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return action()
+        except OSError as error:
+            if stop.is_set() or time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f'transient I/O error persisted after {timeout:g}s: {error!r}') from error
+            stop.wait(delay)
 
 
 class CliDiscoveryTests(unittest.TestCase):
@@ -28,34 +42,80 @@ class CliDiscoveryTests(unittest.TestCase):
                 {'protocol': 1, 'instance': 'healthy', 'token': 'valid-token'}), encoding='utf-8')
             errors = []
             stop = threading.Event()
+
+            def read_packet():
+                def attempt():
+                    try:
+                        raw = (healthy / 'request.json').read_text(encoding='utf-8')
+                    except FileNotFoundError:
+                        return None
+                    return json.loads(raw)
+                return retry_transient_io(attempt, stop)
+
+            def write_response(packet):
+                payload = json.dumps({'protocol': 1, 'id': packet['id'],
+                    'result': {'ok': True, 'generation': 7}})
+                def attempt():
+                    temporary = healthy / 'reply.tmp'
+                    temporary.write_text(payload, encoding='utf-8')
+                    os.replace(temporary, healthy / 'response.json')
+                retry_transient_io(attempt, stop)
+
             def respond():
                 try:
-                    while not stop.wait(.005):
-                        try:
-                            packet = json.loads((healthy / 'request.json').read_text(encoding='utf-8'))
-                        except FileNotFoundError:
+                    while not stop.is_set():
+                        packet = read_packet()
+                        if packet is None:
+                            stop.wait(.005)
                             continue
                         self.assertEqual(packet['token'], 'valid-token')
                         self.assertEqual(packet['request'], {'operation': 'snapshot'})
                         self.assertGreater(packet['expiresAt'], int(time.time() * 1000))
-                        temporary = healthy / 'reply.tmp'
-                        temporary.write_text(json.dumps({'protocol': 1, 'id': packet['id'],
-                            'result': {'ok': True, 'generation': 7}}), encoding='utf-8')
-                        os.replace(temporary, healthy / 'response.json')
+                        write_response(packet)
                         return
-                except Exception as error:
-                    errors.append(error)
-            server = threading.Thread(target=respond)
+                except Exception:
+                    errors.append(traceback.format_exc())
+
+            server = threading.Thread(target=respond, name='mock-mailbox-responder', daemon=True)
             server.start()
+            process = None
             try:
-                result = subprocess.run([sys.executable, str(CLIENT), '--root', directory,
-                                         'status'], capture_output=True, text=True, timeout=8)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), {'ok': True, 'generation': 7})
+                process = subprocess.Popen(
+                    [sys.executable, str(CLIENT), '--root', directory, 'status'],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                deadline = time.monotonic() + 8
+                while process.poll() is None and not errors and time.monotonic() < deadline:
+                    time.sleep(.01)
+                timed_out = process.poll() is None and not errors
+                if process.poll() is None:
+                    process.kill()
+                stdout, stderr = process.communicate(timeout=2)
+                self.assertEqual(errors, [], 'mock mailbox responder failed:\n' + '\n'.join(errors))
+                self.assertFalse(timed_out,
+                    f'CLI status timed out after 8s: stdout={stdout!r} stderr={stderr!r}')
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout), {'ok': True, 'generation': 7})
             finally:
-                stop.set(); server.join(timeout=2)
+                stop.set()
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.communicate()
+                server.join(timeout=2)
             self.assertFalse(server.is_alive())
             self.assertEqual(errors, [])
+
+    def test_mock_mailbox_io_retry_is_bounded_and_tolerates_transient_errors(self):
+        stop = threading.Event()
+        attempts = []
+        def flaky():
+            attempts.append(len(attempts))
+            if len(attempts) < 3:
+                raise PermissionError('sharing violation')
+            return 'packet'
+        self.assertEqual(retry_transient_io(flaky, stop, timeout=1.0), 'packet')
+        self.assertEqual(len(attempts), 3)
+        with self.assertRaisesRegex(RuntimeError, 'transient I/O error persisted'):
+            retry_transient_io(lambda: (_ for _ in ()).throw(OSError('locked')), stop, timeout=0.0)
 
     def test_bad_endpoint_does_not_hide_a_healthy_instance(self):
         invalid = [b'{', b'\xff', b'[]', b'null',
@@ -388,6 +448,68 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertEqual(calls[1]['operation'], 'mixer')
                 self.assertEqual(calls[1]['action'], 'set')
                 self.assertEqual(calls[1]['sourceMode'], 'hosted-instrument')
+
+    def test_plugin_library_commands_use_shared_generation_and_expiry_fence(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 73,
+                    'pluginLibrary': {'entries': [{'key': 1, 'reference': 'C1'}]}}
+
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            if request.get('action') == 'open' and request.get('key') == 99:
+                return {'ok': False, 'error': 'Unknown plugin key'}
+            return {'ok': True, **request,
+                    'pluginLibrary': {'entries': []}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                listed = API.main(['--root', directory, '--instance', 'healthy', 'plugins', 'list'])
+                self.assertTrue(listed['ok'], listed)
+                self.assertEqual(calls, [{'operation': 'pluginLibrary', 'action': 'list'}])
+
+                calls.clear()
+                scanned = API.main(['--root', directory, '--instance', 'healthy',
+                                    'plugins', 'scan', '--path', 'C:/plugins'])
+                self.assertTrue(scanned['ok'], scanned)
+                self.assertEqual(len(calls), 2, calls)
+                self.assertEqual(calls[0], {'operation': 'snapshot'})
+                self.assertEqual(calls[1]['operation'], 'pluginLibrary')
+                self.assertEqual(calls[1]['action'], 'scan')
+                self.assertEqual(calls[1]['paths'], ['C:/plugins'])
+                self.assertEqual(calls[1]['generation'], 73)
+                self.assertIsInstance(calls[1]['expiresAt'], int)
+                self.assertGreater(calls[1]['expiresAt'], int(time.time() * 1000))
+
+                commands = (
+                    (['plugins', 'add', '--reference', 'C1', '--format', 'VST3',
+                      '--identifier', 'tone.vst3', '--unique-id', '1234'],
+                     {'action': 'add', 'reference': 'C1', 'format': 'VST3',
+                      'identifier': 'tone.vst3', 'uniqueId': 1234}),
+                    (['plugins', 'rename', '--key', '4', '--reference', 'EQ1'],
+                     {'action': 'rename', 'key': 4, 'reference': 'EQ1'}),
+                    (['plugins', 'remove', '--key', '5'], {'action': 'remove', 'key': 5}),
+                    (['plugins', 'open', '--key', '6'], {'action': 'open', 'key': 6}),
+                )
+                for command, expected in commands:
+                    calls.clear()
+                    result = API.main(['--root', directory, '--instance', 'healthy', *command])
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0], {'operation': 'snapshot'})
+                    self.assertEqual(calls[1]['generation'], 73)
+                    for key, value in expected.items():
+                        self.assertEqual(calls[1][key], value)
+
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'plugins', 'open', '--key', '99'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(refused['error'], 'Unknown plugin key')
+                self.assertEqual(len(calls), 2, calls)
 
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],

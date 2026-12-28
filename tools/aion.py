@@ -1053,6 +1053,24 @@ def main(argv=None):
     hosted_state = hosted_commands.add_parser('set-state', help='Apply opaque plugin state atomically to the loaded plugin')
     hosted_state.add_argument('--state', required=True)
     hosted_commands.add_parser('unload', help='Unload the hosted instrument and return InputId 0 to hardware input')
+    plugins = commands.add_parser('plugins', help='Verified VST3/LV2 plugin library (instruments and effects)')
+    plugins_commands = plugins.add_subparsers(dest='plugins_action', required=True)
+    plugins_commands.add_parser('list', help='List library entries with reference, name, format, type and status')
+    plugins_scan = plugins_commands.add_parser('scan', help='Scan installed plugins and refresh library status')
+    plugins_scan.add_argument('--path', action='append', dest='paths',
+                              help='Optional explicit plugin file or directory (repeatable, max 8)')
+    plugins_add = plugins_commands.add_parser('add', help='Add a scanned/verified plugin under a library reference')
+    plugins_add.add_argument('--reference', required=True)
+    plugins_add.add_argument('--format', choices=('VST3', 'LV2'), required=True)
+    plugins_add.add_argument('--identifier', required=True)
+    plugins_add.add_argument('--unique-id', type=int, required=True)
+    plugins_remove = plugins_commands.add_parser('remove', help='Remove one library entry by stable key')
+    plugins_remove.add_argument('--key', type=int, required=True)
+    plugins_rename = plugins_commands.add_parser('rename', help='Rename one library reference preserving its key/identity')
+    plugins_rename.add_argument('--key', type=int, required=True)
+    plugins_rename.add_argument('--reference', required=True)
+    plugins_open = plugins_commands.add_parser('open', help='Open a verified library instrument as InputId 0 source')
+    plugins_open.add_argument('--key', type=int, required=True)
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1617,6 +1635,27 @@ def main(argv=None):
                     request['state'] = args.state
             elif action == 'set-state':
                 request['state'] = args.state
+    elif args.command == 'plugins':
+        action = args.plugins_action
+        if action == 'list':
+            request = {'operation': 'pluginLibrary', 'action': 'list'}
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'pluginLibrary', 'action': action,
+                       'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+            if action == 'scan' and args.paths:
+                request['paths'] = args.paths
+            elif action == 'add':
+                request.update(reference=args.reference, format=args.format,
+                               identifier=args.identifier, uniqueId=args.unique_id)
+            elif action == 'remove' or action == 'open':
+                request['key'] = args.key
+            elif action == 'rename':
+                request['key'] = args.key
+                request['reference'] = args.reference
     elif args.command == 'chainpreset':
         action = args.chain_preset_action
         if action == 'list':

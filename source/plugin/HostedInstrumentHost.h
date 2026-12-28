@@ -106,21 +106,66 @@ public:
         auto pluginFormat=makeFormat(format);
         if(!pluginFormat){error="Unsupported hosted plugin format";return false;}
         juce::OwnedArray<juce::PluginDescription> descriptions;
+        const VerifiedSource* verified=nullptr;
         try{
-            pluginFormat->findAllTypesForFile(descriptions,juce::String::fromUTF8(identifier.data(),
-                static_cast<int>(identifier.size())));
+            const auto idText=juce::String::fromUTF8(identifier.data(),static_cast<int>(identifier.size()));
+            verified=verifiedSourceFor(format,identifier,uniqueId);
+            const auto sourcePath=verified?verified->path:juce::String{};
+            pluginFormat->findAllTypesForFile(descriptions,sourcePath.isNotEmpty()?sourcePath:idText);
+            if(descriptions.isEmpty()&&sourcePath.isNotEmpty())
+                pluginFormat->findAllTypesForFile(descriptions,idText);
         }catch(...){error="Hosted plugin scan failed";return false;}
         bool foundAny=false;
         for(const auto* description:descriptions){
             if(!description)continue;
             if(description->uniqueId!=uniqueId)continue;
             foundAny=true;
-            if(!description->isInstrument){error="Hosted plugin is not an instrument";return false;}
+            if(!description->isInstrument&&!(verified&&verified->instrument)){
+                error="Hosted plugin is not an instrument";return false;
+            }
             result=identityFromDescription(*description);
             if(!validHostedPluginIdentity(result)){error="Hosted plugin identity is invalid";return false;}
             return true;
         }
         error=foundAny?"Hosted plugin is not an instrument":"Hosted instrument unavailable";
+        return false;
+    }
+    // Verify a discovered plugin identity on the message thread without creating
+    // a hosted runtime. JUCE VST3/LV2 discovery is in-process and only C++
+    // exception-isolated: a VST3 bundle without moduleinfo.json may load its
+    // module and call its factory here, so untrusted native code can run and a
+    // hard crash is not process-isolated. Instruments and effects are both
+    // described so the library can keep their type distinct; failed or missing
+    // files reject.
+    bool inspect(const std::string& format,const std::string& identifier,std::int32_t uniqueId,
+                 HostedPluginIdentity& result,bool& instrument,juce::String& error) const {
+        instrument=false;
+        for(const auto& identity:testIdentities){
+            if(identity.format==format&&identity.identifier==identifier&&identity.uniqueId==uniqueId){
+                result=identity;instrument=true;return true;
+            }
+        }
+        auto pluginFormat=makeFormat(format);
+        if(!pluginFormat){error="Unsupported hosted plugin format";return false;}
+        juce::OwnedArray<juce::PluginDescription> descriptions;
+        const VerifiedSource* verified=nullptr;
+        try{
+            const auto idText=juce::String::fromUTF8(identifier.data(),static_cast<int>(identifier.size()));
+            verified=verifiedSourceFor(format,identifier,uniqueId);
+            const auto sourcePath=verified?verified->path:juce::String{};
+            pluginFormat->findAllTypesForFile(descriptions,sourcePath.isNotEmpty()?sourcePath:idText);
+            if(descriptions.isEmpty()&&sourcePath.isNotEmpty())
+                pluginFormat->findAllTypesForFile(descriptions,idText);
+        }catch(...){error="Hosted plugin scan failed";return false;}
+        bool found=false;
+        for(const auto* description:descriptions){
+            if(!description||description->uniqueId!=uniqueId)continue;
+            found=true;
+            result=identityFromDescription(*description);
+            if(!validHostedPluginIdentity(result)){error="Hosted plugin identity is invalid";return false;}
+            instrument=description->isInstrument||(verified&&verified->instrument);return true;
+        }
+        error=found?"Hosted plugin identity is invalid":"Hosted plugin unavailable";
         return false;
     }
     bool discover(const juce::StringArray& explicitPaths,juce::Array<juce::var>& output,bool& truncated,
@@ -129,6 +174,7 @@ public:
         struct Entry {
             HostedPluginIdentity identity{};
             bool instrument=false;
+            juce::String sourcePath;
         };
         std::vector<Entry> found;
         constexpr std::size_t maxEntries=512;
@@ -194,7 +240,7 @@ public:
                             &&existing.identity.identifier==identity.identifier
                             &&existing.identity.uniqueId==identity.uniqueId){duplicate=true;break;}
                     }
-                    if(!duplicate)found.push_back({identity,description->isInstrument});
+                    if(!duplicate)found.push_back({identity,description->isInstrument,candidate});
                     if(found.size()>=maxEntries){truncated=true;break;}
                 }
                 if(truncated)break;
@@ -224,6 +270,10 @@ public:
             object->setProperty("isInstrument",entry.instrument);
             output.add(value);
         }
+        verifiedSources.clear();
+        for(const auto& entry:found)
+            verifiedSources.push_back({entry.identity.format,entry.identity.identifier,
+                entry.identity.uniqueId,entry.sourcePath,entry.instrument});
         return true;
     }
     std::unique_ptr<HostedRuntime> createRuntime(const HostedPluginIdentity& identity,
@@ -253,15 +303,22 @@ public:
                 auto format=makeFormat(canonical.format);
                 if(!format){error="Unsupported hosted plugin format";return {};}
                 juce::OwnedArray<juce::PluginDescription> descriptions;
-                format->findAllTypesForFile(descriptions,juce::String::fromUTF8(canonical.identifier.data(),
-                    static_cast<int>(canonical.identifier.size())));
+                const auto identifierText=juce::String::fromUTF8(canonical.identifier.data(),
+                    static_cast<int>(canonical.identifier.size()));
+                const VerifiedSource* verified=verifiedSourceFor(canonical.format,canonical.identifier,canonical.uniqueId);
+                const auto sourcePath=verified?verified->path:juce::String{};
+                format->findAllTypesForFile(descriptions,sourcePath.isNotEmpty()?sourcePath:identifierText);
+                if(descriptions.isEmpty()&&sourcePath.isNotEmpty())
+                    format->findAllTypesForFile(descriptions,identifierText);
                 juce::PluginDescription* match=nullptr;
                 for(auto* description:descriptions){
                     if(description&&description->uniqueId==canonical.uniqueId){
                         match=description;break;
                     }
                 }
-                if(!match||!match->isInstrument){error="Hosted instrument unavailable";return {};}
+                if(!match||(!match->isInstrument&&!(verified&&verified->instrument))){
+                    error="Hosted instrument unavailable";return {};
+                }
                 instance=format->createInstanceFromDescription(*match,rate,HostedRuntime::blockCapacity,error);
             }
         }catch(const std::exception& exception){error=exception.what();return {};}
@@ -364,6 +421,20 @@ public:
     }
     void endBlock() noexcept override {}
 private:
+    struct VerifiedSource {
+        std::string format,identifier;
+        std::int32_t uniqueId=0;
+        juce::String path;
+        bool instrument=false;
+    };
+    const VerifiedSource* verifiedSourceFor(const std::string& format,const std::string& identifier,
+                                            std::int32_t uniqueId) const {
+        for(const auto& source:verifiedSources)
+            if(source.format==format&&source.identifier==identifier&&source.uniqueId==uniqueId)
+                return &source;
+        return nullptr;
+    }
+    mutable std::vector<VerifiedSource> verifiedSources;
     static HostedRuntime* clearPendingMarker() noexcept {
         return reinterpret_cast<HostedRuntime*>(static_cast<std::uintptr_t>(1));
     }

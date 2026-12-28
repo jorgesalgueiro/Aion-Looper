@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/Engine.h"
+#include "core/PluginLibrary.h"
 #include "core/FullPresetCatalog.h"
 #include "core/ArpSettingsOwner.h"
 #include "core/DelaySettingsOwner.h"
@@ -624,8 +625,15 @@ private:
     aion::HostedInstrumentState hostedInstrumentState; // Message-owned identity/state; never on audio callback.
     juce::String hostedInstrumentError; // Last message-owned load/restore error; never audio.
     std::unique_ptr<aion::HostedInstrumentHost> hostedInstrument; // JUCE instances; audio only begins/renders/ends.
+    aion::PluginLibraryState pluginLibrary; // Message-owned verified plugin library; never on audio callback.
+    juce::String pluginLibraryStatus; // Last message-owned library/scan/load feedback; never audio.
     juce::var hostedInstrumentSnapshot(bool includeState);
+    juce::var pluginLibrarySnapshot();
     bool hostedInstrumentRequest(const juce::var&,juce::DynamicObject&);
+    bool pluginLibraryRequest(const juce::var&,juce::DynamicObject&);
+    bool hostedInstrumentEnvelope(const juce::var&,juce::String&);
+    void savePluginLibrary(juce::ValueTree&);
+    static bool readPluginLibrary(const juce::ValueTree&,aion::PluginLibraryState&,juce::String&);
     bool effectiveInputAvailable();
     bool applyHostedInstrumentState(const aion::HostedInstrumentState& next,aion::MixerSettings nextMixer,
         bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,juce::String& error);
@@ -1645,6 +1653,7 @@ public:
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
         aion::HostedInstrumentState hostedInstrument{};
+        aion::PluginLibraryState pluginLibrary{};
         DroneSession drone{};
         SamplerSession sampler{};
         SamplerArchive samplerClips{};
