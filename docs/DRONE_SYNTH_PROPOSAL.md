@@ -236,4 +236,17 @@ decide whether the instrument has the desired character.
   off-bin pitch, opposite stereo phase, separate pitches, mono, headroom,
   silence/gate and invalid-input reset. Independent platform gates and review
   plus device listening remain separate; no hardware acceptance is claimed.
+- Candidate 29 December 2026 (step 2): header-only
+  `source/core/DroneSpectralFreeze.h` adds the bounded capture/playback handoff
+  for the spectral freeze foundation: a control owner pins an immutable loop or
+  sampler region with source/revision/clear/project/rate identity, the sole
+  worker prepares `SpectralDrone` away from audio, and the audio owner adopts at
+  a block boundary, crossfades via the existing 10 ms gate ramps and retires
+  superseded slots off audio. Stale clear/source/rate/project completions and
+  failed or out-of-memory preparation leave the active capture intact; explicit
+  user clear stops it. It is not wired into Engine, UI, CLI or saved state and
+  adds no visible controls. Focused tests cover stereo/mono playback, exact
+  crossfades, deferred adoption, stale/failed/OOM preservation, in-flight
+  cancellation, concurrent handoff and zero callback allocation/free at 64/128;
+  independent platform gates and review remain separate.
 

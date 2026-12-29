@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "SpectralDrone.h"
+#include "SpscQueue.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace aion {
+
+// Bounded spectral-freeze capture/render handoff for one loop or sampler
+// track. One control owner pins immutable regions with source/revision/rate
+// identity; one worker performs all SpectralDrone preparation and destruction;
+// one audio owner admits requests, adopts prepared captures at block boundaries,
+// crossfades with the existing 10 ms gate ramps and retires superseded storage.
+// Audio methods never allocate, free, lock or read source storage. Preparation
+// failures and stale completions leave the active capture untouched.
+class DroneSpectralFreeze {
+public:
+    enum class SourceKind : std::uint8_t { loop = 0, sampler = 1 };
+    struct SourceIdentity {
+        SourceKind source = SourceKind::loop;
+        std::uint32_t track = 0;
+        std::uint64_t revision = 1;
+        std::uint64_t clearEpoch = 1;
+        std::uint64_t projectEpoch = 1;
+        double sampleRate = 48000;
+        bool operator==(const SourceIdentity&) const = default;
+    };
+    using Stereo = SpectralDrone::Stereo;
+    static constexpr std::size_t frames = SpectralDrone::frames;
+    static constexpr std::size_t slotCapacity = 6;
+    static constexpr unsigned maxLiveRegions = 6;
+    static constexpr unsigned maxIncomingPerPoll = 4;
+    static_assert(maxLiveRegions < 7, "SpscQueue<*,8> keeps one slot free");
+    struct Completion {
+        unsigned installed = 0, failed = 0, rejected = 0, queued = 0;
+        std::uint64_t frame = 0;
+    };
+    struct Status {
+        bool active = false, pending = false, fading = false, failed = false;
+        std::uint64_t installations = 0, adoptedFrame = 0;
+        SourceIdentity source{};
+        std::uint64_t regionStart = 0;
+    };
+
+    DroneSpectralFreeze() = default;
+    DroneSpectralFreeze(const DroneSpectralFreeze&) = delete;
+    DroneSpectralFreeze& operator=(const DroneSpectralFreeze&) = delete;
+    ~DroneSpectralFreeze() noexcept { releaseStopped(); }
+
+    // Stopped owner only: both audio and worker must be quiescent. Invalid input
+    // preserves the previous component.
+    bool prepareStopped(const SourceIdentity& source) noexcept {
+        if (!validSource(source)) return false;
+        releaseStopped();
+        current = source;
+        fence = 1;
+        publishedFence.store(fence, std::memory_order_release);
+        return true;
+    }
+    // Stopped owner only: discard every queued, prepared, active and retired
+    // region/drone on this non-audio thread.
+    void releaseStopped() noexcept {
+        PinnedRegion* raw = nullptr;
+        while (incoming.pop(raw)) delete raw;
+        while (disposals.pop(raw)) delete raw;
+        for (auto& slot : slots) {
+            slot.region.reset();
+            slot.drone.reset();
+            slot.cancelled.store(false, std::memory_order_relaxed);
+            slot.phase.store(Phase::free, std::memory_order_relaxed);
+        }
+        liveRegions.store(0, std::memory_order_release);
+        current = SourceIdentity{};
+        current.revision = current.clearEpoch = current.projectEpoch = 0;
+        current.sampleRate = 0;
+        fence = 0;
+        publishedFence.store(fence, std::memory_order_release);
+        active = fading = pending = nullptr;
+        fadeRemaining = 0;
+        workerCursor = 0;
+        installations = adoptedFrame = 0;
+        failed = false;
+    }
+
+    // Control owner only (single producer, never audio): copy the region into
+    // immutable storage and publish one bounded pin request. Allocations here
+    // and in the worker are the only heap work in the component.
+    bool pin(const SourceIdentity& source, std::uint64_t regionStart,
+             std::span<const float> left, std::span<const float> right) noexcept {
+        try {
+            if (!validSource(source) || left.size() != frames
+                || (!right.empty() && right.size() != frames)) return false;
+            if (regionStart > std::numeric_limits<std::uint64_t>::max() - frames) return false;
+            if (liveRegions.load(std::memory_order_acquire) >= maxLiveRegions) return false;
+            if (liveRegions.fetch_add(1, std::memory_order_acq_rel) >= maxLiveRegions) {
+                liveRegions.fetch_sub(1, std::memory_order_release);
+                return false;
+            }
+            const auto fenceStamp = publishedFence.load(std::memory_order_acquire);
+            std::unique_ptr<PinnedRegion> region;
+            try { region = std::make_unique<PinnedRegion>(source, regionStart, fenceStamp, left, right); }
+            catch (...) { liveRegions.fetch_sub(1, std::memory_order_release); throw; }
+            if (!incoming.push(region.get())) {
+                liveRegions.fetch_sub(1, std::memory_order_release);
+                return false;
+            }
+            (void)region.release();
+            return true;
+        } catch (...) { return false; }
+    }
+
+    // Audio owner, block boundary only. Each source event invalidates every
+    // older pin/completion while deliberately keeping the adopted capture
+    // playing. Invalid values preserve the current identity unchanged.
+    bool sourceReplaced(const SourceIdentity& next) noexcept {
+        if (!validSource(next)) return false;
+        current = next;
+        invalidatePending();
+        return true;
+    }
+    bool sourceCleared(SourceKind source, std::uint32_t track, std::uint64_t clearEpoch) noexcept {
+        if (source != current.source || track != current.track) return false;
+        current.clearEpoch = clearEpoch;
+        invalidatePending();
+        return true;
+    }
+    bool rateChanged(double sampleRate) noexcept {
+        if (!std::isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return false;
+        current.sampleRate = sampleRate;
+        invalidatePending();
+        return true;
+    }
+    void projectReloaded(std::uint64_t projectEpoch) noexcept {
+        current.projectEpoch = projectEpoch;
+        invalidatePending();
+    }
+    // Audio owner, block boundary only: explicit user clear stops the active
+    // capture immediately, cancels pending work and fences already queued pins.
+    void clear() noexcept {
+        ++fence;
+        publishedFence.store(fence, std::memory_order_release);
+        if (pending) {
+            pending->cancelled.store(true, std::memory_order_release);
+            pending = nullptr;
+        }
+        if (active) {
+            active->phase.store(Phase::retired, std::memory_order_release);
+            active = nullptr;
+        }
+        if (fading) {
+            fading->phase.store(Phase::retired, std::memory_order_release);
+            fading = nullptr;
+        }
+        fadeRemaining = 0;
+        failed = false;
+    }
+
+    // Audio owner, called only between render blocks. Drains a bounded number
+    // of control pins, validates identity/fence, adopts at most one prepared
+    // capture when no previous crossfade is in flight, and retires stale slots.
+    Completion poll(std::uint64_t firstFrame) noexcept {
+        Completion result;
+        result.frame = firstFrame;
+        PinnedRegion* region = nullptr;
+        for (unsigned n = 0; n < maxIncomingPerPoll && incoming.pop(region); ++n) {
+            if (region->fence != fence || !(region->identity == current)) {
+                rejectIncoming(region);
+                ++result.rejected;
+                continue;
+            }
+            Slot* freeSlot = nullptr;
+            for (auto& slot : slots) {
+                if (slot.phase.load(std::memory_order_acquire) == Phase::free) {
+                    freeSlot = &slot;
+                    break;
+                }
+            }
+            if (!freeSlot) {
+                rejectIncoming(region);
+                ++result.rejected;
+                continue;
+            }
+            if (pending) {
+                pending->cancelled.store(true, std::memory_order_release);
+                pending = nullptr;
+            }
+            freeSlot->identity = region->identity;
+            freeSlot->fence = region->fence;
+            freeSlot->regionStart = region->regionStart;
+            freeSlot->cancelled.store(false, std::memory_order_relaxed);
+            freeSlot->region = std::unique_ptr<PinnedRegion>(region);
+            freeSlot->phase.store(Phase::queued, std::memory_order_release);
+            pending = freeSlot;
+            ++result.queued;
+        }
+        for (auto& slot : slots) {
+            const auto phase = slot.phase.load(std::memory_order_acquire);
+            if (phase != Phase::ready && phase != Phase::failed) continue;
+            if (&slot != pending) {
+                slot.phase.store(Phase::retired, std::memory_order_release);
+                ++result.rejected;
+                continue;
+            }
+            if (slot.cancelled.load(std::memory_order_acquire) || slot.fence != fence
+                || !(slot.identity == current)) {
+                pending = nullptr;
+                slot.phase.store(Phase::retired, std::memory_order_release);
+                ++result.rejected;
+                continue;
+            }
+            if (phase == Phase::failed || !slot.drone) {
+                pending = nullptr;
+                slot.phase.store(Phase::retired, std::memory_order_release);
+                failed = true;
+                ++result.failed;
+                continue;
+            }
+            if (fading) continue; // adopt only after the current crossfade completes
+            pending = nullptr;
+            Slot* old = active;
+            active = &slot;
+            slot.phase.store(Phase::active, std::memory_order_release);
+            if (old) {
+                if (old->drone) old->drone->gate(false);
+                old->phase.store(Phase::fading, std::memory_order_release);
+                fading = old;
+                fadeRemaining = std::max(rampFrames(old->identity.sampleRate),
+                                         rampFrames(slot.identity.sampleRate));
+            }
+            slot.drone->gate(true);
+            ++installations;
+            adoptedFrame = firstFrame;
+            activeSource = slot.identity;
+            activeRegionStart = slot.regionStart;
+            failed = false;
+            ++result.installed;
+        }
+        return result;
+    }
+
+    // Audio owner: one rendered sample. During replacement both captures run
+    // their matching 10 ms gate ramps (one out, one in) with no extra gain step.
+    Stereo next() noexcept {
+        if (!active || !active->drone) return {};
+        if (!fading || fadeRemaining == 0) return active->drone->next();
+        Stereo oldOut{};
+        if (fading->drone) oldOut = fading->drone->next();
+        const auto newOut = active->drone->next();
+        if (--fadeRemaining == 0) {
+            Slot* old = fading;
+            fading = nullptr;
+            old->phase.store(Phase::retired, std::memory_order_release);
+        }
+        return {oldOut.left + newOut.left, oldOut.right + newOut.right};
+    }
+
+    // Sole worker only: reclaim retired slots, free rejected pins and prepare at
+    // most one queued region. Every allocation and deletion stays off audio.
+    void serviceWorker() noexcept {
+        reclaimRetired();
+        PinnedRegion* raw = nullptr;
+        while (disposals.pop(raw)) {
+            if (!raw) continue;
+            delete raw;
+            liveRegions.fetch_sub(1, std::memory_order_release);
+        }
+        for (unsigned i = 0; i < slotCapacity; ++i) {
+            auto& slot = slots[workerCursor];
+            workerCursor = (workerCursor + 1) % slotCapacity;
+            if (slot.phase.load(std::memory_order_acquire) != Phase::queued) continue;
+            slot.phase.store(Phase::preparing, std::memory_order_relaxed);
+            bool ok = false;
+            if (!slot.cancelled.load(std::memory_order_acquire) && slot.region) {
+                try {
+                    slot.drone.emplace();
+                    const auto& region = *slot.region;
+                    const std::span<const float> left(region.left.data(), region.left.size());
+                    std::span<const float> right;
+                    if (!region.right.empty())
+                        right = std::span<const float>(region.right.data(), region.right.size());
+                    ok = slot.drone->prepare(left, right, region.identity.sampleRate);
+                } catch (...) { ok = false; }
+            }
+            discardRegion(slot.region);
+            if (!ok) slot.drone.reset();
+            slot.phase.store(ok ? Phase::ready : Phase::failed, std::memory_order_release);
+            break;
+        }
+    }
+
+    // Audio owner inspection only.
+    Status status() const noexcept {
+        Status result;
+        result.active = active != nullptr;
+        result.pending = pending != nullptr;
+        result.fading = fading != nullptr;
+        result.failed = failed;
+        result.installations = installations;
+        result.adoptedFrame = adoptedFrame;
+        if (active) {
+            result.source = activeSource;
+            result.regionStart = activeRegionStart;
+        }
+        return result;
+    }
+
+private:
+    enum class Phase : std::uint8_t { free, queued, preparing, ready, failed, active, fading, retired };
+    static_assert(std::atomic<Phase>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    struct PinnedRegion {
+        const SourceIdentity identity;
+        const std::uint64_t regionStart;
+        const std::uint64_t fence;
+        const std::vector<float> left;
+        const std::vector<float> right;
+        PinnedRegion(const SourceIdentity& id, std::uint64_t start, std::uint64_t f,
+                     std::span<const float> l, std::span<const float> r)
+            : identity(id), regionStart(start), fence(f),
+              left(l.begin(), l.end()),
+              right(r.empty() ? std::vector<float>{} : std::vector<float>(r.begin(), r.end())) {}
+    };
+    struct Slot {
+        std::atomic<Phase> phase{Phase::free};
+        std::atomic<bool> cancelled{false};
+        SourceIdentity identity{};
+        std::uint64_t fence = 0;
+        std::uint64_t regionStart = 0;
+        std::unique_ptr<PinnedRegion> region; // audio -> worker, never freed on audio
+        std::optional<SpectralDrone> drone;   // worker writes, audio reads, worker destroys
+    };
+
+    static bool validSource(const SourceIdentity& source) noexcept {
+        if (!std::isfinite(source.sampleRate) || source.sampleRate < 8000
+            || source.sampleRate > 192000) return false;
+        if (source.source == SourceKind::loop) return source.track < 20;
+        if (source.source == SourceKind::sampler) return source.track < 10;
+        return false;
+    }
+    static std::uint32_t rampFrames(double rate) noexcept {
+        const double count = std::round(rate * 0.01);
+        return count >= 1.0 ? static_cast<std::uint32_t>(count) : 1u;
+    }
+    void invalidatePending() noexcept {
+        ++fence;
+        publishedFence.store(fence, std::memory_order_release);
+        if (pending) {
+            pending->cancelled.store(true, std::memory_order_release);
+            pending = nullptr;
+        }
+    }
+    void rejectIncoming(PinnedRegion* region) noexcept {
+        if (!region) return;
+        // maxLiveRegions < the queue's usable slots guarantees room; the worker
+        // performs the only deletion.
+        (void)disposals.push(region);
+    }
+    void discardRegion(std::unique_ptr<PinnedRegion>& region) noexcept {
+        if (!region) return;
+        region.reset();
+        liveRegions.fetch_sub(1, std::memory_order_release);
+    }
+    void reclaimRetired() noexcept {
+        for (auto& slot : slots) {
+            if (slot.phase.load(std::memory_order_acquire) != Phase::retired) continue;
+            discardRegion(slot.region);
+            slot.drone.reset();
+            slot.cancelled.store(false, std::memory_order_relaxed);
+            slot.phase.store(Phase::free, std::memory_order_release);
+        }
+    }
+
+    std::array<Slot, slotCapacity> slots{};
+    SpscQueue<PinnedRegion*, 8> incoming;
+    SpscQueue<PinnedRegion*, 8> disposals;
+    std::atomic<std::uint64_t> publishedFence{0};
+    std::atomic<unsigned> liveRegions{0};
+    SourceIdentity current{};
+    std::uint64_t fence = 0;
+    Slot* active = nullptr;
+    Slot* fading = nullptr;
+    Slot* pending = nullptr;
+    std::uint32_t fadeRemaining = 0;
+    unsigned workerCursor = 0;
+    std::uint64_t installations = 0, adoptedFrame = 0;
+    SourceIdentity activeSource{};
+    std::uint64_t activeRegionStart = 0;
+    bool failed = false;
+};
+
+} // namespace aion

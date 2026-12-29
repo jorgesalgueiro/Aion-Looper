@@ -94,6 +94,7 @@ void liveInputTests();
 #include "ProjectSnapshotTests.cpp"
 #include "ProjectOpenTests.cpp"
 #include "SamplerTests.cpp"
+#include "DroneSpectralFreezeTests.cpp"
 static void hostTransportTests() {
     aion::Transport good;good.hostValid=true;good.playing=good.recording=good.looping=true;good.callbackFrame=64;
     good.hasBpm=good.hasPpq=good.hasSamples=good.hasSeconds=good.hasTimeSignature=good.hasBarStart=good.hasLoopPoints=true;
@@ -197,6 +198,7 @@ static void spectralDroneTests() {
 }
 static void droneTests() {
     spectralDroneTests();
+    spectralFreezeTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
         env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);

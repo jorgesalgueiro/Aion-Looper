@@ -22539,3 +22539,18 @@ CANDIDATE STATUS: ready for deterministic revalidation (source checkpoint HEAD 6
 CHANGED FILES (task patch): docs/DRONE_SYNTH_PROPOSAL.md, tests/CoreTests.cpp, source/core/SpectralDrone.h. No protected or unrelated path staged; 0 files in git diff --cached --name-only.
 LOCAL EVIDENCE: git ls-files --others -- source/core/SpectralDrone.h empty; git diff --name-only HEAD -- source docs/DRONE_SYNTH_PROPOSAL.md tests/CoreTests.cpp lists exactly the three task files.
 REMAINING: coordinator rerun of linux-isolated-drone-contracts (snapshot includes SpectralDrone.h, core --project-open, processor --project-save 64/128, afx definitions), Windows checks already passing unchanged, then fresh independent review before guarded publish.
+TASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze capture and playback handoff (immutable region pin, worker preparation, sample-boundary swap)
+ACTIVE ASSIGNMENT: Deliver roadmap step 2 for the spectral freeze foundation as a bounded native component: pin an immutable loop or sampler region with source/revision/rate identity, prepare a spectral replacement from source/core/SpectralDrone.h away from the audio thread, adopt it only at a sample boundary, reject stale clear/source-replacement/rate-change/project-reload completions, crossfade between captures and retire superseded storage off the audio thread while keeping the playing sound intact on any failure. Keep existing Engine, UI, CLI and saved-state behavior unchanged in this slice, and add focused core tests at 64/128 with stereo and mono sources and zero callback allocation/free.
+ACCEPTANCE CHECKLIST:
+- immutable region pin rejects stale clear, source replacement, rate change and project reload completions without mutating active sound
+- sample-boundary adoption, crossfade and off-audio storage retirement preserve the prior capture on failed or rejected preparation
+- bounded callback allocation/free, stereo/mono PCM and concurrent prepare/swap handoff tests pass on Windows and Linux at 64/128
+- fresh independent audio/state/concurrency review and guarded acceptance before any Engine, UI, CLI or saved-state wiringTASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze capture and playback handoff (immutable region pin, worker preparation, sample-boundary swap)
+CANDIDATE STATUS: ready for deterministic validation; not accepted.
+HEAD: 5772edbfbafa67e4a5b60e5583f8620e8d8b7201 plus unstaged new source/core/DroneSpectralFreeze.h and tests/DroneSpectralFreezeTests.cpp (intent-to-add).
+OUTCOME: Added bounded header-only DroneSpectralFreeze: control pin copies immutable stereo/mono region with source/revision/clear/project/rate identity; sole worker prepares SpectralDrone off audio; audio owner adopts only at block boundaries, exact 10 ms gate-ramp crossfade, stale clear/source/rate/project/OOM/failure rejection preserving active capture, explicit clear, and off-audio retirement/disposal with bounded live slots. Engine/UI/CLI/saved state unchanged.
+CHANGED: source/core/DroneSpectralFreeze.h, tests/DroneSpectralFreezeTests.cpp, tests/CoreTests.cpp, docs/DRONE_SYNTH_PROPOSAL.md.
+LOCAL EVIDENCE: build/agent-automation/test-runs/spectral-freeze/build-core-20261229T153648798425Z-9ed2885d.log exit 0; core-drone-20261229T153707273736Z-52039831.log exit 0 (all new 64/128 stereo/mono, crossfade, stale/failure, concurrent/in-flight tests PASS).
+REMAINING: coordinator Windows/Linux build and connected checks, fresh independent audio/state/concurrency review before audit/push. No listening/device claims.

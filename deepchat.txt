@@ -1,8 +1,7 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: spectral freeze capture and playback handoff (immutable region pin, worker preparation, sample-boundary swap)
-ACTIVE ASSIGNMENT: Deliver roadmap step 2 for the spectral freeze foundation as a bounded native component: pin an immutable loop or sampler region with source/revision/rate identity, prepare a spectral replacement from source/core/SpectralDrone.h away from the audio thread, adopt it only at a sample boundary, reject stale clear/source-replacement/rate-change/project-reload completions, crossfade between captures and retire superseded storage off the audio thread while keeping the playing sound intact on any failure. Keep existing Engine, UI, CLI and saved-state behavior unchanged in this slice, and add focused core tests at 64/128 with stereo and mono sources and zero callback allocation/free.
+FEATURE IDENTITY: spectral freeze musical control (original pitch, tuning/scale mapping and adjacent-window morph)
+ACTIVE ASSIGNMENT: Extend the accepted SpectralDrone and DroneSpectralFreeze foundation with bounded musical control: map original pitch through the existing drone tuning/scale table while preserving stable IDs, and add gradual morphing between adjacent worker-prepared spectral captures with smooth bounded gain on audio, still isolated from Engine/UI/CLI/saved state.
 ACCEPTANCE CHECKLIST:
-- immutable region pin rejects stale clear, source replacement, rate change and project reload completions without mutating active sound
-- sample-boundary adoption, crossfade and off-audio storage retirement preserve the prior capture on failed or rejected preparation
-- bounded callback allocation/free, stereo/mono PCM and concurrent prepare/swap handoff tests pass on Windows and Linux at 64/128
-- fresh independent audio/state/concurrency review and guarded acceptance before any Engine, UI, CLI or saved-state wiring
+- Focused SpectralDrone/DroneSpectralFreeze tests at 64/128 cover pitch/scale accuracy, morph transitions, invalid inputs, failed/stale preservation and zero audio-thread allocation/free.
+- Preserve all existing spectral freeze tests and the owner UI freeze, with no Engine/CLI/state wiring or new visible controls.
+- Run focused Windows core-drone tests plus an independent fresh audio/concurrency review before guarded publish; listening/device checks remain separate and honestly reported.
