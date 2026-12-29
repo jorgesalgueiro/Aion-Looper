@@ -1,8 +1,8 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Hosted InputId 0 effect-chain latency compensation (owner-approved D6) and honest per-placement/total reported latency
-ACTIVE ASSIGNMENT: After guarded acceptance and push of this candidate, implement bounded D6 plugin latency compensation for the ordered InputId 0 hosted effect chain so latency-reporting hosted placements keep DRY/WET/master phase aligned through the shared native+hosted chain, using prepare-time storage and the existing shared GUI/CLI/state path while leaving mastering/reference policy choices untouched.
+FEATURE IDENTITY: Native spectral freeze DSP foundation from the independently reviewed external patch
+ACTIVE ASSIGNMENT: Integrate Echo's spectral freeze foundation from build/echo-spectral-968375e/spectral.patch together with its evidence.md into current main at the accepted compile-efficiency checkpoint. Reconcile against existing core sampler, loop and FX work, keep it a core foundation with no visible UI controls until owner approval, and preserve current IDs, saved state and real-time ownership.
 ACCEPTANCE CHECKLIST:
-- Derive per-placement and total reported latency from real HostedRuntime latency and expose honest snapshot/status without claiming compensation for missing, failed or unavailable placements.
-- Preallocate bounded delay storage off-audio and keep callbacks allocation-free and lock-free; verify exact stereo PCM alignment for DRY/WET and master with latency-reporting fixtures at 64/128 and multiple sample rates.
-- Handle bypass, reorder, removal, reload, prepare rate changes, missing-plugin retention and staged epoch rollback without stale latency, audible discontinuity, tail loss or leaked runtimes; preserve saved IDs, state and existing chain semantics.
-- Add focused CLI/snapshot/state regressions and run coordinator Windows/Linux applicable validation plus fresh independent audio/state/concurrency review before guarded commit and push.
+- Patch is reconciled against current main without overwriting newer drone, sampler or hosted work
+- Focused deterministic spectral freeze tests and affected core and processor regressions pass at 64/128
+- No visible controls, protected-file edits, callback allocations, locks or rewritten saved-state fields are introduced
+- Fresh independent audio/state/concurrency review accepts the integration before guarded commit and push

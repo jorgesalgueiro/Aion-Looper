@@ -19,6 +19,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "ProcessorTestSupport.h"
 #include "core/PluginLibrary.h"
 #include "plugin/HostedInstrumentHost.h"
 // Private native test access declared by AionProcessor for hosted-instrument

@@ -11,8 +11,12 @@
 #include <memory>
 #include <thread>
 #include <vector>
-// The protected CMake target list is frozen for the WAV-load repair, so compile
-// the focused load processor unit into this existing production-processor test.
+#include "ProcessorTestSupport.h"
+#ifndef AION_PROCESSOR_TESTS_SPLIT_UNITS
+// The protected CMake target list is frozen, so the normal build compiles the
+// focused processor suites into this existing production-processor test unit.
+// The opt-in development overlay defines AION_PROCESSOR_TESTS_SPLIT_UNITS and
+// compiles each suite separately against ProcessorTestSupport.h.
 #define AION_LOAD_PROCESSOR_EMBEDDED
 #include "LoadProcessorTests.cpp"
 #undef AION_LOAD_PROCESSOR_EMBEDDED
@@ -23,12 +27,7 @@
 #include "MasterRecordTests.cpp"
 #undef AION_MASTER_RECORD_TESTS_EMBEDDED
 #include "HostedInstrumentTests.cpp"
-static void check(bool b, const char *why) {
-    if (!b) {
-        std::cerr << why << '\n';
-        std::exit(1);
-    }
-}
+#endif
 // Native test access only: observe the production drone bank restore/staging
 // path without adding RPC, product controls or a second DSP path.
 struct AionDroneProcessorTestAccess {
@@ -37,10 +36,12 @@ struct AionDroneProcessorTestAccess {
     }
 };
 // Native sampler foundation. Embedded here because the CMake target list is
-// protected; it exercises the same production processor and request path.
+// protected; the development overlay compiles it as its own unit.
+#ifndef AION_PROCESSOR_TESTS_SPLIT_UNITS
 #define AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
 #include "SamplerProcessorTests.cpp"
 #undef AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
+#endif
 // Core drone FX bus: whole 64/128-sample callbacks with beginBlock() once per
 // block, as the audio owner runs it. Both banks share identical voice evolution,
 // so any output difference is the published chain's own DSP and a cleared chain

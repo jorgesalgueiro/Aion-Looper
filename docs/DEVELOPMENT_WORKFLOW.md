@@ -131,6 +131,33 @@ CTest selection with `--no-tests=error --output-on-failure`. List tests with
 The normal `windows`/`linux` build presets still build their selected delivery
 formats and default build targets when that coverage is needed.
 
+### Opt-in incremental development build
+
+For faster local Windows iteration without changing `CMakeLists.txt`, normal
+Release objects or target/test identities, configure a separate development build
+that includes the project-local overlay:
+
+```powershell
+cmake -S . -B build/windows-dev-fast -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_PROJECT_INCLUDE="$PWD/cmake/DevBuildOverlay.cmake" `
+  -DAION_DEV_FAST_BUILD=ON -DCMAKE_CONFIGURATION_TYPES=Release -DBUILD_TESTING=ON
+cmake --build build/windows-dev-fast --config Release --target aion_dusk_processor_tests `
+  --parallel 1 -- /p:TrackFileAccess=true /p:CL_MPCount=1 /m:1
+```
+
+The overlay is inert unless `-DAION_DEV_FAST_BUILD=ON` is passed. It optionally
+compiles the embedded processor suites as separate translation units sharing
+`tests/ProcessorTestSupport.h` (`AION_DEV_SPLIT_TESTS`), extracts the ordered
+hosted-effect/plugin-library implementation into its separately compiled
+`source/plugin/ProcessorHostedEffects.cpp` unit
+(`AION_DEV_SEPARATE_HOSTED_EFFECTS`), and enables the isolated JUCE development
+precompiled header `cmake/DevPrecompiledHeader.h` (`AION_DEV_PCH`). PCH skips
+JUCE module/generated sources and excludes `juce_audio_processors` so
+per-translation-unit `JUCE_PLUGINHOST_VST3`/`LV2` definitions stay isolated.
+Each option can be turned off with `-DAION_DEV_*=<ON|OFF>` in a disposable build
+tree. Development objects and timing evidence must stay in this separate tree;
+never use them for Release validation or authoritative test evidence.
+
 ## Native WSL workspace
 
 Windows editing/publishing checkout:

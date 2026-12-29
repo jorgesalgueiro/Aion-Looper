@@ -3,6 +3,7 @@
 // in an existing production-processor test target because the CMake source list
 // is owner-protected. It exercises the shared GUI/CLI save admission, the S0
 // coherent snapshot, the bounded archive writer and failure/overwrite policy.
+#include "ProcessorTestSupport.h"
 #ifndef AION_PROJECT_SAVE_TESTS_EMBEDDED
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"

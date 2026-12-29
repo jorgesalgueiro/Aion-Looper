@@ -2,6 +2,7 @@
 // Focused native sampler command/state/playback coverage through the same
 // AionProcessor request path the GUI and CLI use. Embedded into the existing
 // production-processor test target so the protected CMake list is unchanged.
+#include "ProcessorTestSupport.h"
 #ifdef AION_SAMPLER_PROCESSOR_TESTS_EMBEDDED
 #include "core/Wav.h"
 #include "plugin/LocalCommandServer.h"
@@ -30,7 +31,7 @@ struct AionSamplerProcessorTestAccess {
     }
 };
 
-static int samplerProcessorTests(int block) {
+int samplerProcessorTests(int block) {
     const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-sampler-tests-" + juce::Uuid().toString());
     check(root.createDirectory().wasOk(), "Sampler fixture directory");

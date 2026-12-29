@@ -22463,3 +22463,52 @@ LOCAL EVIDENCE (focused development only):
 - build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-128-r2-20261229T053736004406Z-66095880.log (hosted 128 pass)
 - build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-128-20261229T053711294855Z-beeece79.log (preserved earlier 128 save-timeout flake during concurrent filesystem scan; clean rerun passed)
 REMAINING: deterministic coordinator build/validation (project/master-record 64/128, Linux applicable checks), fresh independent review, guarded acceptance and push.
+TASK TYPE: implementation
+FEATURE IDENTITY: Hosted InputId 0 effect-chain latency compensation (owner-approved D6) and honest per-placement/total reported latency
+ACTIVE ASSIGNMENT: After guarded acceptance and push of this candidate, implement bounded D6 plugin latency compensation for the ordered InputId 0 hosted effect chain so latency-reporting hosted placements keep DRY/WET/master phase aligned through the shared native+hosted chain, using prepare-time storage and the existing shared GUI/CLI/state path while leaving mastering/reference policy choices untouched.
+ACCEPTANCE CHECKLIST:
+- Derive per-placement and total reported latency from real HostedRuntime latency and expose honest snapshot/status without claiming compensation for missing, failed or unavailable placements.
+- Preallocate bounded delay storage off-audio and keep callbacks allocation-free and lock-free; verify exact stereo PCM alignment for DRY/WET and master with latency-reporting fixtures at 64/128 and multiple sample rates.
+- Handle bypass, reorder, removal, reload, prepare rate changes, missing-plugin retention and staged epoch rollback without stale latency, audible discontinuity, tail loss or leaked runtimes; preserve saved IDs, state and existing chain semantics.
+- Add focused CLI/snapshot/state regressions and run coordinator Windows/Linux applicable validation plus fresh independent audio/state/concurrency review before guarded commit and push.TASK TYPE: implementation
+FEATURE IDENTITY: Faster incremental native development builds with measured memory-safe recompilation
+ACTIVE ASSIGNMENT: After ordered Input 0 hosted effects and required repairs are independently accepted and pushed, deliver this finite engineering batch before spectral freeze or further product slices. Use separate reviewable changes if needed. No edits to protected CMakeLists.txt or other protected paths. Use a project-local opt-in development overlay or separate target and build directory, keeping normal Release configuration and test identities intact. Read build/agent-automation/compile-efficiency-20261228/plan.txt.
+ACCEPTANCE CHECKLIST:
+- Baseline FIRST on isolated accepted snapshot. Record exact SHA, compiler, config, flags, headers, dependency versions, changed input and build command. Use measure.py in this folder for Windows wall time, observed compile lines and minimum free memory. Verify actual object rebuilds separately with build tracking.
+- Benchmark cold once and warm no-op, one HostedInstrumentTests.cpp edit, one Processor implementation edit and a shared-header edit with matched repetitions and medians. Use controlled identical edits in disposable snapshots only. Separate build time, wait, link and test cost. No invented speedups.
+- Fix incremental dependencies and preserve TrackFileAccess=true. No-op must not recompile unchanged sources. Verify header, flags and generated resource changes invalidate correctly. Preserve Linux isolated cache provenance. No disabling checks to mask failures.
+- Split DuskProcessorTests embedded load, project save, master record, hosted and sampler suites into separately compiled units for development with shared declarations and fixtures. Retain every entry point, test, assertion and deterministic initialization. Verify isolated edits avoid unrelated rebuilds.
+- Add an opt-in fast development build and benchmark a JUCE precompiled header with correct macro/flag and dependency isolation. Keep only beneficial safe options. Do not mix development objects or evidence with Release.
+- Extract one coherent hosted-effect implementation boundary from Processor.cpp into a separately compiled unit, preserving existing production build compatibility. Avoid sweeping refactors. Check ownership, real-time safety and UI/audio/state contracts.
+- Enforce one heavy job, one compiler, /MP1, --parallel 1, CL_MPCount=1, 4 GiB free and <=80% load admission, owner pause, no simultaneous Linux and Windows work. Use resource_limits.heavy_work and child_environment. No global setting changes. Preserve failures and report actual memory and timing, including regressions.
+- Compare test inventory and run all applicable existing optimized Windows/Linux 64/128, UI, audio, state and concurrency checks. Keep authoritative validation outside model, fresh independent review of implementation and benchmarks, guarded commit and push. Resume pending app queue including spectral freeze afterwards. Do not repeat already accepted caching work.
+
+From: Echo, 29 December 2026 UTC, explicit owner priority. Source checkpoint: 2b4d4ccb7842056f28bb477e340153583062ee8e. Ordered Input 0 [C1] accepted and pushed after independent review. Defer latency compensation.
+TASK TYPE: implementation
+FEATURE IDENTITY: Faster incremental native development builds with measured memory-safe recompilation
+ACTIVE ASSIGNMENT: Candidate handoff ready for independent review; no protected files edited.
+OUTCOME: Added opt-in dev overlay (cmake/DevBuildOverlay.cmake, cmake/DevPrecompiledHeader.h, docs/DEVELOPMENT_WORKFLOW.md): split embedded processor suites via tests/ProcessorTestSupport.h, isolated JUCE PCH, separately compiled ProcessorHostedEffects.cpp/.h (production Processor.cpp include path preserved; embedded suite compatibility retained).
+EVIDENCE: build/agent-automation/compile-efficiency-20261228/evidence/{baseline-metadata.json,benchmark-summary.json,implementation-summary.md,test-inventory.json,dependency-probes/}, per-variant summaries and dev-test-logs. Medians baseline->dev: Hosted test 64.2->21.6s, Processor 89.2->83.2s, header 148.9->110.8s, no-op 2.5s/0 units; cold single 767.4 baseline, 721.9 dev, 702.2 production candidate. Hosted-unit cold/header small regression reported honestly.
+FOCUSED CHECKS: dev hosted/sampler/master-record 64 and production hosted 64 passed; resource/flag/header invalidation probes passed; test inventory identical (22,280 literals, all check counts/CLI flags).
+REMAINING: deterministic coordinator Windows/Linux builds/matrices, fresh independent audit, guarded push; Linux config not rerun here; device/listening unverified.
+TASK TYPE: verification
+FEATURE IDENTITY: Faster incremental native development builds with measured memory-safe recompilation
+VERIFICATION BASIS: failed-evidence - build/agent-automation/runs/18e473c141494a22b39580e714c7920b/check-97fa4000cce940cb8697363be19185c6.log exitCode 1: Linux gate requires new task files to be reviewed/staged first: source/plugin/ProcessorHostedEffects.cpp, source/plugin/ProcessorHostedEffects.h, tests/ProcessorTestSupport.h
+ACTIVE ASSIGNMENT: Stage only the five new task files by explicit path (cmake/DevBuildOverlay.cmake, cmake/DevPrecompiledHeader.h, source/plugin/ProcessorHostedEffects.cpp, source/plugin/ProcessorHostedEffects.h, tests/ProcessorTestSupport.h), leaving all protected owner/Harmony changes and deepchat files unstaged, then hand off for fresh deterministic validation with no source edits unless the Linux gate exposes a real compile/link failure.
+ACCEPTANCE CHECKLIST:
+- `git diff --cached --name-only` lists exactly the five new task files and no protected path or handoff file is staged
+- Python linux_gate.py from build/agent-automation is re-run by deterministic validation and passes the untracked-task-files guard into Linux configure/build/tests
+- Fresh deterministic validation reports passed with zero failing checks and no source/input/runner drift; all previously notRun sampler, master-record, mouse and full-preset checks complete on the exact candidate
+- If Linux compilation of ProcessorHostedEffects.cpp or the split processor test units fails, retain the failure log and repair only that concrete compile/link defect before re-requesting validationTASK TYPE: verification
+FEATURE IDENTITY: Faster incremental native development builds with measured memory-safe recompilation
+ACTIVE ASSIGNMENT (candidate handoff): Stage only the five new task files and hand off for fresh deterministic validation.
+OUTCOME: Staged exactly cmake/DevBuildOverlay.cmake, cmake/DevPrecompiledHeader.h, source/plugin/ProcessorHostedEffects.cpp, source/plugin/ProcessorHostedEffects.h, tests/ProcessorTestSupport.h via explicit paths. No source edits. All owner/Harmony/deepchat changes remain unstaged.
+SOURCE CHECKPOINT: HEAD 2b4d4ccb7842056f28bb477e340153583062ee8e plus staged task-file index additions.
+CHANGED FILES (staged A): cmake/DevBuildOverlay.cmake, cmake/DevPrecompiledHeader.h, source/plugin/ProcessorHostedEffects.cpp, source/plugin/ProcessorHostedEffects.h, tests/ProcessorTestSupport.h.
+EVIDENCE:
+- git diff --cached --name-status lists only the five A entries; no protected path or deepchat/deepchatlog staged.
+- Emulated linux_gate.py untracked guard (git ls-files --others --exclude-standard over source/tests/resources filtered by config protectedPaths): unknown_untracked_task_files = [].
+- Gate patch input now includes the tracked-new task files; cmake files are staged per assignment though outside gate diff paths.
+- Preflight failure log: build/agent-automation/runs/preflight-68145a25d11946a5906ffb75366fbf55/validation-1d2083171feb43d295746532f194355c.json (linux-isolated-project-contracts exit 1: new task files not reviewed/staged).
+REPRODUCER/COVERAGE: guard condition verified locally; Linux compile/link and previously notRun sampler, master-record, mouse, full-preset checks unrun here.
+REMAINING FOR DETERMINISTIC VALIDATION: fresh preflight/validation must re-run linux_gate.py (passes untracked guard into Linux configure/build/tests), confirm zero failing checks and no source/input/runner drift; all previously notRun checks must complete on this exact candidate. No audit/push authorized.

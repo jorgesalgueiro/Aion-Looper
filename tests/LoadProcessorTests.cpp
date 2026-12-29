@@ -19,16 +19,10 @@
 #include <iostream>
 #include <thread>
 #include <vector>
+#include "ProcessorTestSupport.h"
 #ifndef AION_CLI_PYTHON
 #define AION_CLI_PYTHON "python"
 #endif
-namespace {
-thread_local bool watching=false;
-// Deterministic post-commit gate: the caller arms this to prove a path performs
-// no heap allocation. Any accidental new throws and fails the gate.
-thread_local bool failAllocations=false;
-unsigned operations=0;
-}
 void* operator new(std::size_t n){if(watching)++operations;if(failAllocations)throw std::bad_alloc();if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}
 void operator delete(void* p)noexcept{if(watching)++operations;std::free(p);}
@@ -36,52 +30,6 @@ void operator delete[](void* p)noexcept{::operator delete(p);}
 void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
 void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 namespace {
-void loadCheck(bool ok,const char* why){if(!ok){std::cerr<<"FAIL: "<<why<<'\n';std::exit(1);}}
-void put16(std::vector<std::uint8_t>& bytes,std::uint16_t value){bytes.push_back(static_cast<std::uint8_t>(value));bytes.push_back(static_cast<std::uint8_t>(value>>8));}
-void put24(std::vector<std::uint8_t>& bytes,std::int32_t value){
-    const auto raw=static_cast<std::uint32_t>(value)&0xFFFFFFu;
-    bytes.push_back(static_cast<std::uint8_t>(raw));bytes.push_back(static_cast<std::uint8_t>(raw>>8));bytes.push_back(static_cast<std::uint8_t>(raw>>16));
-}
-void put32(std::vector<std::uint8_t>& bytes,std::uint32_t value){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(value>>(i*8)));}
-void tag(std::vector<std::uint8_t>& bytes,const char* text){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(text[i]));}
-std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::vector<std::int16_t>& samples){
-    std::vector<std::uint8_t> body;tag(body,"fmt ");put32(body,16);put16(body,1);put16(body,static_cast<std::uint16_t>(channels));
-    put32(body,rate);put32(body,rate*channels*2);put16(body,static_cast<std::uint16_t>(channels*2));put16(body,16);
-    tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*2));
-    for(const auto value:samples)put16(body,static_cast<std::uint16_t>(value));
-    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
-    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
-}
-std::vector<std::uint8_t> wav24(unsigned channels,std::uint32_t rate,const std::vector<std::int32_t>& samples){
-    std::vector<std::uint8_t> body;tag(body,"fmt ");put32(body,16);put16(body,1);put16(body,static_cast<std::uint16_t>(channels));
-    put32(body,rate);put32(body,rate*channels*3);put16(body,static_cast<std::uint16_t>(channels*3));put16(body,24);
-    tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*3));
-    for(const auto value:samples)put24(body,value);
-    if((samples.size()*3u)&1u)body.push_back(0);
-    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
-    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
-}
-std::vector<std::uint8_t> wavFloat(unsigned channels,std::uint32_t rate,const std::vector<std::uint32_t>& bits){
-    std::vector<std::uint8_t> body;tag(body,"fmt ");put32(body,16);put16(body,3);put16(body,static_cast<std::uint16_t>(channels));
-    put32(body,rate);put32(body,rate*channels*4);put16(body,static_cast<std::uint16_t>(channels*4));put16(body,32);
-    tag(body,"data");put32(body,static_cast<std::uint32_t>(bits.size()*4));
-    for(const auto value:bits)put32(body,value);
-    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
-    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
-}
-void writeFile(const juce::File& file,const std::vector<std::uint8_t>& bytes){
-    file.deleteFile();
-    juce::FileOutputStream output(file);
-    loadCheck(output.openedOk(),"fixture write");
-    loadCheck(output.write(bytes.data(),bytes.size()),"fixture write");
-    output.flush();
-    loadCheck(!output.getStatus().failed(),"fixture write");
-}
-juce::var object(std::initializer_list<std::pair<const char*,juce::var>> fields){
-    auto* value=new juce::DynamicObject();
-    for(const auto& field:fields)value->setProperty(field.first,field.second);
-    return juce::var(value);
-}
 juce::File loadCliScript(){
     auto source=juce::File(juce::String(__FILE__));
     if(!source.existsAsFile())source=juce::File::getCurrentWorkingDirectory().getChildFile(__FILE__);
