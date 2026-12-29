@@ -249,4 +249,17 @@ decide whether the instrument has the desired character.
   crossfades, deferred adoption, stale/failed/OOM preservation, in-flight
   cancellation, concurrent handoff and zero callback allocation/free at 64/128;
   independent platform gates and review remain separate.
+- Candidate 29 December 2026 (step 3): `source/core/DroneTuning.h` factors the
+  preserved 38-entry drone scale/tuning table unchanged so both the analog voice
+  bank and spectral freeze share stable scale IDs. `SpectralDrone` and
+  `DroneSpectralFreeze` add original-pitch preservation or explicit pitch
+  mapping through `droneFrequency(scale, midiNote)`, plus optional 1..4000 ms
+  morphs between adjacent worker-prepared captures using smooth quintic
+  sum-to-one gains that keep headroom bounded. Invalid mappings/durations,
+  failed/OOM preparation and stale completions preserve the active capture;
+  morphs defer later captures and clear retires both sides. Still isolated from
+  Engine, UI, CLI and saved state with no visible controls. Focused tests cover
+  pitch/scale accuracy, invalid inputs, 64/128 block invariance, morph bounds,
+  failed/stale preservation and zero audio allocation; listening/device checks
+  remain separate.
 

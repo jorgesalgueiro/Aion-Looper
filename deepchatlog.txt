@@ -22553,4 +22553,35 @@ HEAD: 5772edbfbafa67e4a5b60e5583f8620e8d8b7201 plus unstaged new source/core/Dro
 OUTCOME: Added bounded header-only DroneSpectralFreeze: control pin copies immutable stereo/mono region with source/revision/clear/project/rate identity; sole worker prepares SpectralDrone off audio; audio owner adopts only at block boundaries, exact 10 ms gate-ramp crossfade, stale clear/source/rate/project/OOM/failure rejection preserving active capture, explicit clear, and off-audio retirement/disposal with bounded live slots. Engine/UI/CLI/saved state unchanged.
 CHANGED: source/core/DroneSpectralFreeze.h, tests/DroneSpectralFreezeTests.cpp, tests/CoreTests.cpp, docs/DRONE_SYNTH_PROPOSAL.md.
 LOCAL EVIDENCE: build/agent-automation/test-runs/spectral-freeze/build-core-20261229T153648798425Z-9ed2885d.log exit 0; core-drone-20261229T153707273736Z-52039831.log exit 0 (all new 64/128 stereo/mono, crossfade, stale/failure, concurrent/in-flight tests PASS).
-REMAINING: coordinator Windows/Linux build and connected checks, fresh independent audio/state/concurrency review before audit/push. No listening/device claims.
+REMAINING: coordinator Windows/Linux build and connected checks, fresh independent audio/state/concurrency review before audit/push. No listening/device claims.TASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze musical control (original pitch, tuning/scale mapping and adjacent-window morph)
+ACTIVE ASSIGNMENT: Extend the accepted SpectralDrone and DroneSpectralFreeze foundation with bounded musical control: map original pitch through the existing drone tuning/scale table while preserving stable IDs, and add gradual morphing between adjacent worker-prepared spectral captures with smooth bounded gain on audio, still isolated from Engine/UI/CLI/saved state.
+ACCEPTANCE CHECKLIST:
+- Focused SpectralDrone/DroneSpectralFreeze tests at 64/128 cover pitch/scale accuracy, morph transitions, invalid inputs, failed/stale preservation and zero audio-thread allocation/free.
+- Preserve all existing spectral freeze tests and the owner UI freeze, with no Engine/CLI/state wiring or new visible controls.
+- Run focused Windows core-drone tests plus an independent fresh audio/concurrency review before guarded publish; listening/device checks remain separate and honestly reported.TASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze musical control (original pitch, tuning/scale mapping, adjacent-window morph)
+ACTIVE ASSIGNMENT: none (candidate ready for deterministic validation and fresh independent audio/concurrency review)
+SOURCE CHECKPOINT: HEAD 682a81fa4da560bc363d8ab577823fc1316ca84d plus unstaged task diff; new source/core/DroneTuning.h intent-to-add.
+OUTCOME: Shared preserved 38-entry drone tuning/scale table unchanged in DroneTuning.h; SpectralDrone and DroneSpectralFreeze add original-pitch or droneFrequency(scale,midiNote) mapping with stable scale IDs, and bounded 1..4000 ms morphs between adjacent worker-prepared captures using smooth quintic sum-to-one gains. Headroom bounded; deferred adoption; clear retires both sides; invalid/failed/OOM/stale preserve active. No Engine/UI/CLI/saved-state wiring or visible controls.
+CHANGED: source/core/{DroneTuning,DroneBank,SpectralDrone,DroneSpectralFreeze}.h, tests/{CoreTests,DroneSpectralFreezeTests}.cpp, docs/DRONE_SYNTH_PROPOSAL.md.
+REPORTED: build/agent-automation/test-runs/spectral-music-dev/ build-core-20261229T161159897546Z-3915481e.log and core-drone-20261229T161221191196Z-d853681d.log exit 0; all prior/new 64/128 tests PASS.
+REMAINING: coordinator Windows/Linux gates and fresh independent audio/concurrency review; listening/device checks separate.
+TASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze musical control (original pitch, tuning/scale mapping, adjacent-window morph)
+ACTIVE ASSIGNMENT: Repair the Linux GCC build failure in source/core/DroneSpectralFreeze.h:113 where the default argument `const CaptureControl& control = {}` is rejected because CaptureControl is a nested class with default member initializers used before the enclosing class is complete. Replace it with a GCC-safe form such as removing the default argument and adding a public 4-argument pin overload that delegates to the 5-argument pin with CaptureControl{} inside its function body, or move CaptureControl to namespace scope with a DroneSpectralFreeze alias. Do not rely on changing only `= {}` to `= CaptureControl{}` because GCC 13.3 rejects that too. Preserve default original-pitch and zero-morph behavior, control validation, API compatibility for existing 4-argument pin callers, and the bounded task file set. Re-run the failed Linux isolated drone contracts gate and affected Windows drone checks on fresh evidence.
+ACCEPTANCE CHECKLIST:
+- Linux GCC build of aion_core_tests compiles source/core/DroneSpectralFreeze.h and the linux-isolated-drone-contracts gate passes on fresh exact-checkpoint evidence including pitch, scale, morph and stale or failed preservation tests.
+- Existing 4-argument pin callers still apply default original pitch and zero morph and invalid CaptureControl values are still rejected before admission preserving active sound and identity.
+- Fresh Windows focused drone gates after the header change pass at 64 and 128 with reported exit status and log paths.
+- Fresh independent audio and concurrency review confirms pitch mapping, bounded morph gains, deferred adoption, clear retirement and zero callback allocation.
+- Protected paths remain untouched and the diff stays limited to the spectral drone task files.TASK TYPE: implementation
+FEATURE IDENTITY: spectral freeze musical control (original pitch, tuning/scale mapping, adjacent-window morph)
+ACTIVE ASSIGNMENT: Candidate ready for deterministic validation/audit. Repair GCC build rejection of nested CaptureControl default argument in source/core/DroneSpectralFreeze.h.
+OUTCOME: Replaced `const CaptureControl& control = {}` on 5-argument pin with explicit 4-argument pin overload delegating to 5-argument pin using `CaptureControl{}` inside the body. Preserves default original-pitch/zero-morph, control validation and all 4-argument callers. Only source/core/DroneSpectralFreeze.h changed in this repair.
+EVIDENCE (fresh, exit 0):
+- Linux isolated gate: build/agent-automation/runs/spectral-gcc-fix-20261229/linux-gate2-20261229T164000514207Z-8a2ee960.log (includes drone contracts 64/128)
+- Windows build: win-build-20261229T164917889043Z-a1a72b07.log
+- Windows core --drone: win-core-drone-20261229T164946054044Z-a49caed3.log
+- Windows processor --drone 64/128: win-proc-drone64-20261229T164949919039Z-4eb67d6f.log, win-proc-drone128-20261229T165000141865Z-1a1fb423.log
+REMAINING: Coordinator deterministic full validation, fresh independent audio/concurrency review, guarded push. Protected paths untouched.

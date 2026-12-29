@@ -17,11 +17,13 @@ namespace aion {
 
 // Bounded spectral-freeze capture/render handoff for one loop or sampler
 // track. One control owner pins immutable regions with source/revision/rate
-// identity; one worker performs all SpectralDrone preparation and destruction;
-// one audio owner admits requests, adopts prepared captures at block boundaries,
-// crossfades with the existing 10 ms gate ramps and retires superseded storage.
-// Audio methods never allocate, free, lock or read source storage. Preparation
-// failures and stale completions leave the active capture untouched.
+// identity and optional pitch mapping or gradual morph control; one worker
+// performs all SpectralDrone preparation and destruction; one audio owner
+// admits requests, adopts prepared captures at block boundaries, either
+// crossfades with the existing 10 ms gate ramps or morphs adjacent captures
+// with smooth sum-to-one gains, and retires superseded storage. Audio methods
+// never allocate, free, lock or read source storage. Preparation failures and
+// stale completions leave the active capture untouched.
 class DroneSpectralFreeze {
 public:
     enum class SourceKind : std::uint8_t { loop = 0, sampler = 1 };
@@ -44,8 +46,19 @@ public:
         unsigned installed = 0, failed = 0, rejected = 0, queued = 0;
         std::uint64_t frame = 0;
     };
+    // Per-capture musical control. pitch defaults to preserved original pitch;
+    // morphMs 0 uses the existing 10 ms gate crossfade, while 1..4000 ms
+    // gradually morphs from the active capture to this adjacent capture with
+    // smooth bounded gains that sum to one.
+    struct CaptureControl {
+        SpectralPitchMap pitch{};
+        unsigned morphMs = 0;
+        bool operator==(const CaptureControl&) const noexcept = default;
+    };
     struct Status {
         bool active = false, pending = false, fading = false, failed = false;
+        bool morphing = false;
+        unsigned morphRemaining = 0;
         std::uint64_t installations = 0, adoptedFrame = 0;
         SourceIdentity source{};
         std::uint64_t regionStart = 0;
@@ -85,7 +98,8 @@ public:
         fence = 0;
         publishedFence.store(fence, std::memory_order_release);
         active = fading = pending = nullptr;
-        fadeRemaining = 0;
+        fadeRemaining = morphElapsed = morphTotal = 0;
+        morphing = false;
         workerCursor = 0;
         installations = adoptedFrame = 0;
         failed = false;
@@ -96,8 +110,13 @@ public:
     // and in the worker are the only heap work in the component.
     bool pin(const SourceIdentity& source, std::uint64_t regionStart,
              std::span<const float> left, std::span<const float> right) noexcept {
+        return pin(source, regionStart, left, right, CaptureControl{});
+    }
+    bool pin(const SourceIdentity& source, std::uint64_t regionStart,
+             std::span<const float> left, std::span<const float> right,
+             const CaptureControl& control) noexcept {
         try {
-            if (!validSource(source) || left.size() != frames
+            if (!validSource(source) || !validCaptureControl(control) || left.size() != frames
                 || (!right.empty() && right.size() != frames)) return false;
             if (regionStart > std::numeric_limits<std::uint64_t>::max() - frames) return false;
             if (liveRegions.load(std::memory_order_acquire) >= maxLiveRegions) return false;
@@ -107,7 +126,7 @@ public:
             }
             const auto fenceStamp = publishedFence.load(std::memory_order_acquire);
             std::unique_ptr<PinnedRegion> region;
-            try { region = std::make_unique<PinnedRegion>(source, regionStart, fenceStamp, left, right); }
+            try { region = std::make_unique<PinnedRegion>(source, regionStart, fenceStamp, left, right, control); }
             catch (...) { liveRegions.fetch_sub(1, std::memory_order_release); throw; }
             if (!incoming.push(region.get())) {
                 liveRegions.fetch_sub(1, std::memory_order_release);
@@ -160,7 +179,8 @@ public:
             fading->phase.store(Phase::retired, std::memory_order_release);
             fading = nullptr;
         }
-        fadeRemaining = 0;
+        fadeRemaining = morphElapsed = morphTotal = 0;
+        morphing = false;
         failed = false;
     }
 
@@ -196,6 +216,7 @@ public:
             freeSlot->identity = region->identity;
             freeSlot->fence = region->fence;
             freeSlot->regionStart = region->regionStart;
+            freeSlot->control = region->control;
             freeSlot->cancelled.store(false, std::memory_order_relaxed);
             freeSlot->region = std::unique_ptr<PinnedRegion>(region);
             freeSlot->phase.store(Phase::queued, std::memory_order_release);
@@ -229,14 +250,25 @@ public:
             Slot* old = active;
             active = &slot;
             slot.phase.store(Phase::active, std::memory_order_release);
+            morphing = false;
+            morphElapsed = morphTotal = 0;
+            fadeRemaining = 0;
             if (old) {
-                if (old->drone) old->drone->gate(false);
                 old->phase.store(Phase::fading, std::memory_order_release);
                 fading = old;
-                fadeRemaining = std::max(rampFrames(old->identity.sampleRate),
-                                         rampFrames(slot.identity.sampleRate));
+                if (slot.control.morphMs) {
+                    slot.drone->open();
+                    morphing = true;
+                    morphTotal = morphFrames(slot.identity.sampleRate, slot.control.morphMs);
+                } else {
+                    if (old->drone) old->drone->gate(false);
+                    slot.drone->gate(true);
+                    fadeRemaining = std::max(rampFrames(old->identity.sampleRate),
+                                             rampFrames(slot.identity.sampleRate));
+                }
+            } else {
+                slot.drone->gate(true);
             }
-            slot.drone->gate(true);
             ++installations;
             adoptedFrame = firstFrame;
             activeSource = slot.identity;
@@ -247,10 +279,31 @@ public:
         return result;
     }
 
-    // Audio owner: one rendered sample. During replacement both captures run
-    // their matching 10 ms gate ramps (one out, one in) with no extra gain step.
+    // Audio owner: one rendered sample. Crossfade replacement runs both
+    // captures through their matching 10 ms gate ramps (one out, one in).
+    // Morph replacement blends both opened captures with smooth polynomial
+    // gains whose sum is exactly one, so headroom stays bounded.
     Stereo next() noexcept {
         if (!active || !active->drone) return {};
+        if (morphing && fading) {
+            Stereo oldOut{};
+            if (fading->drone) oldOut = fading->drone->next();
+            const auto newOut = active->drone->next();
+            ++morphElapsed;
+            if (morphElapsed >= morphTotal) {
+                Slot* old = fading;
+                fading = nullptr;
+                morphing = false;
+                morphElapsed = morphTotal = 0;
+                old->phase.store(Phase::retired, std::memory_order_release);
+                return newOut;
+            }
+            const double t = static_cast<double>(morphElapsed) / static_cast<double>(morphTotal);
+            const double w = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+            const double oldGain = 1.0 - w;
+            return {static_cast<float>(oldGain * oldOut.left + w * newOut.left),
+                    static_cast<float>(oldGain * oldOut.right + w * newOut.right)};
+        }
         if (!fading || fadeRemaining == 0) return active->drone->next();
         Stereo oldOut{};
         if (fading->drone) oldOut = fading->drone->next();
@@ -287,7 +340,8 @@ public:
                     std::span<const float> right;
                     if (!region.right.empty())
                         right = std::span<const float>(region.right.data(), region.right.size());
-                    ok = slot.drone->prepare(left, right, region.identity.sampleRate);
+                    ok = slot.drone->prepare(left, right, region.identity.sampleRate,
+                                             slot.control.pitch);
                 } catch (...) { ok = false; }
             }
             discardRegion(slot.region);
@@ -303,6 +357,9 @@ public:
         result.active = active != nullptr;
         result.pending = pending != nullptr;
         result.fading = fading != nullptr;
+        result.morphing = morphing;
+        result.morphRemaining = morphing && morphTotal > morphElapsed
+            ? morphTotal - morphElapsed : 0;
         result.failed = failed;
         result.installations = installations;
         result.adoptedFrame = adoptedFrame;
@@ -323,11 +380,14 @@ private:
         const std::uint64_t fence;
         const std::vector<float> left;
         const std::vector<float> right;
+        const CaptureControl control;
         PinnedRegion(const SourceIdentity& id, std::uint64_t start, std::uint64_t f,
-                     std::span<const float> l, std::span<const float> r)
+                     std::span<const float> l, std::span<const float> r,
+                     const CaptureControl& c)
             : identity(id), regionStart(start), fence(f),
               left(l.begin(), l.end()),
-              right(r.empty() ? std::vector<float>{} : std::vector<float>(r.begin(), r.end())) {}
+              right(r.empty() ? std::vector<float>{} : std::vector<float>(r.begin(), r.end())),
+              control(c) {}
     };
     struct Slot {
         std::atomic<Phase> phase{Phase::free};
@@ -335,6 +395,7 @@ private:
         SourceIdentity identity{};
         std::uint64_t fence = 0;
         std::uint64_t regionStart = 0;
+        CaptureControl control{};
         std::unique_ptr<PinnedRegion> region; // audio -> worker, never freed on audio
         std::optional<SpectralDrone> drone;   // worker writes, audio reads, worker destroys
     };
@@ -348,6 +409,14 @@ private:
     }
     static std::uint32_t rampFrames(double rate) noexcept {
         const double count = std::round(rate * 0.01);
+        return count >= 1.0 ? static_cast<std::uint32_t>(count) : 1u;
+    }
+    static bool validCaptureControl(const CaptureControl& control) noexcept {
+        if (!validSpectralPitchMap(control.pitch)) return false;
+        return control.morphMs <= 4000;
+    }
+    static std::uint32_t morphFrames(double rate, unsigned morphMs) noexcept {
+        const double count = std::round(rate * static_cast<double>(morphMs) / 1000.0);
         return count >= 1.0 ? static_cast<std::uint32_t>(count) : 1u;
     }
     void invalidatePending() noexcept {
@@ -374,6 +443,7 @@ private:
             if (slot.phase.load(std::memory_order_acquire) != Phase::retired) continue;
             discardRegion(slot.region);
             slot.drone.reset();
+            slot.control = CaptureControl{};
             slot.cancelled.store(false, std::memory_order_relaxed);
             slot.phase.store(Phase::free, std::memory_order_release);
         }
@@ -390,6 +460,8 @@ private:
     Slot* fading = nullptr;
     Slot* pending = nullptr;
     std::uint32_t fadeRemaining = 0;
+    std::uint32_t morphElapsed = 0, morphTotal = 0;
+    bool morphing = false;
     unsigned workerCursor = 0;
     std::uint64_t installations = 0, adoptedFrame = 0;
     SourceIdentity activeSource{};

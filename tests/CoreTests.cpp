@@ -196,8 +196,125 @@ static void spectralDroneTests() {
     }
     std::cout<<"PASS: spectral capture, pitch, stereo, headroom, gate and allocation at 64/128\n";
 }
+static double spectralCrossingHz(aion::SpectralDrone& drone, int rate, int samples) {
+    int crossings=0; float prior=0;
+    for(int n=0;n<samples;++n){const auto out=drone.next();if(out.left>0&&prior<=0)++crossings;prior=out.left;}
+    return static_cast<double>(crossings)*rate/samples;
+}
+static void spectralPitchAndScaleTests() {
+    using aion::SpectralDrone;
+    using aion::SpectralPitchMap;
+    constexpr double tau=2.0*std::numbers::pi;
+    const int rate=48000;
+    check(aion::droneScaleTableCount==38&&aion::droneScaleAt(21)->a4==528.0f
+          &&aion::droneScaleAt(23)->rootHz==111.0f&&aion::droneScaleAt(36)->rootHz==121.0f,
+          "Drone scale IDs and tuning references stay stable");
+    std::vector<float> left(SpectralDrone::frames),right(left.size());
+    for(std::size_t n=0;n<left.size();++n){
+        left[n]=static_cast<float>(0.35*std::sin(tau*217.3*n/rate));
+        right[n]=-left[n];
+    }
+    SpectralDrone original;
+    check(original.prepare(left,right,rate),"Spectral original pitch prepare");
+    const auto initial=original;
+    check(std::abs(original.originalPitchHz()-217.3)<0.5&&std::abs(original.soundingPitchHz()-original.originalPitchHz())<1e-12,
+          "Spectral original pitch retained without mapping");
+    SpectralDrone samePitch;
+    check(samePitch.prepare(left,right,rate,SpectralPitchMap{true,21,69.0}),
+          "Spectral original mode accepts a valid tuning selection");
+    original.gate(true);samePitch.gate(true);
+    bool exactOriginal=true;
+    for(int n=0;n<rate/2;++n){
+        const auto a=original.next(),b=samePitch.next();
+        exactOriginal=exactOriginal&&a.left==b.left&&a.right==b.right&&a.left==-a.right;
+    }
+    check(exactOriginal,"Spectral original pitch ignores tuning and preserves stereo phase");
+    original=initial;original.gate(true);
+    const double measuredOriginal=spectralCrossingHz(original,rate,rate*2);
+    check(std::abs(measuredOriginal-217.3)<1.0,"Spectral original pitch sounds at captured frequency");
+    // Stable scale IDs map the captured original pitch to each tuning reference.
+    const struct { unsigned scale; double note; double target; } cases[]={
+        {0,69.0,aion::droneFrequency(0,69.0)},
+        {21,69.0,aion::droneFrequency(21,69.0)},
+        {23,36.0,aion::droneFrequency(23,36.0)},
+        {36,36.0,aion::droneFrequency(36,36.0)},
+        {1,43.0,aion::droneFrequency(1,43.0)}};
+    for(const auto& c:cases){
+        SpectralDrone tuned;
+        const SpectralPitchMap map{false,c.scale,c.note};
+        check(tuned.prepare(left,right,rate,map),"Spectral tuned prepare");
+        check(std::abs(tuned.originalPitchHz()-217.3)<0.5
+              &&std::abs(tuned.soundingPitchHz()-c.target)<0.5,
+              "Spectral pitch map records original and table target frequency");
+        tuned.gate(true);
+        const double hz=spectralCrossingHz(tuned,rate,rate*2);
+        check(std::abs(hz-c.target)<1.0,"Spectral mapped pitch follows drone tuning/scale table");
+        bool opposite=true,finite=true;
+        for(int n=0;n<4096;++n){const auto out=tuned.next();opposite=opposite&&out.left==-out.right;finite=finite&&std::isfinite(out.left)&&std::isfinite(out.right);}
+        check(opposite&&finite,"Spectral tuned stereo remains finite and phase coherent");
+    }
+    // Multi-partial spectral spacing is preserved when the original pitch moves.
+    for(std::size_t n=0;n<right.size();++n)
+        right[n]=static_cast<float>(0.28*std::cos(tau*653.2*n/rate));
+    SpectralDrone spaced;
+    check(spaced.prepare(left,right,rate,SpectralPitchMap{false,21,69.0}),"Spectral retuned stereo prepare");
+    spaced.gate(true);
+    int lCount=0,rCount=0;float priorL=0,priorR=0;
+    const int span=rate*2;
+    for(int n=0;n<span;++n){
+        const auto out=spaced.next();
+        if(out.left>0&&priorL<=0)++lCount;
+        if(out.right>0&&priorR<=0)++rCount;
+        priorL=out.left;priorR=out.right;
+    }
+    const double leftHz=static_cast<double>(lCount)*rate/span,rightHz=static_cast<double>(rCount)*rate/span;
+    check(std::abs(leftHz-528.0)<1.0&&std::abs(rightHz-528.0*653.2/217.3)<1.5,
+          "Spectral retune preserves inter-partial ratios across channels");
+    // Bounded retuned headroom with hot partials.
+    for(std::size_t i=0;i<left.size();++i){
+        left[i]=static_cast<float>(3.0*std::sin(tau*350.0*i/rate)+2.0*std::cos(tau*817.0*i/rate));
+        right[i]=static_cast<float>(2.5*std::sin(tau*350.0*i/rate+0.7));
+    }
+    SpectralDrone hot;
+    check(hot.prepare(left,right,rate,SpectralPitchMap{false,0,69.0}),"Spectral hot retune prepare");
+    hot.gate(true);
+    float peak=0;bool finite=true;
+    const int before=allocations.load();
+    watch=true;
+    for(int n=0;n<rate/2;++n){const auto out=hot.next();finite=finite&&std::isfinite(out.left)&&std::isfinite(out.right);peak=std::max({peak,std::abs(out.left),std::abs(out.right)});}
+    watch=false;
+    check(allocations==before,"Spectral retuned audio allocates nothing");
+    check(finite&&peak>0.4f&&peak<=0.80001f,"Spectral retuned hot capture stays bounded");
+    // Invalid mappings and out-of-band transpositions fail cleanly and clear old sound.
+    SpectralDrone rejected;
+    check(rejected.prepare(left,right,rate),"Spectral invalid-map reference prepare");
+    rejected.gate(true);
+    bool audible=false;
+    for(int n=0;n<128;++n) audible=audible||rejected.next().left!=0.0f;
+    check(audible,"Spectral invalid-map baseline sounds");
+    check(!rejected.prepare(left,right,rate,SpectralPitchMap{false,aion::droneScaleTableCount,69.0}),
+          "Spectral rejects unknown scale ID");
+    check(!rejected.prepare(left,right,rate,SpectralPitchMap{false,0,std::numeric_limits<double>::quiet_NaN()}),
+          "Spectral rejects NaN target note");
+    check(!rejected.prepare(left,right,rate,SpectralPitchMap{false,0,-1.0})
+          &&!rejected.prepare(left,right,rate,SpectralPitchMap{false,0,128.0}),
+          "Spectral rejects out-of-range target note");
+    rejected.gate(true);
+    check(rejected.next().left==0.0f&&rejected.next().right==0.0f,"Spectral failed pitch map clears old tone");
+    std::vector<float> low(SpectralDrone::frames);
+    for(std::size_t n=0;n<low.size();++n) low[n]=static_cast<float>(0.3*std::sin(tau*217.3*n/8000.0));
+    SpectralDrone band;
+    check(band.prepare(low,{},8000.0),"Spectral band-limit reference prepare");
+    band.gate(true);
+    check(!band.prepare(low,{},8000.0,SpectralPitchMap{false,0,127.0}),
+          "Spectral rejects retune entirely above Nyquist");
+    check(!band.prepare(low,{},8000.0,SpectralPitchMap{false,0,0.0}),
+          "Spectral rejects retune entirely below audio band");
+    std::cout<<"PASS: spectral original pitch, drone scale/tuning accuracy, bounded retune and invalid map rejection\n";
+}
 static void droneTests() {
     spectralDroneTests();
+    spectralPitchAndScaleTests();
     spectralFreezeTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
