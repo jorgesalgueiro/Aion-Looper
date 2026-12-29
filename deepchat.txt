@@ -1,8 +1,10 @@
+From Echo for owner, 29 December 2026. Source checkpoint: use the accepted manual-page commit after guarded push (parent line 381e5f7).
 TASK TYPE: implementation
-FEATURE IDENTITY: Owner-approved dedicated user manual page opened from a header ? button with return navigation.
-ACTIVE ASSIGNMENT: Implement the manual-page slice of the 27 December owner preview feedback item 5: move the existing three-language user manual out of the main performance scroll into its own page opened by a header ? button with return navigation, preserving the existing manual text, language tabs, hotkey list IDs and all performance controls. Do not change DSP, saved state, CLI semantics or unrelated layout; leave the native verbose-diagnostics work for a separate focused slice.
+FEATURE IDENTITY: Split core_realtime_contract into independent timed suites to fix recurring GitHub Actions timeouts
+ACTIVE ASSIGNMENT: Repair GitHub core runs 52557792400 and 52519694184 (test 165 timed out at 1500s, later passed in ~1090s). Implement the split in tests/CoreTests.cpp and CI registration. Keep this assignment until independently accepted. No protected files including CMakeLists.txt. Read build/agent-automation/queued-realtime-split-20261229.txt.
 ACCEPTANCE CHECKLIST:
-- Header ? opens the dedicated manual page and return navigation restores the prior performance view with loop/drone/sampler state and active audio intact.
-- EN/ES/PT manual content, language tabs and hotkey lists remain present and accurate; no unrelated control/layout or saved-ID changes.
-- Actual WebView2 pointer/keyboard tests at 64/128 plus existing native UI smoke/mouse-workflow regressions cover open, language tabs and return; no audio-callback work is added.
-- Fresh independent UI/state review and guarded commit/push after deterministic validation.
+- Inventory the original no-argument runner against the accepted baseline, including inline checks, repeated invocations, ordering dependencies, fixtures, allocation tracking and all 64/128, audio, state, timing and concurrency assertions. Preserve the full legacy invocation and all existing named modes.
+- Create balanced, independently runnable named suites with clean setup and teardown. Check coverage automatically against the original inventory, including nonempty suites and exact multiplicity. Fail on missing or unknown selections. Do not equate already registered focused cases with full coverage.
+- Register via an unprotected CI CTest include or equivalent. Replace only the aggregate CI invocation with every shard, keep every other CI test and retain failure propagation, logs, artifacts and individual timings. No skipped checks, increased limits, retries, reduced workloads or relaxed assertions. Keep local normal builds working.
+- Verify actual CI preset discovery and execution on a clean committed-equivalent Linux snapshot. Compare inventories, demonstrate failure propagation and record per-suite elapsed times with ample margin below 1500s. Keep existing Windows/Linux validation, single local heavy job/compiler and RAM limits.
+- Require fresh independent review of coverage, isolation, real-time invariants and CI wiring, then guarded push. Check the resulting GitHub core run before declaring the timeout resolved. Repair any failures and resume pending app features after acceptance.

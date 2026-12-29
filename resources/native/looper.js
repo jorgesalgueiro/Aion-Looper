@@ -683,7 +683,83 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             for(const [index,text] of copy.entries()){const line=document.createElement(index?'p':'h4');line.textContent=text;note.append(line);}
             const panel=document.getElementById(`manual-${language}`);panel.insertBefore(note,panel.querySelector('h4'));
         }
-
+        // Dedicated manual page: keep the original three-language manual markup
+        // and its hotkey-list IDs intact, but move it out of the performance
+        // scroll and open it from a header ? button with explicit return.
+        const manualStyle=document.createElement('style');
+        manualStyle.id='native-manual-page-style';
+        manualStyle.textContent=`
+#header .native-manual-open-btn{display:block;margin:4px 2px 0 auto;width:40px;height:36px;min-width:40px;min-height:36px;padding:0;font-size:16px;font-weight:bold;line-height:1;color:#0ff;border-color:#0ff;background:#001418;text-transform:none}
+#header .native-manual-open-btn:hover,#header .native-manual-open-btn:focus-visible{background:#0ff;color:#000;outline:none}
+#native-manual-page{display:none;margin:0;padding:0 0 30px}
+body.aion-manual-page-open > :not(#native-manual-page):not(script):not(style):not(link):not(template){display:none !important}
+body.aion-manual-page-open #native-manual-page{display:block}
+#native-manual-page .native-manual-toolbar{display:flex;align-items:center;gap:10px;margin:0 0 8px;padding:6px 8px;border:1px solid #444;background:#000}
+#native-manual-page .native-manual-back{width:auto;min-height:36px;margin:0;padding:4px 14px;color:#0ff}
+#native-manual-page .native-manual-toolbar-title{font-weight:bold;color:#0ff;letter-spacing:1px}
+#native-manual-page #part5{margin:0}
+`;
+        document.head.append(manualStyle);
+        const manualPage=document.createElement('div');
+        manualPage.id='native-manual-page';
+        manualPage.hidden=true;
+        manualPage.setAttribute('role','region');
+        manualPage.setAttribute('aria-labelledby','native-manual-page-title');
+        const manualToolbar=document.createElement('div');
+        manualToolbar.className='native-manual-toolbar';
+        const manualBack=document.createElement('button');
+        manualBack.type='button';manualBack.id='native-manual-back';manualBack.className='std-btn btn-cyan native-manual-back';
+        manualBack.textContent='\u2190 BACK';manualBack.title='Return to the performance view';
+        manualBack.setAttribute('aria-label','Return to the performance view');
+        const manualTitle=document.createElement('span');
+        manualTitle.id='native-manual-page-title';manualTitle.className='native-manual-toolbar-title';manualTitle.textContent='USER MANUAL';
+        manualToolbar.append(manualBack,manualTitle);
+        manualPage.append(manualToolbar);
+        const manualSection=document.getElementById('part5');
+        if(manualSection)manualPage.append(manualSection);
+        document.body.append(manualPage);
+        const manualOpen=document.createElement('button');
+        manualOpen.type='button';manualOpen.id='native-manual-open';manualOpen.className='native-manual-open-btn';
+        manualOpen.textContent='?';manualOpen.title='Open the User Manual (EN / ES / PT)';
+        manualOpen.setAttribute('aria-label','Open User Manual');
+        manualOpen.setAttribute('aria-controls','native-manual-page');
+        manualOpen.setAttribute('aria-expanded','false');
+        (document.getElementById('header')||document.body).append(manualOpen);
+        let manualPageOpen=false,manualReturn=null;
+        const manualKeyGuard=event=>{if(event.key==='Enter'||event.key===' '||event.code==='Space')event.stopPropagation();};
+        manualOpen.addEventListener('keydown',manualKeyGuard);
+        manualBack.addEventListener('keydown',manualKeyGuard);
+        const openManualPage=()=>{
+            if(manualPageOpen)return;
+            manualPageOpen=true;
+            const active=document.activeElement;
+            manualReturn={scrollX:window.scrollX,scrollY:window.scrollY,focus:active&&active!==document.body&&active!==manualOpen?active:null};
+            document.body.classList.add('aion-manual-page-open');
+            manualPage.hidden=false;
+            manualOpen.setAttribute('aria-expanded','true');
+            window.scrollTo({left:0,top:0,behavior:'instant'});
+            manualBack.focus({preventScroll:true});
+        };
+        const closeManualPage=()=>{
+            if(!manualPageOpen)return;
+            manualPageOpen=false;
+            const saved=manualReturn;manualReturn=null;
+            document.body.classList.remove('aion-manual-page-open');
+            manualPage.hidden=true;
+            manualOpen.setAttribute('aria-expanded','false');
+            if(saved){
+                window.scrollTo({left:saved.scrollX,top:saved.scrollY,behavior:'instant'});
+                if(saved.focus&&saved.focus.isConnected&&typeof saved.focus.focus==='function'){try{saved.focus.focus({preventScroll:true});}catch{saved.focus.focus();}}
+                else manualOpen.focus({preventScroll:true});
+            }else manualOpen.focus({preventScroll:true});
+            window.dispatchEvent(new Event('resize'));
+        };
+        manualOpen.addEventListener('click',openManualPage);
+        manualBack.addEventListener('click',closeManualPage);
+        document.addEventListener('keydown',event=>{
+            if(!manualPageOpen||event.key!=='Escape')return;
+            event.preventDefault();event.stopImmediatePropagation();closeManualPage();
+        },true);
 
         const syncModes=[...document.querySelectorAll('input[name=syncMode]')];
         const timingControls={syncBpm:document.getElementById('bpmInput'),syncBars:document.getElementById('numBars'),syncNum:document.getElementById('timeSigNum'),syncDen:document.getElementById('timeSigDen'),countInVisual:document.getElementById('countInVisual'),countInAudio:document.getElementById('countInAudio')};
@@ -1819,7 +1895,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             clearAll:clearSession,
             stop:stopSession,retrigger:()=>command('retrigger',selected),halfSpeed:()=>halfSpeed(selected)
         });
-        document.addEventListener('keydown',e=>keyboard.down(e));
+        document.addEventListener('keydown',e=>{if(manualPageOpen)return;keyboard.down(e);});
         document.addEventListener('keyup',e=>keyboard.up(e));
         window.addEventListener('blur',()=>{
             keyboard.cancel();

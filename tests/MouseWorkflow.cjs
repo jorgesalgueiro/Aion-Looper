@@ -130,6 +130,61 @@ let socket;
     assert(pageReadyOk(pageReady),'Real WebView2 page did not become ready: '+JSON.stringify(pageReady));
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
+    // Dedicated header ? manual page at 64/128 with real WebView2 pointer/keyboard.
+    {
+      const manualState=s=>({tracks:s.tracks.map(t=>[t.state,t.length,t.waveformId,t.undoCount,t.redoCount,t.muted,t.solo,t.name,t.signalChain]),drones:(s.drones||[]).map(d=>[d.id,d.state,d.name,d.signalChain,d.muted,d.solo]),samplers:(s.samplers||[]).map(x=>[x.id,x.state,x.hasClip,x.clipId,x.name,x.signalChain]),generation:s.generation,audioReady:s.audioReady,lastRequestId:s.lastRequestId,frame:s.frame});
+      const beforeState=manualState(await snapshot());
+      await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
+      const openPoint=await evaluate(`(()=>{const e=document.getElementById('native-manual-open');window.scrollTo({left:0,top:0,behavior:'instant'});const r=e.getBoundingClientRect();const target=Math.min(40,Math.max(0,Math.floor(r.bottom-16)));window.scrollTo({left:0,top:target,behavior:'instant'});const rr=e.getBoundingClientRect();return {x:rr.x+rr.width/2,y:rr.y+rr.height/2,scrollY:window.scrollY,visible:rr.top>=0&&rr.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(rr.x+rr.width/2,rr.y+rr.height/2)),disabled:!!e.disabled};})()`);
+      assert(!openPoint.disabled&&openPoint.visible&&openPoint.hit,'header ? button hit-testable before manual page open: '+JSON.stringify(openPoint));
+      const mouseClick=async(x,y)=>{await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await call('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await delay(20);await call('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});};
+      const waitDom=async(expression,label,attempts=120)=>{for(let n=0;n<attempts;n++){if(await evaluate(expression))return;await delay(50);}assert.fail('Timed out: '+label);};
+      await mouseClick(openPoint.x,openPoint.y);
+      await waitDom(`document.body.classList.contains('aion-manual-page-open')&&!document.getElementById('native-manual-page').hidden&&document.getElementById('manual-en').getBoundingClientRect().height>0&&document.getElementById('main').getBoundingClientRect().height===0`,'dedicated manual page visible');
+      const opened=await evaluate(`(()=>{const page=document.getElementById('native-manual-page'),section=document.getElementById('part5'),open=document.getElementById('native-manual-open');return {scrollY:window.scrollY,pageVisible:page.getBoundingClientRect().height>0,perfHidden:document.getElementById('main').getBoundingClientRect().height===0&&document.querySelector('.sticky-top').getBoundingClientRect().height===0,section:!!section&&page.contains(section)&&!document.getElementById('main').contains(section),tabs:[...document.querySelectorAll('.manual-tab-btn')].map(b=>b.textContent.trim()),contents:['en','es','pt'].map(l=>document.getElementById('manual-'+l).textContent.length),hotkeys:['manual-hotkeys-list','manual-hotkeys-list-es','manual-hotkeys-list-pt'].every(id=>!!document.getElementById(id)),activeId:document.activeElement?.id||'',expanded:open.getAttribute('aria-expanded')};})()`);
+      assert(opened.pageVisible&&opened.perfHidden&&opened.section&&opened.expanded==='true'&&opened.activeId==='native-manual-back','manual page owns the view and return focus: '+JSON.stringify(opened));
+      assert.deepEqual(opened.tabs,['English','Español','Português'],'manual language tabs preserved');
+      assert(opened.contents.every(length=>length>1000)&&opened.hotkeys,'manual EN/ES/PT content and hotkey list IDs preserved');
+      assert.equal(opened.scrollY,0,'manual page opens at its own top');
+      const esPoint=await evaluate(`(()=>{const e=document.querySelectorAll('.manual-tab-btn')[1],r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!e.disabled};})()`);
+      assert(!esPoint.disabled&&esPoint.hit,'Spanish manual tab hit-testable');
+      await mouseClick(esPoint.x,esPoint.y);
+      await waitDom(`document.getElementById('manual-es').classList.contains('active')&&document.getElementById('manual-es').getBoundingClientRect().height>0&&!document.getElementById('manual-en').getBoundingClientRect().height`,'Spanish manual tab via pointer');
+      assert(await evaluate(`document.getElementById('manual-es').textContent.includes('Manual Completo')&&!!document.getElementById('manual-hotkeys-list-es')`),'Spanish manual content/hotkeys present');
+      assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.manual-tab-btn')[2];b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Portuguese manual tab');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,text:' '});await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
+      await waitDom(`document.getElementById('manual-pt').classList.contains('active')&&document.getElementById('manual-pt').getBoundingClientRect().height>0&&!document.getElementById('manual-es').getBoundingClientRect().height`,'Portuguese manual tab via keyboard');
+      assert(await evaluate(`document.getElementById('manual-pt').textContent.includes('Manual Completo')&&!!document.getElementById('manual-hotkeys-list-pt')`),'Portuguese manual content/hotkeys present');
+      await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click()`);
+      await waitDom(`document.getElementById('manual-en').classList.contains('active')`,'manual English restored');
+      const backPoint=await evaluate(`(()=>{const e=document.getElementById('native-manual-back'),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!e.disabled};})()`);
+      assert(!backPoint.disabled&&backPoint.hit,'manual return button hit-testable');
+      await mouseClick(backPoint.x,backPoint.y);
+      await waitDom(`!document.body.classList.contains('aion-manual-page-open')&&document.getElementById('native-manual-page').hidden&&document.getElementById('main').getBoundingClientRect().height>0`,'performance view restored after BACK');
+      const returned=await evaluate(`(()=>{const open=document.getElementById('native-manual-open');return {scrollY:window.scrollY,expanded:open.getAttribute('aria-expanded'),activeId:document.activeElement?.id||'',perfVisible:document.getElementById('main').getBoundingClientRect().height>0,manualHidden:document.getElementById('native-manual-page').hidden};})()`);
+      assert(returned.perfVisible&&returned.manualHidden&&returned.expanded==='false','BACK restores performance view: '+JSON.stringify(returned));
+      assert.equal(returned.scrollY,openPoint.scrollY,'return restores prior scroll position');
+      assert.equal(returned.activeId,'native-manual-open','return restores focus to header ? button');
+      const afterManual=manualState(await snapshot());
+      assert.equal(JSON.stringify(afterManual.tracks),JSON.stringify(beforeState.tracks),'manual page preserves loop state');
+      assert.equal(JSON.stringify(afterManual.drones),JSON.stringify(beforeState.drones),'manual page preserves drone state');
+      assert.equal(JSON.stringify(afterManual.samplers),JSON.stringify(beforeState.samplers),'manual page preserves sampler state');
+      assert.equal(afterManual.generation,beforeState.generation,'manual page leaves audio generation unchanged');
+      assert.equal(afterManual.audioReady,beforeState.audioReady);assert.equal(afterManual.lastRequestId,beforeState.lastRequestId,'manual page navigation dispatches no transport command');
+      assert(afterManual.frame>beforeState.frame,'audio callbacks continue while manual page open');
+      // Keyboard Enter opens the header ?; Escape returns, still without transport.
+      await evaluate(`(()=>{const b=document.getElementById('native-manual-open');b.focus({preventScroll:true});})()`);
+      assert.equal(await evaluate(`document.activeElement?.id`),'native-manual-open','header ? focusable for keyboard navigation');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      await waitDom(`document.body.classList.contains('aion-manual-page-open')&&!document.getElementById('native-manual-page').hidden&&document.getElementById('manual-en').getBoundingClientRect().height>0`,'keyboard Enter opens manual page');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await waitDom(`!document.body.classList.contains('aion-manual-page-open')&&document.getElementById('native-manual-page').hidden&&document.getElementById('main').getBoundingClientRect().height>0`,'Escape returns from manual page');
+      const finalManual=manualState(await snapshot());
+      assert.equal(finalManual.lastRequestId,beforeState.lastRequestId,'manual keyboard open/return dispatches no transport command');
+      assert.equal(JSON.stringify(finalManual.tracks),JSON.stringify(beforeState.tracks));assert.equal(JSON.stringify(finalManual.drones),JSON.stringify(beforeState.drones));assert.equal(JSON.stringify(finalManual.samplers),JSON.stringify(beforeState.samplers));
+      assert(finalManual.frame>afterManual.frame,'audio continues after manual return');
+      console.log('PASS: header ? opens dedicated EN/ES/PT manual page via real pointer/keyboard with hotkey list IDs, restores prior scroll/view and preserves loop/drone/sampler state and active audio at '+process.argv[2]);
+    }
     if(process.argv.includes('--sampler-only')){
         // Real 64/128 pointer workflow through the production Engine: the shared
         // native sampler owner drives pad controls while loop clip/history stay

@@ -110,6 +110,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const manual=await evaluate(`['en','es','pt'].map(language=>({language,text:document.getElementById('native-hold-manual-'+language)?.textContent,parent:document.getElementById('native-hold-manual-'+language)?.parentElement.id}))`);
  assert(manual.every(m=>m.text?.includes('4 s')&&m.text.includes('600 ms')&&m.text.includes('Undo/Redo')&&m.text.includes('FINISH')&&m.parent==='manual-'+m.language),'Quick-delete instructions must be in all three original manual panels: '+JSON.stringify(manual));
  assert(manual.every(m=>m.text.includes('WAV')&&m.text.includes('PCM16')),'Waveform export instructions in all three existing manual panels');
+ const manualPageLayout=await evaluate(`(()=>{const page=document.getElementById('native-manual-page'),section=document.getElementById('part5'),open=document.getElementById('native-manual-open'),back=document.getElementById('native-manual-back');return {open:!!open&&open.closest('#header')===document.getElementById('header'),openLabel:open?.getAttribute('aria-label'),openText:open?.textContent.trim(),back:!!back,pageHidden:!!page?.hidden,pageVisible:!!page&&page.getBoundingClientRect().height>0,sectionInside:!!page&&page.contains(section),notInMain:!document.getElementById('main')?.contains(section),tabs:[...document.querySelectorAll('.manual-tab-btn')].map(b=>b.textContent.trim()),contents:['en','es','pt'].map(l=>({id:l,text:document.getElementById('manual-'+l)?.textContent.length||0})),hotkeys:['manual-hotkeys-list','manual-hotkeys-list-es','manual-hotkeys-list-pt'].map(id=>!!document.getElementById(id)),uniqueHotkeys:new Set(['manual-hotkeys-list','manual-hotkeys-list-es','manual-hotkeys-list-pt'].map(id=>document.getElementById(id))).size===3};})()`);
+ assert(manualPageLayout.open&&manualPageLayout.openText==='?'&&manualPageLayout.openLabel&&manualPageLayout.back,'header ? button opens dedicated manual page with return navigation: '+JSON.stringify(manualPageLayout));
+ assert(manualPageLayout.pageHidden&&!manualPageLayout.pageVisible,'manual page starts hidden outside the performance scroll');
+ assert(manualPageLayout.sectionInside&&manualPageLayout.notInMain,'existing manual section moved out of main performance scroll into dedicated page');
+ assert.deepEqual(manualPageLayout.tabs,['English','Español','Português'],'manual language tabs preserved');
+ assert(manualPageLayout.contents.every(item=>item.text>1000)&&manualPageLayout.hotkeys&&manualPageLayout.uniqueHotkeys,'all EN/ES/PT manual content and hotkey list IDs preserved');
  const visible=await evaluate(`({overlay:!!document.getElementById('startOverlay'),text:document.getElementById('native-status').textContent,mainVisible:document.getElementById('native-master').getBoundingClientRect().height>0})`);
  assert(!visible.overlay&&visible.mainVisible,JSON.stringify(visible));
  assert(await evaluate(`!document.getElementById('loopContainer').textContent.includes('undefined')`),'Missing renderer field');assert(!visible.text.includes('\u00c3'),'Garbled native status text');
@@ -1089,9 +1095,48 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert.equal(restoredFactory.synthPreset,'Broken Circuit','factory PRST can replace a remembered user preset label');
    droneChainSmoke.userSynthPresetPresent=true;
   }
- await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click();document.querySelectorAll('.manual-tab-btn')[2].click()`);
- assert(await evaluate(`document.getElementById('manual-pt').classList.contains('active')`));
- await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click();document.getElementById('autoPlayAfterRecord').click()`);
+ // Dedicated manual page: real WebView2 pointer/keyboard open, language tabs and return.
+ {
+  const manualStateExpression = `(s)=>({tracks:s.tracks.map(t=>[t.state,t.length,t.waveformId,t.undoCount,t.redoCount,t.muted,t.solo,t.name,t.signalChain]),drones:(s.drones||[]).map(d=>[d.id,d.state,d.name,d.signalChain,d.muted,d.solo]),samplers:(s.samplers||[]).map(x=>[x.id,x.state,x.hasClip,x.clipId,x.name,x.signalChain]),generation:s.generation,audioReady:s.audioReady,lastRequestId:s.lastRequestId,frame:s.frame})`;
+  const beforeManual=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const summarize=${manualStateExpression};return {...summarize(s),activeWorkspace:document.querySelector('.workspace-panel.active')?.id||''};})()`);
+  assert.equal(beforeManual.activeWorkspace,'ws-drone','manual-page fixture opens from the non-default drone workspace');
+  await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
+  const openRect=await evaluate(`(()=>{const b=document.getElementById('native-manual-open');b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!b.disabled};})()`);
+  assert(!openRect.disabled&&openRect.hit,'header ? button is hit-testable: '+JSON.stringify(openRect));
+  const clickAt=async(x,y)=>{await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await call('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await delay(20);await call('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});};
+  await clickAt(openRect.x,openRect.y);
+  for(let n=0;n<80;++n){if(await evaluate(`document.body.classList.contains('aion-manual-page-open')&&!document.getElementById('native-manual-page').hidden&&document.getElementById('manual-en').getBoundingClientRect().height>0&&document.getElementById('main').getBoundingClientRect().height===0`))break;await delay(50);}
+  const openedManual=await evaluate(`(()=>{const page=document.getElementById('native-manual-page');return {open:document.body.classList.contains('aion-manual-page-open'),hidden:page.hidden,en:document.getElementById('manual-en').getBoundingClientRect().height>0,es:document.getElementById('manual-es').getBoundingClientRect().height>0,pt:document.getElementById('manual-pt').getBoundingClientRect().height>0,perfHidden:document.getElementById('main').getBoundingClientRect().height===0,activeId:document.activeElement?.id||'',expanded:document.getElementById('native-manual-open').getAttribute('aria-expanded')};})()`);
+  assert(openedManual.open&&!openedManual.hidden&&openedManual.en&&!openedManual.es&&!openedManual.pt&&openedManual.perfHidden&&openedManual.expanded==='true','header ? opens dedicated manual page and hides performance content: '+JSON.stringify(openedManual));
+  assert.equal(openedManual.activeId,'native-manual-back','opening manual page focuses return navigation');
+  const tabRect=await evaluate(`(()=>{const b=document.querySelectorAll('.manual-tab-btn')[1],r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!b.disabled};})()`);
+  assert(!tabRect.disabled&&tabRect.hit,'Spanish manual tab is hit-testable: '+JSON.stringify(tabRect));
+  await clickAt(tabRect.x,tabRect.y);
+  for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('manual-es')?.classList.contains('active')&&document.getElementById('manual-es').getBoundingClientRect().height>0&&!document.getElementById('manual-en').getBoundingClientRect().height`))break;await delay(50);}
+  const spanish=await evaluate(`({active:document.getElementById('manual-es').classList.contains('active'),visible:document.getElementById('manual-es').getBoundingClientRect().height>0,text:document.getElementById('manual-es').textContent.includes('Manual Completo'),hotkeys:!!document.getElementById('manual-hotkeys-list-es')})`);
+  assert(spanish.active&&spanish.visible&&spanish.text&&spanish.hotkeys,'pointer language tab shows Spanish manual without hiding content: '+JSON.stringify(spanish));
+  assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.manual-tab-btn')[2];b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Portuguese manual tab');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,text:' '});await call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
+  for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('manual-pt')?.classList.contains('active')&&document.getElementById('manual-pt').getBoundingClientRect().height>0`))break;await delay(50);}
+  assert(await evaluate(`document.getElementById('manual-pt').classList.contains('active')&&document.getElementById('manual-pt').getBoundingClientRect().height>0&&document.getElementById('manual-pt').textContent.includes('Manual Completo')&&!!document.getElementById('manual-hotkeys-list-pt')`),'keyboard Space activates Portuguese manual tab');
+  await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click()`);
+  for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('manual-en')?.classList.contains('active')`))break;await delay(50);}
+  const backRect=await evaluate(`(()=>{const b=document.getElementById('native-manual-back'),r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!b.disabled};})()`);
+  assert(!backRect.disabled&&backRect.hit,'return button is hit-testable: '+JSON.stringify(backRect));
+  await clickAt(backRect.x,backRect.y);
+  for(let n=0;n<80;++n){if(await evaluate(`!document.body.classList.contains('aion-manual-page-open')&&document.getElementById('native-manual-page').hidden&&document.getElementById('main').getBoundingClientRect().height>0`))break;await delay(50);}
+  const returnedManual=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const summarize=${manualStateExpression};return {...summarize(s),open:document.body.classList.contains('aion-manual-page-open'),hidden:document.getElementById('native-manual-page').hidden,perfVisible:document.getElementById('main').getBoundingClientRect().height>0,expanded:document.getElementById('native-manual-open').getAttribute('aria-expanded'),activeWorkspace:document.querySelector('.workspace-panel.active')?.id||''};})()`);
+  assert(!returnedManual.open&&returnedManual.hidden&&returnedManual.perfVisible&&returnedManual.expanded==='false','return navigation restores performance view: '+JSON.stringify(returnedManual));
+  assert.equal(returnedManual.activeWorkspace,beforeManual.activeWorkspace,'return restores the prior workspace view');
+  assert.equal(JSON.stringify(returnedManual.tracks),JSON.stringify(beforeManual.tracks),'return preserves loop state');
+  assert.equal(JSON.stringify(returnedManual.drones),JSON.stringify(beforeManual.drones),'return preserves drone state');
+  assert.equal(JSON.stringify(returnedManual.samplers),JSON.stringify(beforeManual.samplers),'return preserves sampler state');
+  assert.equal(returnedManual.generation,beforeManual.generation,'manual navigation changes no audio generation');assert.equal(returnedManual.audioReady,beforeManual.audioReady);assert.equal(returnedManual.lastRequestId,beforeManual.lastRequestId,'manual navigation dispatches no transport command');
+  if(beforeManual.audioReady)assert(returnedManual.frame>beforeManual.frame,'audio continues while manual page is open');
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click()`);
+  assert(await evaluate(`document.getElementById('ws-loops').classList.contains('active')`),'fixture switches to the loops workspace for the remaining checks');
+  await evaluate(`document.getElementById('autoPlayAfterRecord').click()`);
+ }
  assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).autoPlayAfterRecord,!snapshot.autoPlayAfterRecord);
  await evaluate(`document.getElementById('autoPlayAfterRecord').click()`);
  if(snapshot.audioReady){
