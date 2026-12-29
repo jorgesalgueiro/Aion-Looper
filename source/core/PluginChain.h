@@ -106,6 +106,41 @@ constexpr Result parse(std::string_view input, Plan& output,
     return {};
 }
 
+// Input-track editor parse: repeated native letters are independent placements
+// (for example TT on InputId 0), while bracketed aliases use the same syntax and
+// limits as the loop editor. Native letters are restricted to the caller's
+// allowed mask; maxNative/maxExternal bound the complete plan.
+constexpr Result parseWithRepeatedLetters(std::string_view input, Plan& output,
+        std::uint32_t allowedNativeLetters, unsigned maxNative, unsigned maxExternal) noexcept {
+    if (input.size() > Plan::maxText) return {Error::tooLong, Plan::maxText};
+    Plan next;
+    unsigned native = 0, external = 0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '[') {
+            const auto close = input.find(']', i + 1);
+            if (close == input.npos) return {Error::missingClose, i};
+            Alias ref;
+            if (!parseAlias(input.substr(i + 1, close - i - 1), ref))
+                return {Error::invalidAlias, i};
+            if (external == maxExternal) return {Error::tooManyPlugins, i};
+            if (next.size >= next.slots.size()) return {Error::malformedPlan, i};
+            ++external;
+            next.slots[next.size++].alias = ref;
+            i = close;
+            continue;
+        }
+        const char c = upper(input[i]);
+        const auto bit = signalChainLetterBit(c);
+        if (!bit || !(allowedNativeLetters & bit)) return {Error::invalidLetter, i};
+        if (native == maxNative) return {Error::tooManyLetters, i};
+        if (next.size >= next.slots.size()) return {Error::malformedPlan, i};
+        ++native;
+        next.slots[next.size++].letter = c;
+    }
+    output = next;
+    return {};
+}
+
 // Resolve only trusted, already-scanned entries. The caller owns stable
 // library IDs. Each position needs a separate runtime and saved instance.
 struct LibraryEntry {

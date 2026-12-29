@@ -474,14 +474,27 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertTrue(got['ok'], got)
                 self.assertEqual(calls, [{'operation': 'hostedEffect', 'action': 'get'}])
 
+                calls.clear()
+                got_placement = API.main(['--root', directory, '--instance', 'healthy',
+                                          'hosted-effect', 'get', '--placement-id', '7'])
+                self.assertTrue(got_placement['ok'], got_placement)
+                self.assertEqual(calls, [{'operation': 'hostedEffect', 'action': 'get',
+                                          'placementId': 7}])
+
                 for command, expected in (
                         (['hosted-effect', 'bypass'],
                          {'action': 'bypass', 'bypass': True}),
                         (['hosted-effect', 'bypass', '--off'],
                          {'action': 'bypass', 'bypass': False}),
+                        (['hosted-effect', 'bypass', '--placement-id', '7'],
+                         {'action': 'bypass', 'bypass': True, 'placementId': 7}),
                         (['hosted-effect', 'unload'], {'action': 'unload'}),
+                        (['hosted-effect', 'unload', '--placement-id', '7'],
+                         {'action': 'unload', 'placementId': 7}),
                         (['hosted-effect', 'set-state', '--state', 'BAUG'],
-                         {'action': 'setState', 'state': 'BAUG'})):
+                         {'action': 'setState', 'state': 'BAUG'}),
+                        (['hosted-effect', 'set-state', '--state', 'BAUG', '--placement-id', '7'],
+                         {'action': 'setState', 'state': 'BAUG', 'placementId': 7})):
                     calls.clear()
                     result = API.main(['--root', directory, '--instance', 'healthy', *command])
                     self.assertTrue(result['ok'], result)
@@ -501,6 +514,42 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertFalse(refused['ok'], refused)
                 self.assertEqual(refused['error'], 'Hosted effect state is invalid')
                 self.assertEqual(len(calls), 2)
+
+    def test_input_chain_bracket_reference_uses_generation_and_expiry_fence(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 81,
+                    'mixer': {'inputs': [{'hostedEffects': []}]}}
+
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            return {'ok': True, **request, 'mixer': {'inputs': [{'hostedEffects': []}]}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                calls.clear()
+                native = API.main(['--root', directory, '--instance', 'healthy',
+                                   'input', 'chain', 'QCD'])
+                self.assertTrue(native['ok'], native)
+                self.assertEqual(calls[1], {'operation': 'mixer', 'action': 'chain',
+                                            'generation': 81, 'inputId': 0, 'order': 'QCD'})
+
+                calls.clear()
+                hosted = API.main(['--root', directory, '--instance', 'healthy',
+                                   'input', 'chain', 'Q[C1]T[C1]'])
+                self.assertTrue(hosted['ok'], hosted)
+                self.assertEqual(calls[0], {'operation': 'snapshot'})
+                request = calls[1]
+                self.assertEqual(request['operation'], 'mixer')
+                self.assertEqual(request['action'], 'chain')
+                self.assertEqual(request['inputId'], 0)
+                self.assertEqual(request['order'], 'Q[C1]T[C1]')
+                self.assertEqual(request['generation'], 81)
+                self.assertIsInstance(request['expiresAt'], int)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
 
     def test_plugin_library_commands_use_shared_generation_and_expiry_fence(self):
         calls = []

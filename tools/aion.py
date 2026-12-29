@@ -1055,13 +1055,17 @@ def main(argv=None):
     hosted_commands.add_parser('unload', help='Unload the hosted instrument and return InputId 0 to hardware input')
     hosted_effect = commands.add_parser('hosted-effect', help='InputId 0 hosted VST3/LV2 effect insert owner')
     hosted_effect_commands = hosted_effect.add_subparsers(dest='hosted_effect_action', required=True)
-    hosted_effect_commands.add_parser('get', help='Read hosted effect identity, state, bypass, status and latency')
+    hosted_effect_get = hosted_effect_commands.add_parser('get', help='Read hosted effect identity, state, bypass, status and latency')
+    hosted_effect_get.add_argument('--placement-id', type=int, help='Durable hosted placement ID')
     hosted_effect_bypass = hosted_effect_commands.add_parser('bypass', help='Set the hosted effect bypass flag')
     hosted_effect_bypass.add_argument('--off', dest='bypass', action='store_false', default=True,
                                       help='Unbypass the hosted effect')
-    hosted_effect_commands.add_parser('unload', help='Unload the hosted effect insert from InputId 0')
+    hosted_effect_bypass.add_argument('--placement-id', type=int, help='Durable hosted placement ID')
+    hosted_effect_unload = hosted_effect_commands.add_parser('unload', help='Unload the hosted effect insert from InputId 0')
+    hosted_effect_unload.add_argument('--placement-id', type=int, help='Durable hosted placement ID')
     hosted_effect_state = hosted_effect_commands.add_parser('set-state', help='Apply opaque plugin state to the hosted effect')
     hosted_effect_state.add_argument('--state', required=True)
+    hosted_effect_state.add_argument('--placement-id', type=int, help='Durable hosted placement ID')
     plugins = commands.add_parser('plugins', help='Verified VST3/LV2 plugin library (instruments and effects)')
     plugins_commands = plugins.add_subparsers(dest='plugins_action', required=True)
     plugins_commands.add_parser('list', help='List library entries with reference, name, format, type and status')
@@ -1084,8 +1088,10 @@ def main(argv=None):
     plugins_bypass.add_argument('--key', type=int, required=True)
     plugins_bypass.add_argument('--off', dest='bypass', action='store_false', default=True,
                                 help='Unbypass the loaded effect insert')
+    plugins_bypass.add_argument('--placement-id', type=int, help='Optional durable hosted placement ID')
     plugins_unload = plugins_commands.add_parser('unload', help='Unload a loaded library effect insert from InputId 0')
     plugins_unload.add_argument('--key', type=int, required=True)
+    plugins_unload.add_argument('--placement-id', type=int, help='Optional durable hosted placement ID')
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1597,7 +1603,14 @@ def main(argv=None):
             elif args.input_action == 'monitor':
                 request['monitorLevel'] = args.level
             elif args.input_action == 'chain':
-                request['order'] = args.order
+                order = args.order
+                request['order'] = order
+                mixer = (status.get('mixer') or {})
+                inputs = mixer.get('inputs') or []
+                strip = inputs[0] if inputs else {}
+                hosted_strip = bool(strip.get('hostedEffects'))
+                if '[' in order or ']' in order or hosted_strip:
+                    request['expiresAt'] = int(time.time() * 1000) + 4000
             elif args.input_action == 'fx':
                 request['slot'] = args.slot
                 if args.backend is not None:
@@ -1623,6 +1636,24 @@ def main(argv=None):
                 request['name'] = args.name
             elif args.input_action in ('apply-preset', 'apply-chain-preset', 'delete-preset'):
                 request['presetId'] = args.preset_id
+                if args.input_action in ('apply-preset', 'apply-chain-preset'):
+                    mixer = (status.get('mixer') or {})
+                    inputs = mixer.get('inputs') or []
+                    strip = inputs[0] if inputs else {}
+                    hosted_strip = bool(strip.get('hostedEffects'))
+                    hosted_preset = False
+                    if args.input_action == 'apply-preset':
+                        hosted_preset = any(
+                            int(p.get('id', 0)) == args.preset_id and bool(p.get('hosted'))
+                            for p in (mixer.get('presets') or []))
+                    else:
+                        hosted_preset = any(
+                            int(p.get('id', 0)) == args.preset_id and (
+                                bool(p.get('hosted')) or
+                                '[' in str(p.get('order', '')) or ']' in str(p.get('order', '')))
+                            for p in (mixer.get('presets') or []))
+                    if hosted_strip or hosted_preset:
+                        request['expiresAt'] = int(time.time() * 1000) + 4000
             elif args.input_action in ('rename-preset', 'duplicate-preset'):
                 request['presetId'] = args.preset_id
                 request['name'] = args.name
@@ -1654,6 +1685,9 @@ def main(argv=None):
         action = args.hosted_effect_action
         if action == 'get':
             request = {'operation': 'hostedEffect', 'action': 'get'}
+            placement_id = getattr(args, 'placement_id', None)
+            if placement_id is not None:
+                request['placementId'] = placement_id
         else:
             status = invoke(endpoint, {'operation': 'snapshot'})
             if not status.get('ok'):
@@ -1666,6 +1700,9 @@ def main(argv=None):
                 request['bypass'] = bool(args.bypass)
             elif action == 'set-state':
                 request['state'] = args.state
+            placement_id = getattr(args, 'placement_id', None)
+            if placement_id is not None:
+                request['placementId'] = placement_id
     elif args.command == 'plugins':
         action = args.plugins_action
         if action == 'list':
@@ -1684,9 +1721,13 @@ def main(argv=None):
                                identifier=args.identifier, uniqueId=args.unique_id)
             elif action in ('remove', 'open', 'unload'):
                 request['key'] = args.key
+                if action == 'unload' and getattr(args, 'placement_id', None) is not None:
+                    request['placementId'] = args.placement_id
             elif action == 'bypass':
                 request['key'] = args.key
                 request['bypass'] = bool(args.bypass)
+                if getattr(args, 'placement_id', None) is not None:
+                    request['placementId'] = args.placement_id
             elif action == 'rename':
                 request['key'] = args.key
                 request['reference'] = args.reference
@@ -1722,6 +1763,18 @@ def main(argv=None):
                     request = {'operation': 'mixer', 'action': 'applyUserChainPreset',
                                'inputId': 0, 'presetId': args.preset_id,
                                'generation': generation}
+                    mixer = (status.get('mixer') or {})
+                    inputs = mixer.get('inputs') or []
+                    strip = inputs[0] if inputs else {}
+                    hosted = bool(strip.get('hostedEffects'))
+                    if not hosted:
+                        hosted = any(
+                            int(p.get('id', 0)) == args.preset_id and (
+                                bool(p.get('hosted')) or
+                                '[' in str(p.get('order', '')) or ']' in str(p.get('order', '')))
+                            for p in (mixer.get('chainPresets') or []))
+                    if hosted:
+                        request['expiresAt'] = int(time.time() * 1000) + 4000
                 else:
                     request = {'operation': 'signalChain', 'action': 'presetById',
                                'track': args.track, 'presetId': args.preset_id,

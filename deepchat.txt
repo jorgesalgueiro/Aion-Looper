@@ -1,10 +1,8 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: InputId 0 ordered hosted-effect chain placements with durable per-placement IDs and shared chain presets
-ACTIVE ASSIGNMENT: Extend the accepted single InputId 0 hosted effect insert into ordered multi-placement hosted chains using the owner-approved bracketed library references and the existing regular input FX and chain-preset UI/state path. Reuse core/PluginChain.h resolution, keep bounded off-audio create/prepare/retire with independent per-placement opaque state, bypass and missing-plugin retention, and preserve legacy chains, saved projects and the direct path when no hosted placements exist. Do not add D6 latency compensation, redesign UI or load plugins during polls. Stop at one focused candidate for deterministic validation and fresh independent audio/state/concurrency audit.
+FEATURE IDENTITY: Hosted InputId 0 effect-chain latency compensation (owner-approved D6) and honest per-placement/total reported latency
+ACTIVE ASSIGNMENT: After guarded acceptance and push of this candidate, implement bounded D6 plugin latency compensation for the ordered InputId 0 hosted effect chain so latency-reporting hosted placements keep DRY/WET/master phase aligned through the shared native+hosted chain, using prepare-time storage and the existing shared GUI/CLI/state path while leaving mastering/reference policy choices untouched.
 ACCEPTANCE CHECKLIST:
-- Duplicate occurrences of the same library reference produce independent hosted instances with durable placement IDs across reorder, bypass, removal, project reopen and missing-plugin restore.
-- Bracket chain edits resolve aliases on the message thread and reject malformed, expired or stale requests atomically without loading plugins during snapshots or polls.
-- Processed WET order matches native plus hosted placement order before fader/pan, DRY remains unprocessed, bypass is click-free and state-preserving, and the direct path is unchanged for empty hosted chains.
-- Chain presets and full presets or projects persist order, placement bindings and opaque state with legacy compatibility, and CLI commands share the same generation/expiry-fenced owner path.
-- Add focused 64/128 audio/state/CLI checks with zero callback new/delete or locks, retain failures honestly and report physical plugin/device/listening limits.
-- Fresh independent audio/state/concurrency audit accepts the candidate and confirms no protected owner/private path is staged before guarded commit and push.
+- Derive per-placement and total reported latency from real HostedRuntime latency and expose honest snapshot/status without claiming compensation for missing, failed or unavailable placements.
+- Preallocate bounded delay storage off-audio and keep callbacks allocation-free and lock-free; verify exact stereo PCM alignment for DRY/WET and master with latency-reporting fixtures at 64/128 and multiple sample rates.
+- Handle bypass, reorder, removal, reload, prepare rate changes, missing-plugin retention and staged epoch rollback without stale latency, audible discontinuity, tail loss or leaked runtimes; preserve saved IDs, state and existing chain semantics.
+- Add focused CLI/snapshot/state regressions and run coordinator Windows/Linux applicable validation plus fresh independent audio/state/concurrency review before guarded commit and push.

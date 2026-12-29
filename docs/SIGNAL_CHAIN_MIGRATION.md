@@ -52,15 +52,24 @@ and LIVE bypass. Preserve track names and the existing input restrictions.
    64/128 checks and independent audio, state and concurrency review before
    guarded publication. Parsing alone does not establish hosted effect support.
 
-Current delivered slice (28 December 2026): one real InputId 0 hosted effect
-insert is wired through the shared pluginLibrary/hostedEffect owner and WET
-processing path. Verified library effects open atomically, process post-trim/
-native-FX WET before fader/pan/meter/master, bypass click-free while preserving
-instance state, report plugin latency honestly and restore identity/opaque
-state/bypass with missing-plugin retention. Bracket chain placement, duplicate
-placements, chain-order IDs, PDC alignment and external VST3/LV2 binaries /
-physical audio remain future work; deterministic native tests use an in-process
-JUCE effect fixture.
+Current delivered slice (28 December 2026): InputId 0 supports ordered
+multi-placement hosted chains through the shared pluginLibrary/hostedEffect owner
+and the existing regular input FX chain field/preset path. Bracketed library
+references such as `Q[C1]TP[C1]` interleave native and hosted placements in
+exact order; repeated references allocate independent durable placement IDs and
+opaque state. Messages resolve aliases on the message thread with
+`core/PluginChain.h`, reject malformed/expired/stale edits atomically, and never
+load plugins during snapshots or polls. Off-audio create/prepare/retire hands off
+each bounded host slot at the mixer chain epoch; duplicate reorder, bypass and
+removal preserve retained state/IDs, bypass is click-free, DRY remains raw, WET
+runs through the complete ordered chain before fader/pan/meter/master, and the
+direct path is unchanged for empty hosted chains. Input chain/full presets,
+projects and host state persist order, placement bindings and opaque state with
+v1/v2/v3 input-library and legacy HostedEffectState compatibility. Missing
+plugins retain identity/opaque state and the WET path passes through transparently.
+No PDC/D6 latency compensation is claimed; external VST3/LV2 binaries and
+physical audio remain honest separate validation work (in-process fixtures cover
+deterministic 64/128 checks).
 
 Software-preview acceptance complete for ported Q/C, 10 November 2026.
 `QCATFODBVKZG` is a default, never a fixed path. Product A stays disabled;

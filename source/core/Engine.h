@@ -310,6 +310,7 @@ public:
     void setHostedInstrumentSource(HostedInstrumentSource* source) noexcept { hostedInstrumentSource=source; }
     void setHostedEffectSource(HostedEffectSource* source) noexcept { hostedEffectSource=source; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
+    bool canConfigureMixer() const noexcept {return inputMixer.canConfigure();}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
     void setAutoPlay(bool enabled) noexcept { loops.setAutoPlay(enabled); }
     // Native tracker. The message owner compiles its complete bounded song into

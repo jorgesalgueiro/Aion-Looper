@@ -275,6 +275,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,masterRecBtn,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
+        const inputFxPresetHostedById=new Map();
         function optionShown(value){
             return value===''||[...inputFxPresetSelect.children].some(option=>option.value===value);
         }
@@ -305,6 +306,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         }
         function syncInputFxPresetOptions(presets,active){
             const list=Array.isArray(presets)?presets:[];
+            inputFxPresetHostedById.clear();
+            for(const preset of list)inputFxPresetHostedById.set(String(preset.id),!!preset.hosted);
             const key=list.map(p=>`${Number(p.id)}:${String(p.name)}`).join('\n');
             if(key!==inputFxPresetKey){
                 inputFxPresetKey=key;
@@ -344,7 +347,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return;
             }
             const previous=inputFxPresetSelection;
-            const reply=await sendMixer({presetId:Number(value)},false,'applyPreset');
+            const applyFields={presetId:Number(value)};
+            const hostedCurrent=typeof snapshot!=='undefined'&&!!snapshot?.mixer?.inputs?.[0]?.hostedEffects?.length;
+            if(hostedCurrent||inputFxPresetHostedById.get(String(value)))applyFields.expiresAt=Date.now()+4000;
+            const reply=await sendMixer(applyFields,false,'applyPreset');
             inputFxPresetSelection=reply?.ok?value:previous;
             showInputFxPresetSelection();
             refresh();
@@ -1437,7 +1443,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(inputFxLayoutGeneration!==snapshot.generation){inputFxLayoutGeneration=snapshot.generation;++inputFxChainSerial;inputFxRejectedChain=true;inputFxAddIntents.clear();}
             const described=list.map(fx=>({fx,meta:inputFxMetaByBackend[fx.backend]}));
             const unknown=described.filter(item=>!item.meta);
-            const order=described.map(item=>item.meta?.letter||'?').join('');
+            const strip=snapshot.mixer?.inputs?.[0];
+            const hosted=Array.isArray(strip?.hostedEffects)?strip.hostedEffects:[];
+            const nativeOrder=described.map(item=>item.meta?.letter||'?').join('');
+            const order=hosted.length&&typeof strip?.chainOrder==='string'?strip.chainOrder:nativeOrder;
             inputFxChain.disabled=inputFxChainPreset.disabled=inputFxScopeChainPreset.disabled=inputFxOpen.disabled=!active;
             if(inputFxRejectedChain||document.activeElement!==inputFxChain)inputFxChain.value=order;
             const chainTitle=unknown.length
@@ -1445,7 +1454,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 :inputFxChainTitle(inputFxCatalog);
             if(inputFxChain.title!==chainTitle)inputFxChain.title=chainTitle;
             if(inputFxMixinLink){const mixin=`mixin time: ${fxMixTimeSel?.value||'2s'}`;if(inputFxMixinLink.textContent!==mixin)inputFxMixinLink.textContent=mixin;}
-            const key=JSON.stringify(list.map(fx=>[fx.slot,fx.backend]));
+            const key=JSON.stringify(list.map(fx=>[fx.slot,fx.backend]).concat(hosted.map(item=>[item.placementId,item.reference,item.status,item.bypass])));
             if(key!==inputFxLinkKey){
                 inputFxLinkKey=key;inputFxLinks.replaceChildren();
                 // The chain owns membership/order; bypass never removes a link.
@@ -1487,9 +1496,40 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     });
                     holder.append(toggle,link);inputFxLinks.append(holder);
                 }
+                for(const hostedItem of hosted){
+                    const holder=document.createElement('span');holder.className='input-fx-link';
+                    holder.dataset.hosted='true';holder.dataset.placementId=String(hostedItem.placementId);
+                    holder.style.color=hostedItem.status==='missing'?'#ff0':hostedItem.status==='failed'?'#f55':'#4fd';
+                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.backend='hosted';
+                    toggle.dataset.placementId=String(hostedItem.placementId);toggle.checked=!!hostedItem.bypass;
+                    toggle.setAttribute('aria-label',`Input hosted ${hostedItem.reference} bypassed`);
+                    toggle.addEventListener('change',async()=>{
+                        if(!inputFxActive||!enabled()){syncInputFxStrip(inputFxActive);return;}
+                        try{
+                            const reply=await rpc({operation:'hostedEffect',action:'bypass',placementId:Number(hostedItem.placementId),
+                                bypass:toggle.checked,generation:snapshot.generation,expiresAt:Date.now()+4000});
+                            if(!reply.ok)throw Error(reply.error||'Hosted bypass rejected');
+                        }catch(e){notify(e.message);}
+                        refresh();
+                    });
+                    const link=document.createElement('button');link.type='button';link.className='effect-link';
+                    link.dataset.placementId=String(hostedItem.placementId);link.dataset.letter='';
+                    link.textContent=`[${hostedItem.reference}]`;link.title=`${hostedItem.status}${hostedItem.bypass?' · BYPASSED':''}`;
+                    link.setAttribute('aria-label',`Input hosted ${hostedItem.reference} ${hostedItem.status}`);
+                    link.addEventListener('click',()=>{
+                        document.getElementById('native-main-tab-inputs-plugins')?.click();
+                        window.AionInputsPlugins?.showPluginsSubtab();
+                    });
+                    holder.append(toggle,link);inputFxLinks.append(holder);
+                }
             }
             for(const holder of inputFxLinks.children){
                 const toggle=holder.children[0],link=holder.children[1];
+                if(holder.dataset.hosted==='true'){
+                    const item=hosted.find(entry=>String(entry.placementId)===holder.dataset.placementId);
+                    if(item){toggle.checked=!!item.bypass;toggle.disabled=!active||item.status==='missing'||item.status==='failed';}
+                    continue;
+                }
                 if(holder.dataset.unavailable==='true'){
                     const fx=list.find(item=>item.slot===Number(holder.dataset.slot)&&item.backend===toggle.dataset.backend);
                     holder.dataset.placed=fx?'unknown':'false';
@@ -1532,17 +1572,19 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const presetEntries=presets.map(preset=>{
                 if(preset.kind==='factory'||preset.kind==='userChain'){
                     // Applicability mirrors what native can accept for INPUT 0:
-                    // only catalog letters and at most four placements. The
+                    // catalog letters/bracket references and placement limits. The
                     // option stays listed (label/layout unchanged) but is
                     // marked unavailable instead of offering a doomed choice.
                     const order=String(preset.order??'').toUpperCase();
-                    const applicable=inputFxOrderPattern.test(order);
-                    const loopOnly=[...new Set([...order].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
-                    const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',order.length>4?'more than four placements':''].filter(Boolean);
+                    const bracketed=order.includes('[')||order.includes(']');
+                    const applicable=bracketed?inputFxChainTextValid(order):inputFxOrderPattern.test(order);
+                    const nativeOnly=order.replace(/\[[^\]]*\]/g,'');
+                    const loopOnly=[...new Set([...nativeOnly].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
+                    const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',!bracketed&&order.length>4?'more than four placements':''].filter(Boolean);
                     return {
                         value:preset.kind==='factory'?('factory:'+preset.name):('chain:'+preset.id),
                         label:'[CHAIN] '+preset.name,disabled:!applicable,
-                        title:applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')} (${order||'empty'})`
+                        title:applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')||'invalid chain syntax'} (${order||'empty'})`
                     };
                 }
                 return {value:'preset:'+preset.id,label:'[CHAIN] '+preset.name,disabled:false,
@@ -1557,6 +1599,26 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             inputFxChainPreset.title=inputFxScopeChainPreset.title='Load chain order only; keep current effect settings';
             updateInputFxActiveCount();
         }
+        function inputFxChainTextValid(order){
+            if(!order)return true;
+            if(!order.includes('[')&&!order.includes(']'))return inputFxOrderPattern.test(order);
+            let native=0,external=0;
+            for(let i=0;i<order.length;++i){
+                const ch=order[i];
+                if(ch==='['){
+                    const close=order.indexOf(']',i+1);
+                    if(close<0)return false;
+                    const alias=order.slice(i+1,close);
+                    if(!/^[A-Z][A-Z0-9_-]{0,15}$/.test(alias))return false;
+                    if(++external>16)return false;
+                    i=close;
+                }else{
+                    if(!inputFxCatalog.some(effect=>effect.letter===ch))return false;
+                    if(++native>4)return false;
+                }
+            }
+            return true;
+        }
         async function applyInputFxOrder(order,presetId=null,presetKind='saved'){
             const serial=++inputFxChainSerial,generation=snapshot?.generation;
             inputFxRejectedChain=false;
@@ -1568,12 +1630,29 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 notify(`Input 0 FX chain contains ${unknown.map(fx=>fx.backend).join(', ')}, which this UI cannot represent. No chain change was sent; clear those slots individually first.`);
                 syncInputFxStrip(inputFxActive);return;
             }
-            if(presetId===null&&!inputFxOrderPattern.test(order)){
-                notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
+            if(presetId===null&&!inputFxChainTextValid(order)){
+                if(String(order||'').includes('[')||String(order||'').includes(']'))
+                    notify('Use input effect letters or up to sixteen bracketed [REF] plugin references; only Q C D T F B K Z G and library effects are available on Input 0');
+                else notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
                 inputFxRejectedChain=true;syncInputFxStrip(inputFxActive);return;
             }
             const action=presetId===null?'chain':(presetKind==='userChain'?'applyUserChainPreset':'applyChainPreset');
-            const reply=await sendMixer(presetId===null?{order}:{presetId},false,action);
+            const fields=presetId===null?{order}:{presetId};
+            const strip=snapshot?.mixer?.inputs?.[0];
+            const hostedCurrent=!!strip?.hostedEffects?.length;
+            let hostedPreset=false;
+            if(presetId!==null){
+                if(presetKind==='userChain'){
+                    const preset=(snapshot?.mixer?.chainPresets??[]).find(item=>Number(item.id)===Number(presetId));
+                    hostedPreset=!!preset&&(!!preset.hosted||String(preset.order||'').includes('[')||String(preset.order||'').includes(']'));
+                }else{
+                    const preset=(snapshot?.mixer?.presets??[]).find(item=>Number(item.id)===Number(presetId));
+                    hostedPreset=!!preset?.hosted;
+                }
+            }
+            if(hostedCurrent||hostedPreset||String(order||'').includes('[')||String(order||'').includes(']'))
+                fields.expiresAt=Date.now()+4000;
+            const reply=await sendMixer(fields,false,action);
             if(serial!==inputFxChainSerial||generation!==snapshot?.generation)return;
             inputFxRejectedChain=!reply?.ok;
             if(reply?.ok)clearInputFxPresetSelection();

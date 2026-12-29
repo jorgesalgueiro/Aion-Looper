@@ -6,6 +6,7 @@
 // and listening remain honest separate validation.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -15,10 +16,31 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include "core/PluginLibrary.h"
 #include "plugin/HostedInstrumentHost.h"
+// Private native test access declared by AionProcessor for hosted-instrument
+// ownership checks; never exposed through IPC or saved state.
+struct AionHostedInstrumentTestAccess {
+    static bool publishPendingRuntime(AionProcessor& processor,
+            const aion::HostedPluginIdentity& identity,std::uint64_t epoch){
+        if(!processor.hostedEffect)return false;
+        juce::String error;
+        auto runtime=processor.hostedEffect->createRuntime(identity,{},false,48000.0,nullptr,error);
+        if(!runtime)return false;
+        processor.hostedEffect->publishSlotRuntime(0,std::move(runtime),false,epoch);
+        processor.hostedEffect->commitSlotStaged(0,epoch);
+        return processor.hostedEffect->slotHasPendingEpoch(0,epoch);
+    }
+    static void setHostedChainEpochCounter(AionProcessor& processor,std::uint64_t value){
+        processor.hostedChainEpochCounter=value;
+    }
+    static bool slotHasPendingEpoch(const AionProcessor& processor,std::size_t slot,std::uint64_t epoch){
+        return processor.hostedEffect&&processor.hostedEffect->slotHasPendingEpoch(slot,epoch);
+    }
+};
 namespace hosted_fixture {
 struct ToneState { float left=0.25f,right=-0.125f; };
 std::atomic<int> toneCreated{0},toneDestroyed{0},toneLive{0},toneMaxLive{0};
@@ -932,6 +954,720 @@ int hostedEffectProcessorTests(int block){
     std::cout<<"PASS: hosted InputId 0 effect insert, real WET/DRY PCM, bypass, state/project restore, missing retention and unload at "<<block<<'\n';
     return 0;
 }
+int hostedEffectChainProcessorTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted chain block 64/128");
+    resetGainCounters();
+    MixerFixture f(block);
+    installGainFactory(*f.p);
+    f.setParameter("masterGain",1.0);
+    f.setParameter("inputMonitor",1.0);
+    auto setStrip=[&](MixerFixture& t){
+        const auto reply=t.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),"chain strip settings");
+    };
+    setStrip(f);
+    f.pump(8192,0.8f,-0.4f);
+    auto libAction=[&](MixerFixture& t,const char* action,
+            const std::function<void(juce::DynamicObject&)>& build,bool envelope=true){
+        int gen=0;
+        if(envelope)gen=static_cast<int>(t.snapshot().getProperty("generation",{}));
+        return t.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","pluginLibrary");o.setProperty("action",action);
+            if(envelope){o.setProperty("generation",gen);
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));}
+            if(build)build(o);
+        });
+    };
+    auto hostedAction=[&](MixerFixture& t,const char* action,
+            const std::function<void(juce::DynamicObject&)>& build,bool envelope=true){
+        int gen=0;
+        if(envelope)gen=static_cast<int>(t.snapshot().getProperty("generation",{}));
+        return t.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedEffect");o.setProperty("action",action);
+            if(envelope){o.setProperty("generation",gen);
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));}
+            if(build)build(o);
+        });
+    };
+    auto chainEdit=[&](MixerFixture& t,const juce::String& order,int mode){
+        const int gen=static_cast<int>(t.snapshot().getProperty("generation",{}));
+        return t.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","chain");o.setProperty("inputId",0);
+            o.setProperty("order",order);
+            o.setProperty("generation",mode==3?gen+77:gen);
+            if(mode==0||mode==3)o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            else if(mode==2)o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+        });
+    };
+    auto addC1=[&](MixerFixture& t,const char* reference){
+        return libAction(t,"add",[&](juce::DynamicObject& o){
+            o.setProperty("reference",juce::String(reference));
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedGainEffectPlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedGainEffectPlugin::identity.uniqueId));
+        });
+    };
+    auto chainOf=[&](MixerFixture& t){return t.snapshot().getProperty("hostedEffectChain",{});};
+    auto placements=[&](MixerFixture& t){
+        juce::Array<juce::var> result;
+        const auto chain=chainOf(t);
+        if(const auto* array=chain.getProperty("placements",{}).getArray())result=*array;
+        return result;
+    };
+    auto setState=[&](MixerFixture& t,std::int64_t id,float left,float right){
+        return hostedAction(t,"setState",[&](juce::DynamicObject& o){
+            o.setProperty("placementId",static_cast<juce::int64>(id));
+            o.setProperty("state",gainBase64(left,right));
+        });
+    };
+    auto stateOf=[&](MixerFixture& t,std::int64_t id){
+        const auto reply=hostedAction(t,"get",[&](juce::DynamicObject& o){
+            o.setProperty("placementId",static_cast<juce::int64>(id));
+        },false);
+        return reply.getProperty("hostedEffect",{}).getProperty("state",{}).toString();
+    };
+    auto configureCompressor=[&](MixerFixture& t,int slot){
+        return t.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+            o.setProperty("slot",slot);
+            o.setProperty("generation",static_cast<int>(t.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","native:compressor");
+            o.setProperty("enabled",true);
+            auto* values=new juce::DynamicObject();
+            values->setProperty("threshold",-10.0);values->setProperty("ratio",20.0);
+            values->setProperty("knee",0.0);
+            o.setProperty("parameters",juce::var(values));
+        });
+    };
+    auto addEffectResult=addC1(f,"C1");
+    hostedCheck(static_cast<bool>(addEffectResult.getProperty("ok",{})),
+        addEffectResult.getProperty("error",{}).toString().toRawUTF8());
+    const auto libraryKey=static_cast<std::uint64_t>(static_cast<juce::int64>(addEffectResult.getProperty("key",{})));
+    hostedCheck(gainCreated.load()==0&&gainLive.load()==0,"chain library add creates no instance");
+    const auto mixerBefore= juce::JSON::toString(f.snapshot().getProperty("mixer",{}));
+    const auto chainBefore= juce::JSON::toString(chainOf(f));
+    auto rejectChain=[&](const juce::String& order,int mode,const char* needle,const char* why){
+        const auto reply=chainEdit(f,order,mode);
+        hostedCheck(!static_cast<bool>(reply.getProperty("ok",true))
+            &&reply.getProperty("error",{}).toString().containsIgnoreCase(needle),why);
+        hostedCheck(gainCreated.load()==0&&gainLive.load()==0,
+            "rejected chain edit loads no hosted effect");
+        hostedCheck(juce::JSON::toString(f.snapshot().getProperty("mixer",{}))==mixerBefore
+            &&juce::JSON::toString(chainOf(f))==chainBefore,
+            "rejected chain edit leaves native and hosted chains unchanged");
+    };
+    rejectChain("Q[C1",0,"unclosed","malformed bracket chain rejected");
+    rejectChain("[NOPE]",0,"Unknown","unknown bracket alias rejected");
+    rejectChain("[C1]",1,"expiration","hosted bracket chain requires expiry envelope");
+    rejectChain("[C1]",2,"expired","expired bracket chain rejected");
+    rejectChain("[C1]",3,"generation","stale-generation bracket chain rejected");
+    rejectChain("Q[C1]QQQQ",0,"four","over-capacity bracket native chain rejected");
+    auto okChain=chainEdit(f,"Q[C1]C[C1]",0);
+    hostedCheck(static_cast<bool>(okChain.getProperty("ok",{})),
+        okChain.getProperty("error",{}).toString().toRawUTF8());
+    hostedCheck(gainCreated.load()==2&&gainLive.load()==2,
+        "duplicate occurrences create independent hosted instances");
+    auto chain=chainOf(f);
+    hostedCheck(static_cast<int>(chain.getProperty("count",{}))==2
+        &&chain.getProperty("order",{}).toString()=="Q[C1]C[C1]",
+        "duplicate chain order and placement count persisted");
+    auto hostList=placements(f);
+    hostedCheck(hostList.size()==2,
+        "duplicate chain exposes two placements");
+    const std::int64_t idA=static_cast<juce::int64>(hostList[0].getProperty("placementId",{}));
+    const std::int64_t idB=static_cast<juce::int64>(hostList[1].getProperty("placementId",{}));
+    hostedCheck(idA>0&&idB>0&&idA!=idB,"duplicate occurrences have distinct durable placement IDs");
+    hostedCheck(hostList[0].getProperty("status",{}).toString()=="ready"
+        &&hostList[1].getProperty("status",{}).toString()=="ready"
+        &&!static_cast<bool>(hostList[0].getProperty("bypass",true))
+        &&!static_cast<bool>(hostList[1].getProperty("bypass",true)),
+        "duplicate hosted placements start independent and ready");
+    auto driveReply=configureCompressor(f,1);
+    hostedCheck(static_cast<bool>(driveReply.getProperty("ok",{})),
+        driveReply.getProperty("error",{}).toString().toRawUTF8());
+    auto setA=setState(f,idA,2.0f,2.0f);
+    auto setB=setState(f,idB,0.25f,0.25f);
+    hostedCheck(static_cast<bool>(setA.getProperty("ok",{}))&&static_cast<bool>(setB.getProperty("ok",{})),
+        "per-placement opaque states accepted");
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(stateOf(f,idA)==gainBase64(2.0f,2.0f)
+        &&stateOf(f,idB)==gainBase64(0.25f,0.25f),
+        "duplicate placements retain independent opaque state");
+    const float orderedLeft=f.audio.getSample(0,block-1),orderedRight=f.audio.getSample(1,block-1);
+    hostedCheck(std::isfinite(orderedLeft)&&std::isfinite(orderedRight)
+        &&(std::abs(orderedLeft)>1e-5f||std::abs(orderedRight)>1e-5f),
+        "duplicate hosted chain produces nonzero PCM");
+    // Bypass preserves state and is independently per placement.
+    const auto bypassA=hostedAction(f,"bypass",[&](juce::DynamicObject& o){
+        o.setProperty("placementId",static_cast<juce::int64>(idA));o.setProperty("bypass",true);
+    });
+    hostedCheck(static_cast<bool>(bypassA.getProperty("ok",{})),"per-placement bypass accepted");
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(stateOf(f,idA)==gainBase64(2.0f,2.0f)
+        &&stateOf(f,idB)==gainBase64(0.25f,0.25f),
+        "bypass preserves per-placement opaque state");
+    auto bypassState=placements(f);
+    hostedCheck(bypassState.size()==2
+        &&static_cast<bool>(bypassState[0].getProperty("bypass",{}))
+        &&!static_cast<bool>(bypassState[1].getProperty("bypass",{})),
+        "bypass targets one duplicate independently");
+    const float bypassedLeft=f.audio.getSample(0,block-1);
+    hostedCheck(std::abs(bypassedLeft-orderedLeft)>1e-5f,
+        "bypass changes processed PCM of only the targeted duplicate");
+    hostedCheck(static_cast<bool>(hostedAction(f,"bypass",[&](juce::DynamicObject& o){
+        o.setProperty("placementId",static_cast<juce::int64>(idA));o.setProperty("bypass",false);
+    }).getProperty("ok",{})),"per-placement unbypass accepted");
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(std::abs(f.audio.getSample(0,block-1)-orderedLeft)<1e-5f
+        &&std::abs(f.audio.getSample(1,block-1)-orderedRight)<1e-5f,
+        "unbypass resumes state-preserving processed audio");
+    // Reorder preserves both durable IDs and their independent state.
+    auto reorder=chainEdit(f,"C[C1][C1]",0);
+    hostedCheck(static_cast<bool>(reorder.getProperty("ok",{})),
+        reorder.getProperty("error",{}).toString().toRawUTF8());
+    f.pump(8192,0.8f,-0.4f);
+    chain=chainOf(f);
+    hostedCheck(chain.getProperty("order",{}).toString()=="C[C1][C1]"
+        &&stateOf(f,idA)==gainBase64(2.0f,2.0f)
+        &&stateOf(f,idB)==gainBase64(0.25f,0.25f),
+        "reordering duplicate placements keeps IDs and independent state");
+    auto reordered=placements(f);
+    hostedCheck(reordered.size()==2
+        &&static_cast<juce::int64>(reordered[0].getProperty("placementId",{}))==idA
+        &&static_cast<juce::int64>(reordered[1].getProperty("placementId",{}))==idB,
+        "duplicate placement order and IDs preserved across reorder");
+    const float reorderedLeft=f.audio.getSample(0,block-1);
+    hostedCheck(std::abs(reorderedLeft-orderedLeft)>1e-5f,
+        "native/hosted placement order changes actual processed WET PCM");
+    // Duplicate removal retires only the removed instance and preserves the retained ID.
+    const int destroyedBeforeRemoval=gainDestroyed.load();
+    auto removeOne=chainEdit(f,"C[C1]",0);
+    hostedCheck(static_cast<bool>(removeOne.getProperty("ok",{})),
+        removeOne.getProperty("error",{}).toString().toRawUTF8());
+    f.pump(8192,0.8f,-0.4f);
+    (void)f.snapshot();
+    auto remaining=placements(f);
+    hostedCheck(remaining.size()==1
+        &&static_cast<juce::int64>(remaining[0].getProperty("placementId",{}))==idA
+        &&stateOf(f,idA)==gainBase64(2.0f,2.0f),
+        "removing one duplicate keeps the retained placement ID/state");
+    hostedCheck(gainLive.load()==1&&gainDestroyed.load()>destroyedBeforeRemoval,
+        "removed duplicate instance is retired off audio");
+    auto readd=chainEdit(f,"C[C1][C1]",0);
+    hostedCheck(static_cast<bool>(readd.getProperty("ok",{})),
+        readd.getProperty("error",{}).toString().toRawUTF8());
+    f.pump(8192,0.8f,-0.4f);
+    auto readded=placements(f);
+    hostedCheck(readded.size()==2
+        &&static_cast<juce::int64>(readded[0].getProperty("placementId",{}))==idA,
+        "retained duplicate keeps its ID after reinsertion");
+    const std::int64_t idC=static_cast<juce::int64>(readded[1].getProperty("placementId",{}));
+    hostedCheck(idC>idB&&idC!=idA&&idC!=idB,"new duplicate placement allocates a fresh durable ID");
+    hostedCheck(stateOf(f,idA)==gainBase64(2.0f,2.0f),
+        "reinserted chain preserves retained state and new instance independence");
+    // Save presets with order, bindings and opaque state.
+    auto saveFull=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","savePreset");o.setProperty("inputId",0);
+        o.setProperty("name","Hosted Full");o.setProperty("generation",
+            static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    hostedCheck(static_cast<bool>(saveFull.getProperty("ok",{})),"hosted full preset saved");
+    const int fullPresetId=static_cast<int>(saveFull.getProperty("preset",{}).getProperty("id",{}));
+    hostedCheck(static_cast<bool>(saveFull.getProperty("preset",{}).getProperty("hosted",{}))
+        &&static_cast<int>(saveFull.getProperty("preset",{}).getProperty("hostedCount",{}))==2,
+        "full preset records hosted chain metadata");
+    auto saveChain=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","saveChainPreset");
+        o.setProperty("target","input");o.setProperty("inputId",0);o.setProperty("name","Hosted Order");
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    hostedCheck(static_cast<bool>(saveChain.getProperty("ok",{})),"hosted chain preset saved");
+    hostedCheck(saveChain.getProperty("chainPreset",{}).getProperty("order",{}).toString()=="C[C1][C1]"
+        &&static_cast<bool>(saveChain.getProperty("chainPreset",{}).getProperty("hosted",{})),
+        "chain preset stores bracket order and bindings");
+    const int chainPresetId=static_cast<int>(saveChain.getProperty("chainPreset",{}).getProperty("id",{}));
+    // Rename keeps existing bindings, IDs and opaque state.
+    auto rename=libAction(f,"rename",[&](juce::DynamicObject& o){
+        o.setProperty("key",static_cast<juce::int64>(libraryKey));o.setProperty("reference","K1");
+    });
+    hostedCheck(static_cast<bool>(rename.getProperty("ok",{})),"rename hosted library reference");
+    chain=chainOf(f);
+    hostedCheck(chain.getProperty("order",{}).toString()=="C[K1][K1]"
+        &&stateOf(f,idA)==gainBase64(2.0f,2.0f)
+        &&stateOf(f,idC)==gainBase64(0.5f,0.5f),
+        "rename updates display alias while preserving bindings and opaque state");
+    // Removing hosted placements then recalling chain/full presets restores order/bindings/state.
+    hostedCheck(static_cast<bool>(chainEdit(f,"C",0).getProperty("ok",{})),
+        "native-only chain edit clears hosted placements");
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(static_cast<int>(chainOf(f).getProperty("count",{}))==0,
+        "native-only chain has no hosted placements");
+    const auto applyChainNoEnvelope=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyUserChainPreset");
+        o.setProperty("inputId",0);o.setProperty("presetId",chainPresetId);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    hostedCheck(!static_cast<bool>(applyChainNoEnvelope.getProperty("ok",true)),
+        "hosted chain preset recall requires expiry envelope");
+    const auto applyChain=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyUserChainPreset");
+        o.setProperty("inputId",0);o.setProperty("presetId",chainPresetId);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+    });
+    hostedCheck(static_cast<bool>(applyChain.getProperty("ok",{})),
+        applyChain.getProperty("error",{}).toString().toRawUTF8());
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(chainOf(f).getProperty("order",{}).toString()=="C[K1][K1]"
+        &&static_cast<int>(chainOf(f).getProperty("count",{}))==2,
+        "chain preset recall restores order and library-key bindings after rename");
+    const auto chainPlacements=placements(f);
+    hostedCheck(chainPlacements.size()==2,"chain preset recall creates two placements");
+    const std::int64_t chainIdA=static_cast<juce::int64>(chainPlacements[0].getProperty("placementId",{}));
+    const std::int64_t chainIdB=static_cast<juce::int64>(chainPlacements[1].getProperty("placementId",{}));
+    hostedCheck(chainIdA>idC&&chainIdB>idC&&chainIdA!=chainIdB,
+        "chain preset recall allocates fresh durable placement IDs");
+    hostedCheck(stateOf(f,chainIdA)==gainBase64(0.5f,0.5f)
+        &&stateOf(f,chainIdB)==gainBase64(0.5f,0.5f),
+        "order-only chain preset recall keeps default independent instances");
+    auto applyFullMissingEnvelope=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyPreset");o.setProperty("inputId",0);
+        o.setProperty("presetId",fullPresetId);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    hostedCheck(!static_cast<bool>(applyFullMissingEnvelope.getProperty("ok",true)),
+        "hosted full preset recall requires expiry envelope");
+    auto applyFull=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyPreset");o.setProperty("inputId",0);
+        o.setProperty("presetId",fullPresetId);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+    });
+    hostedCheck(static_cast<bool>(applyFull.getProperty("ok",{})),
+        applyFull.getProperty("error",{}).toString().toRawUTF8());
+    f.pump(8192,0.8f,-0.4f);
+    hostedCheck(chainOf(f).getProperty("order",{}).toString()=="C[K1][K1]"
+        &&static_cast<int>(chainOf(f).getProperty("count",{}))==2,
+        "full preset recall restores hosted order and library-key bindings");
+    {
+        const auto restored=placements(f);
+        hostedCheck(restored.size()==2,"full preset recall restores two hosted placements");
+        const std::int64_t fullIdA=static_cast<juce::int64>(restored[0].getProperty("placementId",{}));
+        const std::int64_t fullIdB=static_cast<juce::int64>(restored[1].getProperty("placementId",{}));
+        hostedCheck(fullIdA>chainIdB&&fullIdB>fullIdA,
+            "full preset recall allocates fresh durable IDs");
+        hostedCheck(stateOf(f,fullIdA)==gainBase64(2.0f,2.0f)
+            &&stateOf(f,fullIdB)==gainBase64(0.5f,0.5f),
+            "full preset recall restores per-placement opaque state");
+        const auto fullSnapshot=f.snapshot();
+        hostedCheck(fullSnapshot.getProperty("hostedEffectChain",{}).getProperty("count",{}).isInt()
+            &&static_cast<int>(fullSnapshot.getProperty("hostedEffectChain",{}).getProperty("count",{}))==2,
+            "hosted chain snapshot reports restored placements");
+    }
+    f.pump(8192,0.8f,-0.4f);
+    const float fullPcmLeft=f.audio.getSample(0,block-1);
+    const float fullPcmRight=f.audio.getSample(1,block-1);
+    // DRY/WET taps and fader/pan ordering with multiple hosted placements.
+    {
+        const auto path=f.historyRoot.getChildFile("hosted-chain-take.wav");
+        const auto run=runProcessorMaster(f,512,0.8f,-0.4f,path);
+        hostedCheck(run.takeLeft.size()==512&&run.monitorLeft.size()==512,
+            "multi hosted chain master take captured");
+        auto decodeStem=[&](const juce::File& file){
+            const auto bytes=readMasterFile(file);
+            aion::WavData data;
+            masterCheck(aion::decodeWavProjectFloat32(
+                std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+                48000.0,512u,data)==aion::WavDecodeStatus::ok,"multi hosted chain stem decode");
+            return data;
+        };
+        const auto dry=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-dry.wav"));
+        const auto wet=decodeStem(path.getParentDirectory().getChildFile(
+            path.getFileNameWithoutExtension()+".input0-wet.wav"));
+        hostedCheck(dry.left.size()==512&&wet.left.size()==512,"multi hosted chain stems sized");
+        double energy=0;
+        for(int i=0;i<512;++i){
+            const auto index=static_cast<std::size_t>(i);
+            hostedCheck(std::abs(dry.left[index]-0.8f)<1e-6f
+                &&std::abs(dry.right[index]+0.4f)<1e-6f,
+                "multi hosted chain DRY stays unprocessed raw input");
+            hostedCheck(std::abs(wet.left[index]*0.5f-run.takeLeft[index])<1e-5f
+                &&std::abs(wet.right[index]*0.5f-run.takeRight[index])<1e-5f,
+                "multi hosted chain WET applies before fader/pan/master");
+            energy+=std::abs(static_cast<double>(wet.left[index]))
+                +std::abs(static_cast<double>(wet.right[index]));
+        }
+        hostedCheck(energy>1e-3,"multi hosted chain WET contains processed signal");
+    }
+    // Exact native/hosted order proof at 64/128 using a nonlinear native stage.
+    {
+        auto makeOrderFixture=[&](const juce::String& order,float fader,float inputL,float inputR,bool addHosted){
+            auto fixture=std::make_unique<MixerFixture>(block);
+            installGainFactory(*fixture->p);
+            fixture->setParameter("masterGain",1.0);
+            fixture->setParameter("inputMonitor",1.0);
+            const auto strip=fixture->mixerSet([&](juce::DynamicObject& o){
+                o.setProperty("trim",0.5);o.setProperty("fader",fader);o.setProperty("pan",5.0);
+                o.setProperty("mute",false);o.setProperty("solo",false);
+            });
+            hostedCheck(static_cast<bool>(strip.getProperty("ok",{})),"order fixture strip");
+            fixture->pump(block,0,0);
+            if(addHosted){
+                const auto added=addC1(*fixture,"C1");
+                hostedCheck(static_cast<bool>(added.getProperty("ok",{})),
+                    added.getProperty("error",{}).toString().toRawUTF8());
+            }
+            const auto chained=chainEdit(*fixture,order,0);
+            hostedCheck(static_cast<bool>(chained.getProperty("ok",{})),
+                chained.getProperty("error",{}).toString().toRawUTF8());
+            hostedCheck(static_cast<bool>(configureCompressor(*fixture,0).getProperty("ok",{})),
+                "order fixture compressor admitted");
+            if(addHosted){
+                const auto list=placements(*fixture);
+                hostedCheck(list.size()==1,"order fixture one hosted placement");
+                const std::int64_t id=static_cast<juce::int64>(list[0].getProperty("placementId",{}));
+                hostedCheck(static_cast<bool>(setState(*fixture,id,2.0f,2.0f).getProperty("ok",{})),
+                    "order fixture hosted gain state admitted");
+            }
+            fixture->pump(8192,inputL,inputR);
+            return fixture;
+        };
+        // Hosted gain before native compressor equals native-only compression of 2x input.
+        auto before=makeOrderFixture("[C1]C",0.5f,0.8f,-0.4f,true);
+        auto beforeRef=makeOrderFixture("C",0.5f,1.6f,-0.8f,false);
+        hostedCheck(std::abs(before->audio.getSample(0,block-1)-beforeRef->audio.getSample(0,block-1))<1e-5f
+            &&std::abs(before->audio.getSample(1,block-1)-beforeRef->audio.getSample(1,block-1))<1e-5f,
+            "hosted placement before native effect matches pre-gained native reference");
+        // Hosted gain after native compressor equals native-only compression then fader x2.
+        auto after=makeOrderFixture("C[C1]",0.5f,0.8f,-0.4f,true);
+        auto afterRef=makeOrderFixture("C",1.0f,0.8f,-0.4f,false);
+        hostedCheck(std::abs(after->audio.getSample(0,block-1)-afterRef->audio.getSample(0,block-1))<1e-5f
+            &&std::abs(after->audio.getSample(1,block-1)-afterRef->audio.getSample(1,block-1))<1e-5f,
+            "hosted placement after native effect matches post-native reference");
+        hostedCheck(std::abs(before->audio.getSample(0,block-1)-after->audio.getSample(0,block-1))>1e-4f,
+            "hosted placement position around the native effect is audible in PCM");
+    }
+    // Callback ownership: active multi-placement chain allocates/frees nothing.
+    {
+        const auto before=operations;watching=true;
+        f.process(0.8f,-0.4f);
+        watching=false;
+        hostedCheck(operations==before,"multi hosted chain callback zero allocation/free");
+    }
+    // Exact host-state persistence, missing-plugin retention and recovery.
+    juce::MemoryBlock savedState;
+    f.p->getStateInformation(savedState);
+    auto savedXml=f.p->getXmlFromBinary(savedState.getData(),static_cast<int>(savedState.getSize()));
+    masterCheck(savedXml!=nullptr,"hosted chain saved XML");
+    auto* savedChainXml=savedXml?savedXml->getChildByName("HostedEffectChain"):nullptr;
+    auto* savedMixerXml=savedXml?savedXml->getChildByName("MixerState"):nullptr;
+    auto* savedLibraryXml=savedMixerXml?savedMixerXml->getChildByName("InputFxLibrary"):nullptr;
+    masterCheck(savedChainXml!=nullptr&&savedChainXml->getIntAttribute("version")==1
+        &&savedMixerXml->getIntAttribute("version")==3
+        &&savedLibraryXml!=nullptr&&savedLibraryXml->getStringAttribute("version")=="3",
+        "hosted chain persists ordered state with legacy mixer/library versions upgraded");
+    auto savedPlacements=placements(f);
+    const std::int64_t savedFirstId=static_cast<juce::int64>(savedPlacements[0].getProperty("placementId",{}));
+    const std::int64_t savedSecondId=static_cast<juce::int64>(savedPlacements[1].getProperty("placementId",{}));
+    {
+        MixerFixture missing(block);
+        missing.p->setStateInformation(savedState.getData(),static_cast<int>(savedState.getSize()));
+        missing.pump(8192,0.8f,-0.4f);
+        const auto missingChain=chainOf(missing);
+        hostedCheck(missingChain.getProperty("order",{}).toString()=="C[K1][K1]"
+            &&static_cast<int>(missingChain.getProperty("count",{}))==2,
+            "missing-plugin restore retains chain order/count");
+        const auto missingList=placements(missing);
+        hostedCheck(missingList.size()==2
+            &&static_cast<juce::int64>(missingList[0].getProperty("placementId",{}))==savedFirstId
+            &&static_cast<juce::int64>(missingList[1].getProperty("placementId",{}))==savedSecondId
+            &&missingList[0].getProperty("status",{}).toString()=="missing"
+            &&missingList[1].getProperty("status",{}).toString()=="missing"
+            &&stateOf(missing,savedFirstId)==gainBase64(2.0f,2.0f)
+            &&stateOf(missing,savedSecondId)==gainBase64(0.5f,0.5f),
+            "missing-plugin restore retains durable IDs, order and opaque state");
+        // Native-only reference: missing hosted slots are transparent on WET.
+        MixerFixture nativeOnly(block);
+        installGainFactory(*nativeOnly.p);
+        nativeOnly.setParameter("masterGain",1.0);
+        nativeOnly.setParameter("inputMonitor",1.0);
+        setStrip(nativeOnly);
+        hostedCheck(static_cast<bool>(chainEdit(nativeOnly,"C",0).getProperty("ok",{})),
+            "native-only reference chain admitted");
+        hostedCheck(static_cast<bool>(configureCompressor(nativeOnly,0).getProperty("ok",{})),
+            "native-only reference compressor admitted");
+        nativeOnly.pump(8192,0.8f,-0.4f);
+        hostedCheck(std::abs(missing.audio.getSample(0,block-1)-nativeOnly.audio.getSample(0,block-1))<1e-5f
+            &&std::abs(missing.audio.getSample(1,block-1)-nativeOnly.audio.getSample(1,block-1))<1e-5f,
+            "missing hosted placements leave the native/DRY-direct WET path unchanged");
+        installGainFactory(*missing.p);
+        missing.p->setStateInformation(savedState.getData(),static_cast<int>(savedState.getSize()));
+        missing.pump(8192,0.8f,-0.4f);
+        const auto readyList=placements(missing);
+        hostedCheck(readyList.size()==2
+            &&readyList[0].getProperty("status",{}).toString()=="ready"
+            &&readyList[1].getProperty("status",{}).toString()=="ready"
+            &&std::abs(missing.audio.getSample(0,block-1)-fullPcmLeft)<1e-5f
+            &&std::abs(missing.audio.getSample(1,block-1)-fullPcmRight)<1e-5f,
+            "missing hosted placements recover with exact state/audio when available");
+    }
+    // Project archive open restores durable IDs, order, bindings and opaque state.
+    const auto chainProjectRoot=f.historyRoot.getChildFile("hosted-chain-project");
+    masterCheck(chainProjectRoot.createDirectory().wasOk(),"hosted chain project dir");
+    const auto chainArchive=chainProjectRoot.getChildFile("hosted-chain.aionp");
+    {
+        const auto& projectRoot=chainProjectRoot;
+        const auto& archive=chainArchive;
+        auto save=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","project");o.setProperty("action","save");
+            o.setProperty("path",archive.getFullPathName());
+            o.setProperty("overwrite",false);o.setProperty("projectName","Hosted Chain Project");
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(save.getProperty("ok",{})),
+            save.getProperty("error",{}).toString().toRawUTF8());
+        const auto saveWanted=static_cast<int>(save.getProperty("requestId",{}));
+        auto snapshot=f.snapshot();
+        for(unsigned n=0;n<20000;++n){
+            f.p->processBlock(f.flush,f.midi);f.midi.clear();
+            snapshot=f.snapshot();
+            if(static_cast<int>(snapshot.getProperty("projectSaveRequest",{}))==saveWanted
+                &&!static_cast<bool>(snapshot.getProperty("projectSaveBusy",true)))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(snapshot.getProperty("projectSaveState",{}).toString()=="saved",
+            "hosted chain project archive saved");
+        auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+            projectRoot.getChildFile("chain-restore-recent.json"),
+            projectRoot.getChildFile("chain-restore-recovery"));
+        restored->setPlayConfigDetails(2,2,48000,block);
+        restored->prepareToPlay(48000,block);
+        installGainFactory(*restored);
+        juce::AudioBuffer<float> pcm(2,block);juce::MidiBuffer midi;
+        auto pumpProcessor=[&](float left,float right){
+            for(int i=0;i<block;++i){pcm.setSample(0,i,left);pcm.setSample(1,i,right);}
+            restored->processBlock(pcm,midi);midi.clear();
+        };
+        for(int n=0;n<80;++n)pumpProcessor(0.8f,-0.4f);
+        auto openRequest=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+        openRequest.getDynamicObject()->setProperty("path",archive.getFullPathName());
+        const auto reply=restored->request({openRequest});
+        const int wanted=static_cast<int>(reply.getProperty("requestId",{}));
+        juce::var opened;
+        for(unsigned n=0;n<20000;++n){
+            pumpProcessor(0.8f,-0.4f);
+            opened=restored->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            if(static_cast<int>(opened.getProperty("projectOpenRequest",{}))==wanted
+                &&!static_cast<bool>(opened.getProperty("projectOpenBusy",true)))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(opened.getProperty("projectOpenState",{}).toString()=="opened",
+            (juce::String("hosted chain project open: ")
+                +opened.getProperty("projectOpenStatus",{}).toString()).toRawUTF8());
+        const auto openedChain=opened.getProperty("hostedEffectChain",{});
+        hostedCheck(openedChain.getProperty("order",{}).toString()=="C[K1][K1]"
+            &&static_cast<int>(openedChain.getProperty("count",{}))==2,
+            "project open restores hosted chain order/count");
+        const auto openedPlacements=openedChain.getProperty("placements",{}).getArray();
+        hostedCheck(openedPlacements&&openedPlacements->size()==2
+            &&openedPlacements->getUnchecked(0).getProperty("status",{}).toString()=="ready"
+            &&openedPlacements->getUnchecked(1).getProperty("status",{}).toString()=="ready"
+            &&static_cast<juce::int64>(openedPlacements->getUnchecked(0).getProperty("placementId",{}))==savedFirstId
+            &&static_cast<juce::int64>(openedPlacements->getUnchecked(1).getProperty("placementId",{}))==savedSecondId,
+            "project open preserves durable placement IDs and ready status");
+        for(int n=0;n<16384/block;++n)pumpProcessor(0.8f,-0.4f);
+        hostedCheck(std::abs(pcm.getSample(0,block-1)-fullPcmLeft)<1e-4f
+            &&std::abs(pcm.getSample(1,block-1)-fullPcmRight)<1e-4f,
+            "project open restores hosted chain opaque state audio");
+        restored.reset();
+    }
+    // Failed configureMixer rollback keeps an earlier accepted, not-yet-adopted
+    // pending runtime instead of deleting it with the refused newer epoch.
+    {
+        MixerFixture rollback(block);
+        installGainFactory(*rollback.p);
+        rollback.setParameter("masterGain",1.0);
+        rollback.setParameter("inputMonitor",1.0);
+        setStrip(rollback);
+        rollback.pump(8192,0.0f,0.0f);
+        const auto added=addC1(rollback,"R1");
+        hostedCheck(static_cast<bool>(added.getProperty("ok",{})),
+            added.getProperty("error",{}).toString().toRawUTF8());
+        const auto committed=chainEdit(rollback,"[R1]",0);
+        hostedCheck(static_cast<bool>(committed.getProperty("ok",{})),
+            committed.getProperty("error",{}).toString().toRawUTF8());
+        rollback.p->injectNextHostedChainConfigureFailureForTest();
+        const auto refused=chainEdit(rollback,"C",0);
+        hostedCheck(!static_cast<bool>(refused.getProperty("ok",true))
+            &&refused.getProperty("error",{}).toString().containsIgnoreCase("configuration"),
+            "injected configureMixer refusal rejects the newer hosted chain epoch");
+        hostedCheck(chainOf(rollback).getProperty("order",{}).toString()=="[R1]"
+            &&static_cast<int>(chainOf(rollback).getProperty("count",{}))==1,
+            "failed configure rollback preserves the accepted hosted chain metadata");
+        rollback.pump(8192,0.8f,-0.4f);
+        const float left=rollback.audio.getSample(0,block-1);
+        const float right=rollback.audio.getSample(1,block-1);
+        hostedCheck(std::abs(left-0.1f)<1e-4f&&std::abs(right+0.05f)<1e-4f,
+            "failed configure rollback preserves the earlier accepted pending hosted runtime audio");
+    }
+    // Project-open abort after effect publication rolls back only the staged
+    // publication and keeps the earlier accepted pending runtime alive.
+    {
+        MixerFixture aborted(block);
+        installGainFactory(*aborted.p);
+        aborted.setParameter("masterGain",1.0);
+        aborted.setParameter("inputMonitor",1.0);
+        setStrip(aborted);
+        aborted.pump(8192,0.0f,0.0f);
+        AionHostedInstrumentTestAccess::setHostedChainEpochCounter(*aborted.p,50);
+        hostedCheck(AionHostedInstrumentTestAccess::publishPendingRuntime(*aborted.p,
+            HostedGainEffectPlugin::identity,50),
+            "project abort fixture has an earlier accepted pending runtime");
+        aborted.p->injectProjectOpenFailureForTest(
+            AionProcessor::ProjectOpenInjectedFailure::publication);
+        auto openRequest=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+        openRequest.getDynamicObject()->setProperty("path",chainArchive.getFullPathName());
+        const auto reply=aborted.p->request({openRequest});
+        const int wanted=static_cast<int>(reply.getProperty("requestId",{}));
+        juce::var opened;
+        for(unsigned n=0;n<20000;++n){
+            aborted.p->processBlock(aborted.flush,aborted.midi);aborted.midi.clear();
+            opened=aborted.snapshot();
+            if(static_cast<int>(opened.getProperty("projectOpenRequest",{}))==wanted
+                &&!static_cast<bool>(opened.getProperty("projectOpenBusy",true)))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        hostedCheck(opened.getProperty("projectOpenState",{}).toString()=="failed"
+            &&opened.getProperty("projectOpenStatus",{}).toString().containsIgnoreCase("publication"),
+            "project abort fixture reaches the injected post-publication failure");
+        hostedCheck(AionHostedInstrumentTestAccess::slotHasPendingEpoch(*aborted.p,0,50),
+            "project abort rollback preserves the earlier accepted pending runtime");
+    }
+    // Hosted-state publication failure rolls back staged restorations without
+    // discarding the earlier accepted pending runtime.
+    {
+        MixerFixture stateRollback(block);
+        installGainFactory(*stateRollback.p);
+        stateRollback.pump(block,0.0f,0.0f);
+        AionHostedInstrumentTestAccess::setHostedChainEpochCounter(*stateRollback.p,60);
+        hostedCheck(AionHostedInstrumentTestAccess::publishPendingRuntime(*stateRollback.p,
+            HostedGainEffectPlugin::identity,60),
+            "state rollback fixture has an earlier accepted pending runtime");
+        stateRollback.p->injectNextHostedStatePublicationFailureForTest();
+        stateRollback.p->setStateInformation(savedState.getData(),static_cast<int>(savedState.getSize()));
+        hostedCheck(AionHostedInstrumentTestAccess::slotHasPendingEpoch(*stateRollback.p,0,60),
+            "failed hosted state publication preserves the earlier accepted pending runtime");
+        hostedCheck(chainOf(stateRollback).getProperty("order",{}).toString().isEmpty(),
+            "failed hosted state publication leaves live hosted chain metadata unchanged");
+    }
+    // Clearing a native slot while a hosted chain remains ordered keeps draining
+    // the native tail instead of freezing its runtime state.
+    {
+        MixerFixture tailFixture(block);
+        installGainFactory(*tailFixture.p);
+        tailFixture.setParameter("masterGain",1.0);
+        tailFixture.setParameter("inputMonitor",1.0);
+        const auto stripReply=tailFixture.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",1.0);o.setProperty("fader",1.0);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(stripReply.getProperty("ok",{})),"tail fixture strip settings");
+        tailFixture.pump(block,0.0f,0.0f);
+        const auto delayReply=tailFixture.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+            o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(tailFixture.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","native:delay");o.setProperty("enabled",true);
+            auto* values=new juce::DynamicObject();
+            values->setProperty("time",0.01);values->setProperty("repetitions",4);
+            values->setProperty("damp",20000.0);values->setProperty("mix",1.0);
+            values->setProperty("panSpeed",0.0);values->setProperty("panDepth",0.0);
+            values->setProperty("sync",0.0);
+            o.setProperty("parameters",juce::var(values));
+        });
+        hostedCheck(static_cast<bool>(delayReply.getProperty("ok",{})),
+            delayReply.getProperty("error",{}).toString().toRawUTF8());
+        const auto addTail=addC1(tailFixture,"T1");
+        hostedCheck(static_cast<bool>(addTail.getProperty("ok",{})),
+            addTail.getProperty("error",{}).toString().toRawUTF8());
+        const auto tailChain=chainEdit(tailFixture,"D[T1]",0);
+        hostedCheck(static_cast<bool>(tailChain.getProperty("ok",{})),
+            tailChain.getProperty("error",{}).toString().toRawUTF8());
+        tailFixture.pump(8192,0.0f,0.0f);
+        const auto tailPlacements=placements(tailFixture);
+        hostedCheck(tailPlacements.size()==1,"tail fixture hosted placement created");
+        const std::int64_t tailId=static_cast<juce::int64>(tailPlacements[0].getProperty("placementId",{}));
+        hostedCheck(static_cast<bool>(setState(tailFixture,tailId,1.0f,1.0f).getProperty("ok",{})),
+            "tail fixture hosted gain state admitted");
+        tailFixture.pump(8192,0.0f,0.0f);
+        tailFixture.process(1.0f,1.0f);
+        const auto clearDelay=tailFixture.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+            o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(tailFixture.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","empty");
+        });
+        hostedCheck(static_cast<bool>(clearDelay.getProperty("ok",{})),
+            clearDelay.getProperty("error",{}).toString().toRawUTF8());
+        float maxTail=0.0f,lastTail=0.0f;
+        bool sawTail=false;
+        const int totalFrames=8192;
+        for(int n=0;n<totalFrames;n+=block){
+            tailFixture.process(0.0f,0.0f);
+            for(int i=0;i<block;++i){
+                const float value=std::abs(tailFixture.audio.getSample(0,i));
+                if(value>1e-5f)sawTail=true;
+                maxTail=std::max(maxTail,value);
+                if(n>=totalFrames-block*2)lastTail=std::max(lastTail,value);
+            }
+        }
+        hostedCheck(sawTail&&maxTail>1e-4f,
+            "clearing a native delay while hosted chain stays ordered keeps its tail audible");
+        hostedCheck(lastTail<1e-4f&&std::isfinite(maxTail),
+            "cleared native delay tail settles instead of freezing or leaking");
+        tailFixture.pump(4096,0.0f,0.0f);
+        const auto reverbReply=tailFixture.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+            o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(tailFixture.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","native:reverb");o.setProperty("enabled",true);
+            auto* values=new juce::DynamicObject();
+            values->setProperty("volume",1.0);values->setProperty("mix",1.0);
+            values->setProperty("duration",0.1);values->setProperty("decay",0.1);
+            values->setProperty("damp",20000.0);values->setProperty("predelay",0.0);
+            o.setProperty("parameters",juce::var(values));
+        });
+        hostedCheck(static_cast<bool>(reverbReply.getProperty("ok",{})),
+            reverbReply.getProperty("error",{}).toString().toRawUTF8());
+        tailFixture.pump(2048,0.0f,0.0f);
+        tailFixture.process(1.0f,1.0f);
+        const auto clearReverb=tailFixture.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+            o.setProperty("slot",0);
+            o.setProperty("generation",static_cast<int>(tailFixture.snapshot().getProperty("generation",{})));
+            o.setProperty("backend","empty");
+        });
+        hostedCheck(static_cast<bool>(clearReverb.getProperty("ok",{})),
+            clearReverb.getProperty("error",{}).toString().toRawUTF8());
+        float reverbTail=0.0f;
+        for(int n=0;n<8192;n+=block){
+            tailFixture.process(0.0f,0.0f);
+            for(int i=0;i<block;++i)
+                reverbTail=std::max(reverbTail,std::abs(tailFixture.audio.getSample(0,i)));
+        }
+        hostedCheck(reverbTail>1e-5f&&std::isfinite(reverbTail),
+            "clearing a native reverb while hosted chain stays ordered drains its tail");
+    }
+    std::cout<<"PASS: InputId 0 ordered multi-placement hosted chain, durable IDs, presets, missing retention and project restore at "<<block<<'\n';
+    return 0;
+}
 int hostedInstrumentProcessorTests(int block){
     using namespace hosted_fixture;
     hostedCheck(block==64||block==128,"hosted block size 64/128");
@@ -1659,7 +2395,8 @@ int hostedInstrumentProcessorTests(int block){
         }
     }
     std::cout<<"PASS: hosted InputId 0 VST3/LV2 owner plumbing, stereo routing, stems, state, failure and project open at "<<block<<'\n';
-    return hostedEffectProcessorTests(block);
+    if(const auto result=hostedEffectProcessorTests(block))return result;
+    return hostedEffectChainProcessorTests(block);
 }
 int hostedInstrumentCoreTests(int block){
     using namespace hosted_fixture;
@@ -1789,7 +2526,116 @@ int hostedInstrumentCoreTests(int block){
         float clearedLeft=0.0f,clearedRight=0.0f;
         hostedCheck(!host.hasRuntime()&&!host.render(&clearedLeft,&clearedRight,1,nullptr,0,0),
             "explicit empty publish clears active hosted runtime on the next block");
+        // Transactional staged publication: a rolled-back clear must not remove
+        // the earlier accepted pending runtime, and clear allocation failure must
+        // still publish a clear through the preallocated token fallback.
+        host.publishRuntime(makeRuntime(0.5f,-0.25f),false,20);
+        host.commitStagedEpoch(20);
+        host.setClearAllocationFailureForTest(true);
+        host.publishClear(21);
+        host.rollbackStagedEpoch(21);
+        host.beginBlock(20);
+        float keptLeft=0.0f,keptRight=0.0f;
+        hostedCheck(host.hasRuntime()&&host.render(&keptLeft,&keptRight,1,nullptr,0,0)
+            &&std::abs(keptLeft-0.5f)<1e-6f&&std::abs(keptRight+0.25f)<1e-6f,
+            "rolled-back staged clear preserves earlier accepted pending runtime");
+        host.publishClear(22);
+        host.commitStagedEpoch(22);
+        host.beginBlock(22);
+        float fallbackLeft=1.0f,fallbackRight=1.0f;
+        hostedCheck(!host.hasRuntime()&&!host.hasActiveEffect()
+            &&!host.render(&fallbackLeft,&fallbackRight,1,nullptr,0,0),
+            "clear allocation failure still publishes a clear through pooled fallback token");
+        host.setClearAllocationFailureForTest(false);
         host.drainRetired();
+        // Stale audio staged-epoch observation interleaved with rollback E1 and
+        // fresh publication E2: audio must never retire E2's staged token, and
+        // the following commit must promote E2 intact for status/audio.
+        struct StaleStagedObservation {
+            aion::HostedInstrumentHost* host=nullptr;
+            std::uint64_t rolledBackEpoch=0;
+            std::uint64_t freshEpoch=0;
+            bool publishClear=false;
+            bool hookRan=false;
+            std::unique_ptr<aion::HostedRuntime> runtime;
+        };
+        const auto staleObservationHook=[](void* raw) noexcept {
+            auto* state=static_cast<StaleStagedObservation*>(raw);
+            state->host->rollbackStagedEpoch(state->rolledBackEpoch);
+            if(state->publishClear)state->host->publishClear(state->freshEpoch);
+            else state->host->publishRuntime(std::move(state->runtime),false,state->freshEpoch);
+            state->hookRan=true;
+        };
+        {
+            host.publishRuntime(makeRuntime(0.75f,0.625f),false,30);
+            StaleStagedObservation stale{&host,30,31,false,false,makeRuntime(0.5f,-0.25f)};
+            host.setAfterStagedObservationHookForTest(staleObservationHook,&stale);
+            host.beginBlock(1);
+            host.setAfterStagedObservationHookForTest(nullptr);
+            hostedCheck(stale.hookRan&&host.hasPendingEpoch(31),
+                "stale audio observation preserves newer staged runtime before commit");
+            host.commitStagedEpoch(31);
+            hostedCheck(host.hasPendingEpoch(31),
+                "commit promotes newer runtime after stale audio observation");
+            host.beginBlock(31);
+            float staleLeft=0.0f,staleRight=0.0f;
+            hostedCheck(host.hasRuntime()&&!host.activeFailed()
+                &&host.render(&staleLeft,&staleRight,1,nullptr,0,0)
+                &&std::abs(staleLeft-0.5f)<1e-6f&&std::abs(staleRight+0.25f)<1e-6f,
+                "newer runtime survives stale audio observation with correct audio");
+            host.drainRetired();
+        }
+        {
+            host.publishRuntime(makeRuntime(0.25f,-0.125f),false,32);
+            host.commitStagedEpoch(32);
+            host.beginBlock(32);
+            float baseLeft=0.0f,baseRight=0.0f;
+            hostedCheck(host.render(&baseLeft,&baseRight,1,nullptr,0,0)
+                &&std::abs(baseLeft-0.25f)<1e-6f&&std::abs(baseRight+0.125f)<1e-6f,
+                "clear race fixture has an active runtime before E1 rollback");
+            host.publishRuntime(makeRuntime(0.75f,0.625f),false,40);
+            StaleStagedObservation staleClear{&host,40,41,true,false,nullptr};
+            host.setAfterStagedObservationHookForTest(staleObservationHook,&staleClear);
+            host.beginBlock(32);
+            host.setAfterStagedObservationHookForTest(nullptr);
+            hostedCheck(staleClear.hookRan&&host.hasPendingEpoch(41),
+                "stale audio observation preserves newer staged clear before commit");
+            host.commitStagedEpoch(41);
+            hostedCheck(host.hasPendingEpoch(41),
+                "commit promotes newer clear after stale audio observation");
+            host.beginBlock(41);
+            float clearLeft=1.0f,clearRight=1.0f;
+            hostedCheck(!host.hasRuntime()&&!host.hasActiveEffect()
+                &&!host.render(&clearLeft,&clearRight,1,nullptr,0,0),
+                "newer clear survives stale audio observation and removes active runtime");
+            host.drainRetired();
+        }
+        {
+            // Commit racing an audio observation that already holds the staged
+            // token: the token must move to pending, never vanish or be retired.
+            host.publishRuntime(makeRuntime(0.375f,-0.625f),false,50);
+            struct CommitObservation {
+                aion::HostedInstrumentHost* host=nullptr;
+                std::uint64_t epoch=0;
+                bool hookRan=false;
+            } commitObserved{&host,50,false};
+            const auto commitObservationHook=[](void* raw) noexcept {
+                auto* state=static_cast<CommitObservation*>(raw);
+                state->host->commitStagedEpoch(state->epoch);
+                state->hookRan=true;
+            };
+            host.setAfterStagedObservationHookForTest(commitObservationHook,&commitObserved);
+            host.beginBlock(50);
+            host.setAfterStagedObservationHookForTest(nullptr);
+            hostedCheck(commitObserved.hookRan&&host.hasPendingEpoch(50),
+                "commit racing an observed staged token leaves the token pending");
+            host.beginBlock(50);
+            float commitLeft=0.0f,commitRight=0.0f;
+            hostedCheck(host.hasRuntime()&&host.render(&commitLeft,&commitRight,1,nullptr,0,0)
+                &&std::abs(commitLeft-0.375f)<1e-6f&&std::abs(commitRight+0.625f)<1e-6f,
+                "commit racing an observed staged token still produces the runtime audio");
+            host.drainRetired();
+        }
     }
     auto settings=[](float trim,float fader,float pan,bool mute){
         aion::MixerSettings s{};

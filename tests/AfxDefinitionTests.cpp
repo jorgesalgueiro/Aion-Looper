@@ -726,6 +726,22 @@ void pluginChainContract() {
           "Bound text before parsing");
     check(pc::parse("ABCDEFGHIJKLMNOPQ",plan,0x03ffffffu).error==pc::Error::tooManyLetters,
           "Native capacity remains independent");
+    std::uint32_t inputLetters=0;
+    for(const char code:std::string_view("QCDTFBKZG"))
+        inputLetters|=signalChainLetterBit(code);
+    pc::Plan repeated;
+    check(pc::parseWithRepeatedLetters("Q[c1]C[C1]Q",repeated,inputLetters,4,16)
+          &&repeated.text()=="Q[C1]C[C1]Q"&&repeated.size==5,
+          "Input chain keeps repeated native placements alongside bracketed aliases");
+    pc::Bindings repeatedIds{};
+    check(pc::resolve(repeated,std::span<const pc::LibraryEntry>(&library[0],1),repeatedIds).error
+              ==pc::Error::none
+          &&repeatedIds[1]==81&&repeatedIds[3]==81,
+          "Repeated input native occurrences resolve independently from hosted placements");
+    check(pc::parseWithRepeatedLetters("QQQQQ",repeated,inputLetters,4,16).error==pc::Error::tooManyLetters
+          &&pc::parseWithRepeatedLetters("A",repeated,inputLetters,4,16).error==pc::Error::invalidLetter
+          &&pc::parseWithRepeatedLetters("Q[C1]",repeated,inputLetters,4,16).error==pc::Error::none,
+          "Input chain parser enforces native, backend and bracket bounds");
 }
 void noMutationContract() {
     const Definition definition=parsedDocument(single(

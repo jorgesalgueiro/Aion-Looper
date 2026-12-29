@@ -3712,7 +3712,7 @@ int inputFxPresetProcessorTests(int block){
         verifyPreserved(why);
     };
     rejectVariant("unknown preset library version rejected",[](juce::XmlElement& xml){
-        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version","3");
+        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version","4");
     });
     rejectVariant("invalid preset ID anchor rejected",[](juce::XmlElement& xml){
         xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("nextPresetId","2");
@@ -4255,7 +4255,7 @@ int inputFxPresetProcessorTests(int block){
         {
             auto xml=f.p->getXmlFromBinary(chainState.getData(),static_cast<int>(chainState.getSize()));
             auto* libraryXml=xml?xml->getChildByName("MixerState")->getChildByName("InputFxLibrary"):nullptr;
-            masterCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==2
+            masterCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==3
                 &&libraryXml->getStringAttribute("nextChainPresetId")=="3"
                 &&libraryXml->getChildByName("ChainPreset")!=nullptr,
                 "chain preset library persists in versioned state");
@@ -4300,7 +4300,7 @@ int inputFxPresetProcessorTests(int block){
                 &&list[1].getProperty("name",{}).toString()=="Loop CQ",why);
         };
         rejectChainState("unknown chain preset library version rejected",[](juce::XmlElement& xml){
-            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version",3);
+            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version",4);
         });
         rejectChainState("duplicate chain preset IDs rejected",[](juce::XmlElement& xml){
             auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");

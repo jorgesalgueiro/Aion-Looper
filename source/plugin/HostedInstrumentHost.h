@@ -26,7 +26,17 @@ struct HostedRuntime {
     double sampleRate=48000.0;
     int capacity=blockCapacity;
     std::atomic<int> latencySamples{0};
-    HostedRuntime(){midi.ensureSize(8192);}
+    // Immutable after message-thread publication. Zero preserves the historical
+    // unguarded single-insert handoff; nonzero activates only when the audio
+    // mixer has adopted the same chain epoch.
+    std::uint64_t chainEpoch=0;
+    std::uint64_t startBypassRevision=0;
+    bool useStartBypass=false;
+    bool startBypass=false;
+    bool clearToken=false;
+    std::atomic<bool> poolBusy{false};
+    HostedRuntime()=default;
+    explicit HostedRuntime(bool allocateMidi){if(allocateMidi)midi.ensureSize(8192);}
     HostedRuntime(const HostedRuntime&)=delete;
     HostedRuntime& operator=(const HostedRuntime&)=delete;
 };
@@ -38,10 +48,10 @@ public:
         testFactory=nullptr;
     }
     ~HostedInstrumentHost() override {
-        HostedRuntime* p=pending.exchange(nullptr,std::memory_order_acq_rel);
-        if(p&&!isPendingClear(p))delete p;
+        disposeOwned(pending.exchange(nullptr,std::memory_order_acq_rel));
+        disposeOwned(staged.exchange(nullptr,std::memory_order_acq_rel));
         HostedRuntime* a=active.exchange(nullptr,std::memory_order_acq_rel);
-        delete a;
+        if(a)delete a;
         drainRetired();
     }
     HostedInstrumentHost(const HostedInstrumentHost&)=delete;
@@ -56,17 +66,96 @@ public:
         HostedRuntime* list=retiredHead.exchange(nullptr,std::memory_order_acquire);
         while(list){
             HostedRuntime* next=list->nextRetired.load(std::memory_order_relaxed);
-            delete list;
+            if(isPoolToken(list))list->poolBusy.store(false,std::memory_order_release);
+            else delete list;
             list=next;
+        }
+        HostedRuntime* deferred=deferredHead;
+        deferredHead=nullptr;
+        while(deferred){
+            HostedRuntime* next=deferred->nextRetired.load(std::memory_order_relaxed);
+            if(stagedHazard.load(std::memory_order_seq_cst)==deferred){
+                deferred->nextRetired.store(deferredHead,std::memory_order_relaxed);
+                deferredHead=deferred;
+            }else{
+                deferred->nextRetired.store(nullptr,std::memory_order_relaxed);
+                disposeOwned(deferred);
+            }
+            deferred=next;
         }
     }
     void publish(std::unique_ptr<HostedRuntime> runtime) noexcept {
         HostedRuntime* next=runtime.release();
         // A null runtime is an explicit unload/clear handoff, not the absence of
         // a publication. Keep it distinct in the single pending handoff word.
-        if(!next)next=clearPendingMarker();
+        if(next){next->chainEpoch=0;next->useStartBypass=false;next->clearToken=false;}
+        else next=clearPendingMarker();
         HostedRuntime* previous=pending.exchange(next,std::memory_order_acq_rel);
-        if(previous&&!isPendingClear(previous))delete previous;
+        disposeOwned(previous);
+    }
+    // Native test seam only; never exposed through IPC/state. Forces the
+    // preallocated clear-token fallback used when HostedRuntime allocation fails.
+    void setClearAllocationFailureForTest(bool fail) noexcept {clearAllocationFailureForTest=fail;}
+    // Epoch-fenced chain publication. A new runtime/clear is staged first and
+    // committed only after the input mixer has accepted the matching chain epoch;
+    // a failed/aborted transaction rolls back the staged handoff without touching
+    // any earlier accepted pending publication.
+    void publishRuntime(std::unique_ptr<HostedRuntime> runtime,bool bypass,std::uint64_t epoch) noexcept {
+        if(!runtime){publishClear(epoch);return;}
+        auto* next=runtime.release();
+        next->chainEpoch=epoch;
+        next->useStartBypass=true;
+        next->startBypass=bypass;
+        next->startBypassRevision=bypassRevision.load(std::memory_order_acquire);
+        next->clearToken=false;
+        stagePublication(next);
+    }
+    void publishClear(std::uint64_t epoch) noexcept {
+        HostedRuntime* token=nullptr;
+        if(!clearAllocationFailureForTest){
+            try{
+                auto owned=std::make_unique<HostedRuntime>(false);
+                owned->clearToken=true;
+                owned->chainEpoch=epoch;
+                owned->useStartBypass=false;
+                owned->startBypass=false;
+                token=owned.release();
+            }catch(...){}
+        }
+        if(!token)token=acquirePooledClearToken(epoch);
+        if(!token)token=clearPendingMarker();
+        stagePublication(token);
+    }
+    // Message owner only: promote the staged publication only after the mixer
+    // configuration was accepted. If the audio owner already adopted the staged
+    // publication (matching committed epoch), the old pending handoff is still
+    // retired so it cannot revive behind the newer epoch.
+    void commitStagedEpoch(std::uint64_t) noexcept {
+        HostedRuntime* token=staged.exchange(nullptr,std::memory_order_seq_cst);
+        HostedRuntime* old=token?pending.exchange(token,std::memory_order_acq_rel)
+                               :pending.exchange(nullptr,std::memory_order_acq_rel);
+        disposeOwned(old);
+    }
+    // Message owner only: drop the uncommitted publication after a refused
+    // configure/mixer transaction. The earlier accepted pending publication is
+    // deliberately left in place for the next audio block.
+    void rollbackStagedEpoch(std::uint64_t epoch) noexcept {
+        const auto previousCancelled=cancelledEpoch.load(std::memory_order_acquire);
+        if(epoch>previousCancelled)cancelledEpoch.store(epoch,std::memory_order_release);
+        HostedRuntime* token=staged.exchange(nullptr,std::memory_order_seq_cst);
+        if(!token)return;
+        const auto tokenEpoch=isLegacyMarker(token)?epoch:token->chainEpoch;
+        if(tokenEpoch==epoch){disposeStagedOwned(token);return;}
+        HostedRuntime* expected=nullptr;
+        if(!staged.compare_exchange_strong(expected,token,std::memory_order_seq_cst))
+            disposeStagedOwned(token);
+    }
+    void discardPendingEpoch(std::uint64_t epoch) noexcept {rollbackStagedEpoch(epoch);}
+    bool hasPendingEpoch(std::uint64_t epoch) const noexcept {
+        const HostedRuntime* p=pending.load(std::memory_order_acquire);
+        if(p&&!isLegacyMarker(p)&&p->chainEpoch==epoch)return true;
+        const HostedRuntime* s=staged.load(std::memory_order_acquire);
+        return s&&!isLegacyMarker(s)&&s->chainEpoch==epoch;
     }
     // Native test seam only; set before audio starts and never exposed through
     // IPC/state. Invoked on the audio owner immediately before the pending swap.
@@ -75,12 +164,21 @@ public:
         beforePendingSwapHook=hook;
         beforePendingSwapHookContext=context;
     }
+    // Native test seam only: runs after the audio owner has observed the staged
+    // token and its epoch, before any claim/retirement decision, so a stale
+    // audio observation can be interleaved deterministically with rollback and
+    // fresh publication on the message owner.
+    using TestAfterStagedObservationHook=void(*)(void*) noexcept;
+    void setAfterStagedObservationHookForTest(TestAfterStagedObservationHook hook,void* context=nullptr) noexcept {
+        afterStagedObservationHook=hook;
+        afterStagedObservationHookContext=context;
+    }
     // Metadata reflects the newly published pending handoff even before the
     // next audio block swaps it into the active slot. An explicit clear marker
     // already means the runtime is gone for message-thread snapshots.
     const HostedRuntime* metadataRuntime() const noexcept {
         const HostedRuntime* waiting=pending.load(std::memory_order_acquire);
-        if(waiting)return isPendingClear(waiting)?nullptr:waiting;
+        if(waiting)return isClearPublication(waiting)?nullptr:waiting;
         return active.load(std::memory_order_acquire);
     }
     bool activeFailed() const noexcept {
@@ -91,7 +189,10 @@ public:
         return metadataRuntime()!=nullptr;
     }
     bool hasActiveEffect() const noexcept override {return active.load(std::memory_order_acquire)!=nullptr;}
-    void setBypassTarget(bool bypass) noexcept {bypassTarget.store(bypass,std::memory_order_release);}
+    void setBypassTarget(bool bypass) noexcept {
+        bypassTarget.store(bypass,std::memory_order_release);
+        bypassRevision.fetch_add(1u,std::memory_order_release);
+    }
     bool bypassTargetValue() const noexcept {return bypassTarget.load(std::memory_order_acquire);}
     juce::String verifiedSourcePath(const std::string& format,const std::string& identifier,
                                     std::int32_t uniqueId) const {
@@ -396,6 +497,7 @@ public:
             catch(...){error=effect?"Hosted effect state capture failed":"Hosted instrument state capture failed";return {};}
         }
         auto runtime=std::make_unique<HostedRuntime>();
+        try{runtime->midi.ensureSize(8192);}catch(...){error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";return {};}
         runtime->instance=std::move(instance);
         runtime->identity=canonical;
         runtime->sampleRate=rate;
@@ -412,7 +514,7 @@ public:
         bypassRampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
         bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
         HostedRuntime* pendingRuntime=pending.exchange(nullptr,std::memory_order_acq_rel);
-        if(pendingRuntime&&!isPendingClear(pendingRuntime)){
+        if(pendingRuntime&&!isClearPublication(pendingRuntime)){
             if(!reprepare(*pendingRuntime,rate))error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";
             pending.store(pendingRuntime,std::memory_order_release);
         }else if(pendingRuntime){
@@ -424,20 +526,90 @@ public:
         drainRetired();
         return error.isEmpty();
     }
-    // HostedInstrumentSource: audio owner only. The pending exchange is never
-    // gated by a separately sampled publish revision: a publish can arrive
-    // between observation and swap, and using that stale observation on the next
-    // block would retire the newest runtime. An empty exchange leaves the active
-    // instance untouched; an explicit null publication carries the clear marker
-    // and retires the active instance on the next block.
-    void beginBlock() noexcept override {
+    // HostedInstrumentSource entry point: instrument mode is unguarded.
+    void beginBlock() noexcept override {beginBlockEpoch(0);}
+    // HostedEffectSource entry point: chain slots activate only when the audio
+    // mixer has adopted the publication epoch. Staged tokens are observed under
+    // a hazard slot and claimed only when their own epoch is eligible, keeping a
+    // racing publish/rollback/commit off the audio callback and its ownership.
+    void beginBlock(std::uint64_t chainEpoch) noexcept override {beginBlockEpoch(chainEpoch);}
+    void beginBlockEpoch(std::uint64_t chainEpoch) noexcept {
         if(beforePendingSwapHook)beforePendingSwapHook(beforePendingSwapHookContext);
+        if(const auto observed=staged.load(std::memory_order_acquire);
+           observed&&!isLegacyMarker(observed)){
+            // Observe the token epoch under a hazard slot so the message owner
+            // defers reclamation while audio inspects it; only the matching
+            // token may be claimed below.
+            HostedRuntime* candidate=protectStagedCandidate();
+            if(!candidate)return;
+            const auto tokenEpoch=candidate->chainEpoch;
+            if(afterStagedObservationHook)afterStagedObservationHook(afterStagedObservationHookContext);
+            if(tokenEpoch!=0){
+                const auto cancelled=cancelledEpoch.load(std::memory_order_acquire);
+                if(tokenEpoch==cancelled){
+                    stagedHazard.store(nullptr,std::memory_order_seq_cst);
+                    // The rollback owner removes the cancelled token; never
+                    // consume a newer staged epoch from a stale observation.
+                    return;
+                }
+                if(tokenEpoch<=chainEpoch){
+                    HostedRuntime* expected=candidate;
+                    const bool claimed=staged.compare_exchange_strong(expected,nullptr,
+                        std::memory_order_seq_cst,std::memory_order_relaxed);
+                    stagedHazard.store(nullptr,std::memory_order_seq_cst);
+                    if(!claimed)return;
+                    if(cancelledEpoch.load(std::memory_order_acquire)==tokenEpoch){
+                        retireIncoming(candidate);
+                        return;
+                    }
+                    HostedRuntime* oldPending=pending.exchange(nullptr,std::memory_order_acq_rel);
+                    retireIncoming(oldPending);
+                    adoptPublication(candidate,chainEpoch);
+                    return;
+                }
+            }
+            stagedHazard.store(nullptr,std::memory_order_seq_cst);
+        }
         HostedRuntime* incoming=pending.exchange(nullptr,std::memory_order_acq_rel);
         if(!incoming)return;
-        HostedRuntime* next=isPendingClear(incoming)?nullptr:incoming;
+        const bool clear=isClearPublication(incoming);
+        const auto publishedEpoch=isLegacyMarker(incoming)?std::uint64_t{0}:incoming->chainEpoch;
+        if(publishedEpoch!=0&&publishedEpoch>chainEpoch){
+            // Not yet committed at the audio boundary: retain the pending
+            // publication for a later committed epoch unless a newer publish
+            // replaced the empty slot or the message owner refused that epoch.
+            if(publishedEpoch==cancelledEpoch.load(std::memory_order_acquire)){
+                retireIncoming(incoming);
+                return;
+            }
+            HostedRuntime* expected=nullptr;
+            if(!pending.compare_exchange_strong(expected,incoming,std::memory_order_acq_rel))
+                retireIncoming(incoming);
+            return;
+        }
+        if(publishedEpoch!=0&&publishedEpoch<=chainEpoch
+            &&publishedEpoch==cancelledEpoch.load(std::memory_order_acquire)){
+            retireIncoming(incoming);
+            return;
+        }
+        (void)clear;
+        adoptPublication(incoming,chainEpoch);
+    }
+    void adoptPublication(HostedRuntime* incoming,std::uint64_t) noexcept {
+        const bool clear=isClearPublication(incoming);
+        HostedRuntime* next=clear?nullptr:incoming;
         HostedRuntime* previous=active.exchange(next,std::memory_order_acq_rel);
         if(previous)pushRetired(previous);
-        if(next)bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
+        if(clear&&!isLegacyMarker(incoming))pushRetired(incoming);
+        if(next){
+            if(next->useStartBypass){
+                const auto revision=bypassRevision.load(std::memory_order_acquire);
+                const bool bypass=next->startBypassRevision==revision
+                    ?next->startBypass:bypassTarget.load(std::memory_order_acquire);
+                bypassTarget.store(bypass,std::memory_order_release);
+                bypassMix=bypass?0.0f:1.0f;
+            }else bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
+        }
     }
     bool render(float* left,float* right,int frames,const MidiEvent* events,std::size_t eventCount,
                 std::uint32_t frameOffset) noexcept override {
@@ -472,7 +644,14 @@ public:
             return false;
         }
     }
+    bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept override {
+        if(slot!=0)return false;
+        return renderEffect(left,right,frames);
+    }
     bool render(float* left,float* right,int frames) noexcept override {
+        return renderEffect(left,right,frames);
+    }
+    bool renderEffect(float* left,float* right,int frames) noexcept {
         if(mode!=Mode::effect||!left||!right||frames<=0||frames>HostedRuntime::blockCapacity)return false;
         HostedRuntime* runtime=active.load(std::memory_order_acquire);
         if(!runtime||runtime->failed.load(std::memory_order_relaxed))return false;
@@ -535,8 +714,69 @@ private:
     static HostedRuntime* clearPendingMarker() noexcept {
         return reinterpret_cast<HostedRuntime*>(static_cast<std::uintptr_t>(1));
     }
-    static bool isPendingClear(const HostedRuntime* runtime) noexcept {
+    static bool isLegacyMarker(const HostedRuntime* runtime) noexcept {
         return reinterpret_cast<std::uintptr_t>(runtime)==1;
+    }
+    bool isPoolToken(const HostedRuntime* runtime) const noexcept {
+        if(!runtime||isLegacyMarker(runtime))return false;
+        const auto value=reinterpret_cast<std::uintptr_t>(runtime);
+        const auto begin=reinterpret_cast<std::uintptr_t>(clearPool.data());
+        const auto end=begin+sizeof(clearPool);
+        return value>=begin&&value<end&&(value-begin)%sizeof(HostedRuntime)==0;
+    }
+    HostedRuntime* acquirePooledClearToken(std::uint64_t epoch) noexcept {
+        for(auto& token:clearPool){
+            bool expected=false;
+            if(!token.poolBusy.compare_exchange_strong(expected,true,std::memory_order_acq_rel,
+                std::memory_order_relaxed))continue;
+            token.instance.reset();
+            token.failed.store(false,std::memory_order_relaxed);
+            token.sampleRate=48000.0;token.capacity=HostedRuntime::blockCapacity;
+            token.latencySamples.store(0,std::memory_order_relaxed);
+            token.chainEpoch=epoch;token.startBypassRevision=0;
+            token.useStartBypass=false;token.startBypass=false;token.clearToken=true;
+            token.nextRetired.store(nullptr,std::memory_order_relaxed);
+            return &token;
+        }
+        return nullptr;
+    }
+    void disposeOwned(HostedRuntime* runtime) noexcept {
+        if(!runtime||isLegacyMarker(runtime))return;
+        if(isPoolToken(runtime)){runtime->poolBusy.store(false,std::memory_order_release);return;}
+        delete runtime;
+    }
+    // Message owner disposal for a token removed from staged. Pair the seq_cst
+    // staged removal with the audio hazard publication; defer reclamation when
+    // the audio owner is still inspecting the token.
+    void disposeStagedOwned(HostedRuntime* runtime) noexcept {
+        if(!runtime||isLegacyMarker(runtime))return;
+        if(stagedHazard.load(std::memory_order_seq_cst)==runtime){
+            runtime->nextRetired.store(deferredHead,std::memory_order_relaxed);
+            deferredHead=runtime;
+            return;
+        }
+        disposeOwned(runtime);
+    }
+    HostedRuntime* protectStagedCandidate() noexcept {
+        for(int attempt=0;attempt<2;++attempt){
+            HostedRuntime* candidate=staged.load(std::memory_order_acquire);
+            if(!candidate||isLegacyMarker(candidate))return nullptr;
+            stagedHazard.store(candidate,std::memory_order_seq_cst);
+            if(staged.load(std::memory_order_seq_cst)==candidate)return candidate;
+            stagedHazard.store(nullptr,std::memory_order_seq_cst);
+        }
+        return nullptr;
+    }
+    void retireIncoming(HostedRuntime* runtime) noexcept {
+        if(!runtime||isLegacyMarker(runtime))return;
+        pushRetired(runtime);
+    }
+    void stagePublication(HostedRuntime* token) noexcept {
+        HostedRuntime* previous=staged.exchange(token,std::memory_order_seq_cst);
+        if(previous&&previous!=token)disposeStagedOwned(previous);
+    }
+    bool isClearPublication(const HostedRuntime* runtime) const noexcept {
+        return isLegacyMarker(runtime)||(runtime!=nullptr&&runtime->clearToken);
     }
     bool reprepare(HostedRuntime& runtime,double rate) noexcept {
         if(runtime.failed.load(std::memory_order_relaxed))return false;
@@ -606,15 +846,129 @@ private:
     }
     Mode mode=Mode::instrument;
     std::atomic<bool> bypassTarget{false};
+    std::atomic<std::uint64_t> bypassRevision{0};
+    std::atomic<std::uint64_t> cancelledEpoch{0};
     float bypassMix=1.0f,bypassRampStep=1.0f/960.0f;
     std::array<float,HostedRuntime::blockCapacity> effectDryLeft{},effectDryRight{};
     std::atomic<HostedRuntime*> pending{nullptr};
+    std::atomic<HostedRuntime*> staged{nullptr};
+    std::atomic<HostedRuntime*> stagedHazard{nullptr};
+    HostedRuntime* deferredHead=nullptr;
+    std::array<HostedRuntime,8> clearPool{};
+    bool clearAllocationFailureForTest=false;
     std::atomic<HostedRuntime*> active{nullptr};
     TestBeforePendingSwapHook beforePendingSwapHook=nullptr;
     void* beforePendingSwapHookContext=nullptr;
+    TestAfterStagedObservationHook afterStagedObservationHook=nullptr;
+    void* afterStagedObservationHookContext=nullptr;
     alignas(64) std::atomic<HostedRuntime*> retiredHead{nullptr};
     double preparedRate=48000.0;
     TestFactory testFactory;
     std::vector<HostedPluginIdentity> testIdentities;
+};
+// Bounded ordered-chain owner for InputId 0 hosted effect placements. All host
+// slots and their fixed scratch are constructed off-audio; runtime ownership is
+// handed off per slot with the same lock-free beginBlock swap. Message-side
+// metadata/creation uses the first slot host; audio only touches active/pending
+// atomics and callbacks, never allocations, locks or discovery.
+class HostedEffectChainHost final : public HostedEffectSource {
+public:
+    static constexpr std::size_t maxSlots=hostedEffectChainMaxPlacements;
+    HostedEffectChainHost() {
+        for(auto& slot:slots)slot=std::make_unique<HostedInstrumentHost>(HostedInstrumentHost::Mode::effect);
+    }
+    HostedEffectChainHost(const HostedEffectChainHost&)=delete;
+    HostedEffectChainHost& operator=(const HostedEffectChainHost&)=delete;
+    HostedInstrumentHost& metadataHost() noexcept {return *slots[0];}
+    const HostedInstrumentHost& metadataHost() const noexcept {return *slots[0];}
+    void setTestFactory(HostedInstrumentHost::TestFactory factory,
+                        std::vector<HostedPluginIdentity> identities={}){
+        metadataHost().setTestFactory(std::move(factory),std::move(identities));
+    }
+    bool hasTestFactory() const noexcept {return metadataHost().hasTestFactory();}
+    void rememberVerifiedSource(const HostedPluginIdentity& identity,const juce::String& path){
+        metadataHost().rememberVerifiedSource(identity,path);
+    }
+    juce::String verifiedSourcePath(const std::string& format,const std::string& identifier,
+                                    std::int32_t uniqueId) const {
+        return metadataHost().verifiedSourcePath(format,identifier,uniqueId);
+    }
+    bool describe(const std::string& format,const std::string& identifier,std::int32_t uniqueId,
+                  HostedPluginIdentity& result,juce::String& error) const {
+        return metadataHost().describe(format,identifier,uniqueId,result,error);
+    }
+    bool inspect(const std::string& format,const std::string& identifier,std::int32_t uniqueId,
+                 HostedPluginIdentity& result,bool& instrument,juce::String& error) const {
+        return metadataHost().inspect(format,identifier,uniqueId,result,instrument,error);
+    }
+    bool discover(const juce::StringArray& explicitPaths,juce::Array<juce::var>& output,bool& truncated,
+                  juce::String& error) const {
+        return metadataHost().discover(explicitPaths,output,truncated,error);
+    }
+    std::unique_ptr<HostedRuntime> createRuntime(const HostedPluginIdentity& identity,
+            const std::vector<std::uint8_t>& state,bool applyState,double sampleRate,
+            std::vector<std::uint8_t>* capturedState,juce::String& error) {
+        return metadataHost().createRuntime(identity,state,applyState,sampleRate,capturedState,error);
+    }
+    void drainRetired() noexcept {for(auto& slot:slots)slot->drainRetired();}
+    bool prepare(double sampleRate,juce::String& error) {
+        error={};
+        bool ok=true;
+        for(auto& slot:slots){
+            juce::String slotError;
+            if(!slot->prepare(sampleRate,slotError)){
+                ok=false;
+                if(error.isEmpty())error=slotError.isNotEmpty()?slotError:juce::String("Hosted effect prepare failed");
+            }
+        }
+        return ok;
+    }
+    void publishSlotRuntime(std::size_t slot,std::unique_ptr<HostedRuntime> runtime,bool bypass,
+                            std::uint64_t epoch) noexcept {
+        if(slot>=slots.size())return;
+        slots[slot]->publishRuntime(std::move(runtime),bypass,epoch);
+    }
+    void publishSlotClear(std::size_t slot,std::uint64_t epoch) noexcept {
+        if(slot>=slots.size())return;
+        slots[slot]->publishClear(epoch);
+    }
+    void commitSlotStaged(std::size_t slot,std::uint64_t epoch) noexcept {
+        if(slot>=slots.size())return;
+        slots[slot]->commitStagedEpoch(epoch);
+    }
+    void discardSlotPendingEpoch(std::size_t slot,std::uint64_t epoch) noexcept {
+        if(slot>=slots.size())return;
+        slots[slot]->discardPendingEpoch(epoch);
+    }
+    bool slotHasPendingEpoch(std::size_t slot,std::uint64_t epoch) const noexcept {
+        return slot<slots.size()&&slots[slot]->hasPendingEpoch(epoch);
+    }
+    void setSlotBypassTarget(std::size_t slot,bool bypass) noexcept {
+        if(slot<slots.size())slots[slot]->setBypassTarget(bypass);
+    }
+    bool slotHasRuntime(std::size_t slot) const noexcept {
+        return slot<slots.size()&&slots[slot]->hasRuntime();
+    }
+    bool slotActiveFailed(std::size_t slot) const noexcept {
+        return slot<slots.size()&&slots[slot]->activeFailed();
+    }
+    int slotReportedLatency(std::size_t slot) const noexcept {
+        return slot<slots.size()?slots[slot]->reportedLatencySamples():0;
+    }
+    void beginBlock(std::uint64_t chainEpoch) noexcept override {
+        for(auto& slot:slots)slot->beginBlock(chainEpoch);
+    }
+    bool hasActiveEffect() const noexcept override {
+        for(const auto& slot:slots)if(slot->hasActiveEffect())return true;
+        return false;
+    }
+    bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept override {
+        if(slot>=slots.size())return false;
+        return slots[slot]->render(left,right,frames);
+    }
+    bool render(float* left,float* right,int frames) noexcept override {return renderSlot(0,left,right,frames);}
+    void endBlock() noexcept override {for(auto& slot:slots)slot->endBlock();}
+private:
+    std::array<std::unique_ptr<HostedInstrumentHost>,maxSlots> slots{};
 };
 } // namespace aion

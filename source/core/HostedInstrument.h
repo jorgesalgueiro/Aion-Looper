@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/MidiController.h"
+#include "core/PluginChain.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -175,17 +176,92 @@ inline bool validHostedEffectState(const HostedEffectState& settings) noexcept {
     if(!validHostedPluginIdentity(settings.plugin))return false;
     return settings.state.size()<=hostedInstrumentStateMaxBytes;
 }
-// Audio-owner boundary for the InputId 0 hosted effect insert. The effect is
+// Ordered InputId 0 hosted effect chain. Placement IDs are durable per input
+// and independent of aliases, transient order positions or runtime host slots.
+inline constexpr std::size_t hostedEffectChainMaxPlacements=plugin_chain::Plan::maxExternal;
+inline constexpr std::size_t hostedEffectChainMaxNative=4;
+inline constexpr std::size_t hostedEffectChainMaxSteps=hostedEffectChainMaxNative+hostedEffectChainMaxPlacements;
+inline constexpr std::uint32_t hostedEffectChainStateVersion=1;
+struct HostedEffectPlacementState {
+    std::uint64_t placementId=0;
+    std::uint64_t libraryKey=0;
+    plugin_chain::Alias reference{};
+    HostedPluginIdentity plugin{};
+    std::vector<std::uint8_t> state;
+    bool bypass=false;
+};
+inline bool validHostedEffectPlacementState(const HostedEffectPlacementState& placement) noexcept {
+    if(placement.placementId==0)return false;
+    if(!validHostedPluginIdentity(placement.plugin))return false;
+    if(placement.reference.size!=0){
+        plugin_chain::Alias validated;
+        if(!plugin_chain::parseAlias(placement.reference.text(),validated)
+            ||validated!=placement.reference)return false;
+    }
+    return placement.state.size()<=hostedInstrumentStateMaxBytes;
+}
+struct HostedEffectChainStep {
+    bool hosted=false;
+    std::uint8_t nativeSlot=0;
+    std::uint64_t placementId=0;
+    bool operator==(const HostedEffectChainStep&) const=default;
+};
+struct HostedEffectChainState {
+    std::uint64_t nextPlacementId=1;
+    std::vector<HostedEffectPlacementState> placements;
+    std::array<HostedEffectChainStep,hostedEffectChainMaxSteps> order{};
+    std::uint8_t orderSize=0;
+};
+inline bool emptyHostedEffectChain(const HostedEffectChainState& state) noexcept {
+    return state.placements.empty()&&state.orderSize==0;
+}
+inline bool validHostedEffectChainState(const HostedEffectChainState& state) noexcept {
+    if(state.nextPlacementId==0||state.placements.size()>hostedEffectChainMaxPlacements
+        ||state.orderSize>hostedEffectChainMaxSteps)return false;
+    for(std::size_t i=0;i<state.placements.size();++i){
+        const auto& placement=state.placements[i];
+        if(!validHostedEffectPlacementState(placement)||placement.placementId>=state.nextPlacementId)
+            return false;
+        for(std::size_t j=0;j<i;++j)
+            if(state.placements[j].placementId==placement.placementId)return false;
+    }
+    if(state.placements.empty())return state.orderSize==0;
+    if(state.orderSize==0)return false;
+    std::uint32_t nativeMask=0;
+    std::vector<std::uint64_t> referenced;
+    referenced.reserve(state.placements.size());
+    for(std::size_t i=0;i<state.orderSize;++i){
+        const auto& step=state.order[i];
+        if(step.hosted){
+            if(!step.placementId)return false;
+            bool found=false;
+            for(const auto& placement:state.placements)
+                if(placement.placementId==step.placementId){found=true;break;}
+            if(!found)return false;
+            for(const auto id:referenced)if(id==step.placementId)return false;
+            referenced.push_back(step.placementId);
+        }else{
+            if(step.nativeSlot>=hostedEffectChainMaxNative)return false;
+            const std::uint32_t bit=1u<<step.nativeSlot;
+            if(nativeMask&bit)return false;
+            nativeMask|=bit;
+        }
+    }
+    return referenced.size()==state.placements.size();
+}
+// Audio-owner boundary for the InputId 0 hosted effect chain. The effect is
 // processed in place on the post-trim/native-FX WET stream before fader/pan.
+// Slots are runtime-local host indices, never persisted placement IDs.
 class HostedEffectSource {
 public:
     virtual ~HostedEffectSource()=default;
-    virtual void beginBlock() noexcept=0;
+    virtual void beginBlock(std::uint64_t chainEpoch) noexcept=0;
     // True when an active runtime exists for this callback (bypassed or not).
     virtual bool hasActiveEffect() const noexcept=0;
-    // Processes one WET chunk in place; false leaves the supplied dry WET
+    // Processes one ordered chain slot in place; false leaves the supplied WET
     // stream untouched (bypass, unavailable or failed). Never allocates.
-    virtual bool render(float* left,float* right,int frames) noexcept=0;
+    virtual bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept=0;
+    virtual bool render(float* left,float* right,int frames) noexcept {return renderSlot(0,left,right,frames);}
     virtual void endBlock() noexcept=0;
 };
 } // namespace aion

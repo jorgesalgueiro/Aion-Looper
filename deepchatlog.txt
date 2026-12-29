@@ -22398,3 +22398,68 @@ CHANGED: source/plugin/HostedInstrumentHost.h, source/plugin/Processor.cpp, test
 PASS EVIDENCE: build/agent-automation/direct-checks/hosted-metadata-fix-{build,64,128}-20261228.log
 Pre-fix active-priority logic fails these immediate assertions (not separately rebuilt).
 REMAINING: coordinator build/mapped regressions (hosted effect 64/128, state restore, missing retention, CLI discovery, frontend/navigation, zero callback allocations), independent audit, guarded publish. No protected/private files staged.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 ordered hosted-effect chain placements with durable per-placement IDs and shared chain presets
+ACTIVE ASSIGNMENT: Extend the accepted single InputId 0 hosted effect insert into ordered multi-placement hosted chains using the owner-approved bracketed library references and the existing regular input FX and chain-preset UI/state path. Reuse core/PluginChain.h resolution, keep bounded off-audio create/prepare/retire with independent per-placement opaque state, bypass and missing-plugin retention, and preserve legacy chains, saved projects and the direct path when no hosted placements exist. Do not add D6 latency compensation, redesign UI or load plugins during polls. Stop at one focused candidate for deterministic validation and fresh independent audio/state/concurrency audit.
+ACCEPTANCE CHECKLIST:
+- Duplicate occurrences of the same library reference produce independent hosted instances with durable placement IDs across reorder, bypass, removal, project reopen and missing-plugin restore.
+- Bracket chain edits resolve aliases on the message thread and reject malformed, expired or stale requests atomically without loading plugins during snapshots or polls.
+- Processed WET order matches native plus hosted placement order before fader/pan, DRY remains unprocessed, bypass is click-free and state-preserving, and the direct path is unchanged for empty hosted chains.
+- Chain presets and full presets or projects persist order, placement bindings and opaque state with legacy compatibility, and CLI commands share the same generation/expiry-fenced owner path.
+- Add focused 64/128 audio/state/CLI checks with zero callback new/delete or locks, retain failures honestly and report physical plugin/device/listening limits.
+- Fresh independent audio/state/concurrency audit accepts the candidate and confirms no protected owner/private path is staged before guarded commit and push.OUTCOME: Implemented ordered multi-placement InputId 0 hosted effect chains in the existing bracket input FX/state/preset/CLI path. Bracketed library references interleave with native input effects, resolve on the message thread through core/PluginChain.h, fence generation/expiry atomically, and create independent durable per-placement IDs with opaque state, bypass and missing-plugin retention. Off-audio bounded host slots hand off at a mixer chain epoch; duplicate reorder/removal preserves retained instances; WET follows exact native+hosted order before fader/pan, DRY stays raw, direct path is unchanged for empty hosted chains. Added HostedEffectChain v1 persistence, InputFxLibrary v3 hosted preset/binding persistence with v1/v2/v3 compatibility, chain/full input preset recall, project/host restore and CLI placement-id/expiry support. No PDC/D6 compensation.
+
+SOURCE CHECKPOINT: Working tree from HEAD 1953f5e13c1aaaf3eb360b4b4aed080e3cbc755f (uncommitted candidate). No protected owner/private path modified by this task.
+
+CHANGED FILES: docs/CLI.md, docs/SIGNAL_CHAIN_MIGRATION.md, resources/native/looper.js, source/core/Engine.cpp, source/core/Engine.h, source/core/HostedInstrument.h, source/core/InputMixer.h, source/core/PluginChain.h, source/plugin/HostedInstrumentHost.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/AfxDefinitionTests.cpp, tests/CliDiscoveryTests.py, tests/HostedInstrumentTests.cpp, tests/MasterRecordTests.cpp, tests/ProjectSaveTests.cpp, tools/aion.py.
+
+EVIDENCE (local, Windows):
+- build/chain-build-final.log: aion_dusk_processor_tests + aion_afx_definition_tests build passed.
+- build/hosted-chain-64.log and build/hosted-chain-128.log: hosted core + existing effect tests + new ordered hosted-chain 64/128 tests passed.
+- build/chain-master-record-64.log: full --master-record 64 passed (input FX/native/mixer/master + hosted chain).
+- build/chain-afx-definition.log: afx_definition_contract passed.
+- build/cli-discovery-chain-final.log: CliDiscoveryTests 15 passed.
+- build/frontend-tests-chain-final.log: FrontendTests passed; node --check looper.js passed.
+
+COVERAGE: Reproducer/new checks in tests/HostedInstrumentTests.cpp cover malformed/unknown/expired/stale/no-envelope rejection, duplicate independent instances/state, bypass, reorder/removal/readd durable IDs, exact native-hosted order references, DRY/WET/fader, zero callback new/delete, chain/full presets with rename bindings, host missing-plugin retention/recovery, and project archive open. Updated schema expectations in MasterRecordTests/ProjectSaveTests and parser/CLI checks. Note config profile path lists do not explicitly name tests/HostedInstrumentTests.cpp; it is embedded by tests/DuskProcessorTests.cpp in the rebuilt aion_dusk_processor_tests target.
+
+REMAINING: deterministic coordinator build/acceptance validation and fresh independent audio/state/concurrency audit. Physical VST3/LV2 binaries, audio devices/DAWs and listening remain unverified; deterministic checks use the in-process JUCE fixture.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 ordered hosted-effect chain defects from audit-c1332f2ea3c041658800efdcce309258: broken hosted bypass checkbox and epoch/publication rollback and native tail safety
+ACTIVE ASSIGNMENT: Repair the ordered hosted-effect chain candidate from HEAD 1953f5e13c1aaaf3eb360b4b4aed080e3cbc755f using audit findings at build/agent-automation/runs/audit-c1332f2ea3c041658800efdcce309258/audit-report.json. Smallest reproducer: create a hosted placement in InputId 0, click its hosted bypass checkbox in the Input strip (resources/native/looper.js:1503-1510); the box is checked=bypass but the request sends bypass=!toggle.checked, so the native state never toggles and the UI reverts. Make checkbox state and request semantics consistent, and make HostedInstrumentHost::publishClear still publish a clear on allocation failure. Make commitHostedChainStageLocked/project-open/setStateInformation publication rollback-safe so a failed or aborted newer epoch cannot delete an earlier accepted but unadopted pending runtime. Handle native slot tail/handle retirement when a native slot is cleared while an ordered hosted chain stays active.
+ACCEPTANCE CHECKLIST:
+- Focused WebView2 or DOM/native test clicks the hosted bypass checkbox in both directions and observes the expected native bypass/status and audible host processing change
+- Regression covers publishClear allocation fallback and failed configureMixer/project-abort rollback preserving the earlier accepted pending runtime
+- Regression covers clearing a native delay/reverb/compressor slot while a hosted chain is ordered without freezing tails or leaking handles
+- Existing 64/128 hosted chain, master-record, preset/project restore, callback zero-allocation and frontend/CLI checks pass with fresh current evidence
+- Fresh independent audio/state/concurrency review confirms the repairs and no protected owner/private path is stagedTASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 ordered hosted-effect chain defects from audit-c1332f2ea3c041658800efdcce309258: broken hosted bypass checkbox and epoch/publication rollback and native tail safety
+OUTCOME (candidate, awaiting deterministic validation/independent audit):
+- resources/native/looper.js hosted bypass checkbox now sends bypass=toggle.checked matching checked=bypass; DOM/VM regression clicks both directions, verifies exact RPCs/status/disabled.
+- HostedInstrumentHost staged publication preserves earlier pending runtime on rollback; publishClear allocation-failure fallback uses preallocated pooled clear tokens; commit/rollback wired through commitHostedChainStageLocked, project-open, setStateInformation.
+- InputMixer ordered chunk path ticks unlisted native slots so cleared delay/reverb tails drain; regression covers audible delay and reverb tails with hosted chain ordered.
+CHANGED FILES: resources/native/looper.js, source/core/InputMixer.h, source/plugin/HostedInstrumentHost.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/FrontendTests.cjs, tests/HostedInstrumentTests.cpp.
+LOCAL EVIDENCE:
+- frontend: build/agent-automation/dev-logs/frontend-hosted-bypass.log
+- build: build/agent-automation/dev-logs/hosted-repair-build4-20261229T043042876337Z-4d51c612.log
+- hosted-instrument 64/128 PASS: dev-logs/hosted-instrument-64d-20261229T043149780517Z-49df5e17.log and -128c-20261229T043149781518Z-c7ec814b.log
+REMAINING: coordinator deterministic Windows/Linux 64/128 builds/tests (master-record, project-save, native UI smoke), fresh independent audio/state/concurrency review. Real plugin-backed WebView2 hosted-click/audio check not possible in metadata-only UI fixture; DOM checkbox test plus native protocol PCM/status coverage used. No protected paths staged; deepchat archive appended.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 ordered hosted-chain staged-publication rollback race in HostedInstrumentHost::beginBlockEpoch cancelled-epoch audio path
+ACTIVE ASSIGNMENT: Repair source/plugin/HostedInstrumentHost.h lines 517-546 (beginBlockEpoch cancelled-staged branch). A stale audio load of rolled-back epoch E1 currently runs staged.exchange(nullptr) and retires an E2 token staged by the message thread for a newer valid transaction. Smallest reproducer interleaving: publish E1; audio loads stagedEpoch=E1 and pauses; message rollbackStagedEpoch(E1); message publishRuntime/publishClear E2; audio resumes cancelled branch and exchanges/retires E2; message commitStagedEpoch(E2). Make staged token consumption epoch-coherent so audio never retires a newer-epoch token and a commit cannot lose a staged token already observed by audio. Keep the hosted bypass checkbox and native tail fixes unchanged. Focused evidence root: build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/; audit receipt: build/agent-automation/runs/audit-896702d0493b4808a19f33ca47634c0a/audit-report.json.
+ACCEPTANCE CHECKLIST:
+- Add a deterministic regression in tests/HostedInstrumentTests.cpp that exercises rollback E1 followed by publication/commit E2 with a stale audio staged-epoch observation and proves the E2 runtime or clear is neither retired nor lost and produces the correct status/audio
+- Verify commit/rollback resource ownership remains allocation-free on the audio callback and preserves earlier accepted pending publications on refused configure and aborted project/state restores
+- Rebuild and pass focused HostedInstrumentTests plus processor project/master-record coverage at 64/128 with zero callback new/delete
+- Obtain fresh independent audio, state and concurrency review before guarded acceptance and pushTASK TYPE: implementation candidate
+FEATURE IDENTITY: InputId 0 ordered hosted-chain staged-publication rollback race in HostedInstrumentHost::beginBlockEpoch cancelled-epoch audio path
+STATUS: candidate ready for deterministic validation and fresh independent audio/state/concurrency review.
+SOURCE CHECKPOINT: working tree on 1953f5e13c1aaaf3eb360b4b4aed080e3cbc755f (uncommitted).
+CHANGED FILES: source/plugin/HostedInstrumentHost.h, tests/HostedInstrumentTests.cpp.
+OUTCOME: Staged token observation/claim is now epoch-validated under a single audio hazard slot; message-side staged disposal defers reclamation while the hazard is held; cancelled tokens are left to rollback disposal and never retired from a stale observation; commit/rollback ownership and earlier pending preservation are retained. Added deterministic regressions for stale observation + rollback E1 + publishRuntime E2, publishClear E2, and commit racing an observed staged token, proving E2 is neither retired nor lost and produces correct status/audio. No callback allocation or blocking lock added.
+LOCAL EVIDENCE (focused development only):
+- build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-rebuild-20261229T053401940624Z-7ccf224c.log (target rebuild exit 0)
+- build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-64-20261229T053656261707Z-f0a5c5db.log (hosted 64 pass)
+- build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-128-r2-20261229T053736004406Z-66095880.log (hosted 128 pass)
+- build/agent-automation/runs/01321d4497a34131ae9dead2ac6131f2/dev-hosted-128-20261229T053711294855Z-beeece79.log (preserved earlier 128 save-timeout flake during concurrent filesystem scan; clean rerun passed)
+REMAINING: deterministic coordinator build/validation (project/master-record 64/128, Linux applicable checks), fresh independent review, guarded acceptance and push.

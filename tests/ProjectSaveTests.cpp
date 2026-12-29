@@ -2245,7 +2245,7 @@ int projectSaveProcessorTests(int block){
             &&savedDusk->getChildByName("Parameters")!=nullptr,
             "project archive state carries strict native:dusk FxSlot XML");
         auto* libraryXml=mixerXml?mixerXml->getChildByName("InputFxLibrary"):nullptr;
-        loadCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==2
+        loadCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==3
             &&libraryXml->getStringAttribute("nextPresetId")=="5"
             &&libraryXml->getStringAttribute("nextChainPresetId")=="1"
             &&libraryXml->getNumChildElements()==3,
@@ -3198,7 +3198,7 @@ int projectSaveProcessorTests(int block){
         rejectStateVariant("bad-input-fx-library-version.aionp",[&](juce::ValueTree& tree){
             auto library=tree.getChildWithName("MixerState").getChild(1);
             loadCheck(library.hasType("InputFxLibrary"),"fixture input FX library node");
-            library.setProperty("version","3",nullptr);
+            library.setProperty("version","4",nullptr);
         },"unknown input FX library version","preset library");
         rejectStateVariant("duplicate-input-fx-preset-name.aionp",[&](juce::ValueTree& tree){
             auto library=tree.getChildWithName("MixerState").getChild(1);

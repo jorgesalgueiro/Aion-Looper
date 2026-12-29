@@ -2107,7 +2107,7 @@ ${looper.slice(titleStart,titleEnd)}
      getElementById:id=>id==='native-fx-tab-input-0'?tab:null},
     window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}}),
      AionEqPresetValues:name=>['Drums','Bass','Guitar','Vocal Presence','Telephone'].includes(name)?{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}:null},
-    inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,enabled:()=>true,
+    inputFxPanels:makeEl(),inputFxActive:true,documentPane:null,rows:[{}],alive:true,enabled:()=>true,
     scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
     midi:{render(){}},mergeNotice:{observe(){}},
     releaseStutter:()=>{},createRows:()=>{},createLiveRows:()=>{},
@@ -3181,6 +3181,54 @@ ${looper.slice(titleStart,titleEnd)}
    assert.equal(h2.state.calls.length,beforeLong,'unsupported factory chain preset sends no truncated request');
    assert(h2.state.errors.at(-1).startsWith('Use up to four input effect letters: ')&&h2.state.errors.at(-1).includes('unavailable on inputs'),'unsupported factory chain preset surfaces an honest input capacity/backend message');
    assert.equal(h2.api.chainInput().value,'','rejected unsupported factory chain preset keeps the authoritative native chain');
+  }
+  {
+   // Hosted bypass checkbox is checked=bypass, so a click must request the new
+   // checked state in both directions and reflect native status/disabled state.
+   const hostedSnapshot=(bypass,status='ready')=>({generation:7,mixer:{inputs:[{
+    fxSlots:[],chainOrder:'[C1]',
+    hostedEffects:[{placementId:9,reference:'C1',status,bypass}]}]}});
+   const h=await makeHarness();
+   await h.setSnapshot(hostedSnapshot(false));
+   const hostedToggle=()=>{
+    const holder=h.api.links().children.find(entry=>entry.dataset.hosted==='true');
+    assert(holder,'hosted placement renders a strip row');
+    assert.equal(holder.dataset.placementId,'9');
+    return {holder,toggle:holder.children[0],link:holder.children[1]};
+   };
+   let row=hostedToggle();
+   assert.equal(row.toggle.checked,false,'unbypassed hosted checkbox starts unchecked');
+   assert.equal(row.toggle.disabled,false);
+   assert.equal(row.link.textContent,'[C1]');
+   h.setRpc(async()=>({ok:true}));
+   row.toggle.checked=true;
+   await row.toggle.listeners.change[0]();
+   let request=h.state.calls.at(-1);
+   assert.deepEqual(JSON.parse(JSON.stringify({operation:request.operation,action:request.action,
+    placementId:request.placementId,bypass:request.bypass,generation:request.generation})),
+    {operation:'hostedEffect',action:'bypass',placementId:9,bypass:true,generation:7},
+    'clicking unchecked hosted checkbox requests bypass=true');
+   assert.equal(typeof request.expiresAt,'number','hosted bypass keeps its bounded expiry');
+   await h.setSnapshot(hostedSnapshot(true));
+   row=hostedToggle();
+   assert.equal(row.toggle.checked,true,'accepted native bypass keeps hosted checkbox checked');
+   assert(row.link.title.includes('ready')&&row.link.title.includes('BYPASSED'),'accepted bypass updates hosted status tooltip');
+   row.toggle.checked=false;
+   await row.toggle.listeners.change[0]();
+   request=h.state.calls.at(-1);
+   assert.deepEqual(JSON.parse(JSON.stringify({operation:request.operation,action:request.action,
+    placementId:request.placementId,bypass:request.bypass,generation:request.generation})),
+    {operation:'hostedEffect',action:'bypass',placementId:9,bypass:false,generation:7},
+    'clicking checked hosted checkbox requests bypass=false');
+   await h.setSnapshot(hostedSnapshot(false));
+   row=hostedToggle();
+   assert.equal(row.toggle.checked,false,'accepted native unbypass keeps hosted checkbox unchecked');
+   assert(!row.link.title.includes('BYPASSED'),'unbypassed tooltip clears BYPASSED');
+   await h.setSnapshot(hostedSnapshot(true,'missing'));
+   row=hostedToggle();
+   assert.equal(row.toggle.checked,true,'missing hosted placement keeps its saved bypass flag');
+   assert.equal(row.toggle.disabled,true,'missing hosted placement disables bypass clicks');
+   assert.equal(h.state.errors.length,0,'successful hosted bypass requests emit no notify errors');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
  }

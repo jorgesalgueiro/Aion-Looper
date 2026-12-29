@@ -127,6 +127,43 @@ inline ReverbSettings inputReverbSettings(const InputFxSettings& fx) noexcept {
     return state;
 }
 using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
+static_assert(inputFxCapacity==hostedEffectChainMaxNative,"input chain native capacity");
+struct InputChainStep {
+    bool hosted=false;
+    std::uint8_t nativeSlot=0;
+    std::uint8_t hostSlot=0;
+    bool operator==(const InputChainStep&) const=default;
+};
+struct InputChainOrder {
+    std::array<InputChainStep,hostedEffectChainMaxSteps> steps{};
+    std::uint8_t size=0;
+    bool operator==(const InputChainOrder&) const=default;
+};
+inline bool validInputChainOrder(const InputFxChain& chain,const InputChainOrder& order) noexcept {
+    if(order.size==0)return true;
+    if(order.size>order.steps.size())return false;
+    std::uint32_t nativeSeen=0,hostSeen=0;
+    for(std::size_t i=0;i<order.size;++i){
+        const auto& step=order.steps[i];
+        if(step.hosted){
+            if(step.hostSlot>=hostedEffectChainMaxPlacements)return false;
+            const std::uint32_t bit=1u<<step.hostSlot;
+            if(hostSeen&bit)return false;
+            hostSeen|=bit;
+        }else{
+            if(step.nativeSlot>=inputFxCapacity||chain[step.nativeSlot].backend==InputFxBackend::empty)
+                return false;
+            const std::uint32_t bit=1u<<step.nativeSlot;
+            if(nativeSeen&bit)return false;
+            nativeSeen|=bit;
+        }
+    }
+    for(std::size_t i=0;i<inputFxCapacity;++i){
+        const bool occupied=chain[i].backend!=InputFxBackend::empty;
+        if(occupied&&!(nativeSeen&(1u<<i)))return false;
+    }
+    return true;
+}
 // Letters are presentation references. Reordering retains each occurrence's
 // complete settings; parsing stages the result so rejection changes nothing.
 inline char inputFxLetter(InputFxBackend backend) noexcept {
@@ -224,16 +261,30 @@ struct InputFxPreset {
     std::uint32_t id=0;
     std::string name;
     InputFxChain chain{};
+    HostedEffectChainState hosted{}; // Complete InputId 0 hosted chain state/order/bindings.
 };
 // Order-only chain presets are shared by loop chains and the InputId 0 FX chain.
 // They carry no effect settings: recall keeps each matching placement's current
 // settings and only changes order/membership. IDs are a separate monotonic
 // namespace from complete FX presets, so a GUI/CLI request always names its kind.
 inline constexpr std::size_t userChainPresetCapacity=32;
+struct InputChainBinding {
+    std::uint64_t libraryKey=0;
+    plugin_chain::Alias reference{};
+    bool operator==(const InputChainBinding&) const=default;
+};
+inline bool validInputChainBinding(const InputChainBinding& binding) noexcept {
+    if(binding.libraryKey==0)return false;
+    plugin_chain::Alias validated;
+    return binding.reference.size!=0
+        &&plugin_chain::parseAlias(binding.reference.text(),validated)
+        &&validated==binding.reference;
+}
 struct UserChainPreset {
     std::uint32_t id=0;
     std::string name;
-    std::string order; // Canonical uppercase effect letters, unique, 1..16.
+    std::string order; // Canonical uppercase effect letters and bracketed references.
+    std::vector<InputChainBinding> bindings; // Hosted placement bindings, empty for native-only orders.
 };
 struct InputFxLibrary {
     std::uint32_t nextPresetId=1;
@@ -272,22 +323,47 @@ inline bool validInputFxPresetName(std::string_view name) noexcept {
     return hasText;
 }
 // Stored order is canonical text, not a normalized request: uppercase A..Z
-// letters within the native SignalChain capacity. Repeated letters are legal
-// because an input FX chain may hold duplicate backends; a loop target then
-// rejects them at recall instead of truncating. Whether a target can represent
-// the letters (registered .afx letters, input backends, placement limit) is
-// checked at recall too.
+// letters and bracketed plugin references within the 256-byte editor bound.
+// Repeated letters are legal because an input FX chain may hold duplicate
+// backends; a loop target then rejects them at recall instead of truncating.
+// Whether a target can represent the letters/bindings is checked at recall.
 inline bool validUserChainOrder(std::string_view order) noexcept {
-    if(order.empty()||order.size()>SignalChain::capacity)return false;
-    for(const char code:order)if(code<'A'||code>'Z')return false;
-    return true;
+    if(order.empty()||order.size()>plugin_chain::Plan::maxText)return false;
+    unsigned native=0,external=0;
+    for(std::size_t i=0;i<order.size();++i){
+        if(order[i]=='['){
+            const auto close=order.find(']',i+1);
+            if(close==order.npos||++external>hostedEffectChainMaxPlacements)return false;
+            plugin_chain::Alias alias;
+            if(!plugin_chain::parseAlias(order.substr(i+1,close-i-1),alias))return false;
+            i=close;
+            continue;
+        }
+        if(order[i]<'A'||order[i]>'Z')return false;
+        if(++native>SignalChain::capacity)return false;
+    }
+    return native+external>0;
 }
 inline bool validInputFxLibrary(const InputFxLibrary& library) noexcept {
     if(library.nextPresetId<1||library.count>inputFxPresetCapacity)return false;
     for(std::size_t i=0;i<library.count;++i){
         const auto& preset=library.presets[i];
         if(preset.id<1||preset.id>=library.nextPresetId
-            ||!validInputFxPresetName(preset.name)||!validInputFxChain(preset.chain))return false;
+            ||!validInputFxPresetName(preset.name)||!validInputFxChain(preset.chain)
+            ||!validHostedEffectChainState(preset.hosted))return false;
+        if(!preset.hosted.placements.empty()){
+            std::array<bool,inputFxCapacity> nativeSeen{};
+            for(std::size_t stepIndex=0;stepIndex<preset.hosted.orderSize;++stepIndex){
+                const auto& step=preset.hosted.order[stepIndex];
+                if(step.hosted)continue;
+                if(step.nativeSlot>=inputFxCapacity
+                    ||preset.chain[step.nativeSlot].backend==InputFxBackend::empty
+                    ||nativeSeen[step.nativeSlot])return false;
+                nativeSeen[step.nativeSlot]=true;
+            }
+            for(std::size_t slot=0;slot<inputFxCapacity;++slot)
+                if(preset.chain[slot].backend!=InputFxBackend::empty&&!nativeSeen[slot])return false;
+        }
         for(std::size_t j=0;j<i;++j)
             if(library.presets[j].id==preset.id||library.presets[j].name==preset.name)return false;
     }
@@ -295,7 +371,15 @@ inline bool validInputFxLibrary(const InputFxLibrary& library) noexcept {
     for(std::size_t i=0;i<library.chainPresetCount;++i){
         const auto& preset=library.chainPresets[i];
         if(preset.id<1||preset.id>=library.nextChainPresetId
-            ||!validInputFxPresetName(preset.name)||!validUserChainOrder(preset.order))return false;
+            ||!validInputFxPresetName(preset.name)||!validUserChainOrder(preset.order)
+            ||preset.bindings.size()>hostedEffectChainMaxPlacements)return false;
+        for(const auto& binding:preset.bindings)
+            if(!validInputChainBinding(binding))return false;
+        if(!preset.bindings.empty()){
+            std::size_t external=0;
+            for(const char code:preset.order)if(code=='[')++external;
+            if(external!=preset.bindings.size())return false;
+        }
         for(std::size_t j=0;j<i;++j)
             if(library.chainPresets[j].id==preset.id||library.chainPresets[j].name==preset.name)return false;
     }
@@ -321,6 +405,8 @@ struct InputStripSettings {
     bool solo=false; // Monitor-only; never edits M, DRY or WET.
     LoopCaptureTap loopCaptureTap=LoopCaptureTap::wet;
     InputFxChain fx{};
+    InputChainOrder order{}; // Explicit native+hosted order; empty means native slots 0..3.
+    std::uint64_t chainEpoch=0; // Runtime-only host handoff boundary; never persisted.
 };
 struct MixerSettings {
     static constexpr std::uint32_t version=3;
@@ -339,7 +425,7 @@ inline bool validMixerSettings(const MixerSettings& s) noexcept {
     if(!std::isfinite(s.input.fader)||s.input.fader<0.0f||s.input.fader>2.0f)return false;
     if(!std::isfinite(s.input.pan)||s.input.pan<0.0f||s.input.pan>10.0f)return false;
     if(s.input.loopCaptureTap!=LoopCaptureTap::dry&&s.input.loopCaptureTap!=LoopCaptureTap::wet)return false;
-    return validInputFxChain(s.input.fx);
+    return validInputFxChain(s.input.fx)&&validInputChainOrder(s.input.fx,s.input.order);
 }
 struct InputStripView {
     std::uint32_t inputId=0;
@@ -594,10 +680,10 @@ public:
         finalizeSample(dry,wet);
         return last;
     }
-    // Chunked path used by the engine when an InputId 0 hosted effect insert is
-    // active. It performs the exact per-sample native strip maths, applies the
-    // hosted effect in place on the WET stream after trim/native FX, then
-    // finalizes meter/performed taps. Never allocates.
+    // Chunked path used by the engine when an InputId 0 hosted effect chain is
+    // active. Native and hosted placements execute in the exact persisted/edited
+    // order; DRY stays unprocessed and WET is finalized before fader/pan/meters.
+    // Every set is a prepared buffer or a lock-free host slot. Never allocates.
     const InputTapSample* processChunk(const float* inLeft,const float* inRight,int frames,
                                        HostedEffectSource* hosted) noexcept {
         if(!inLeft||!inRight||frames<=0||frames>inputFxChunkCapacity)return nullptr;
@@ -605,15 +691,55 @@ public:
         auto& wetRight=(*wetRightScratch);
         auto& taps=(*tapsScratch);
         for(int n=0;n<frames;++n){
-            Stereo dry{},wet{};
-            stripSample(inLeft[n],inRight[n],dry,wet);
+            float left=inLeft[n],right=inRight[n];
+            left=std::isfinite(left)?left:0.0f;
+            right=std::isfinite(right)?right:0.0f;
+            float dryLeft=left,dryRight=right;
+            switch(settings.input.sourceMode){
+            case InputSourceMode::monoLeft:dryLeft=dryRight=left;break;
+            case InputSourceMode::monoRight:dryLeft=dryRight=right;break;
+            case InputSourceMode::stereo:
+            case InputSourceMode::hostedInstrument:break;
+            }
+            advance();
             const auto index=static_cast<std::size_t>(n);
-            taps[index].dry=dry;
-            wetLeft[index]=wet.left;
-            wetRight[index]=wet.right;
+            taps[index].dry={dryLeft,dryRight};
+            wetLeft[index]=dryLeft*trimCurrent;
+            wetRight[index]=dryRight*trimCurrent;
         }
-        if(hosted&&hosted->hasActiveEffect())
-            (void)hosted->render(wetLeft.data(),wetRight.data(),frames);
+        if(settings.input.order.size>0){
+            std::array<bool,inputFxCapacity> orderedNative{};
+            for(std::size_t s=0;s<settings.input.order.size;++s){
+                const auto& step=settings.input.order.steps[s];
+                if(step.hosted){
+                    if(hosted)(void)hosted->renderSlot(step.hostSlot,wetLeft.data(),wetRight.data(),frames);
+                }else{
+                    if(step.nativeSlot<inputFxCapacity)orderedNative[step.nativeSlot]=true;
+                    for(int n=0;n<frames;++n){
+                        const auto index=static_cast<std::size_t>(n);
+                        processNativeSlot(step.nativeSlot,wetLeft[index],wetRight[index]);
+                    }
+                }
+            }
+            // A native slot cleared out of a still-ordered chain must keep
+            // draining its tail (and returning pooled handles) exactly like the
+            // fixed-slot strip path instead of freezing its runtime state.
+            for(std::size_t i=0;i<inputFxCapacity;++i){
+                if(orderedNative[i])continue;
+                for(int n=0;n<frames;++n){
+                    const auto index=static_cast<std::size_t>(n);
+                    processNativeSlot(i,wetLeft[index],wetRight[index]);
+                }
+            }
+        }else{
+            for(std::size_t i=0;i<inputFxCapacity;++i)
+                for(int n=0;n<frames;++n){
+                    const auto index=static_cast<std::size_t>(n);
+                    processNativeSlot(i,wetLeft[index],wetRight[index]);
+                }
+            if(hosted&&hosted->hasActiveEffect())
+                (void)hosted->render(wetLeft.data(),wetRight.data(),frames);
+        }
         for(int n=0;n<frames;++n){
             const std::size_t index=static_cast<std::size_t>(n);
             const Stereo wet{wetLeft[index],wetRight[index]};
@@ -634,6 +760,8 @@ public:
     bool captureWet() const noexcept {return settings.input.loopCaptureTap==LoopCaptureTap::wet;}
     bool usesHostedInstrument() const noexcept {return settings.input.sourceMode==InputSourceMode::hostedInstrument;}
     float monitorLevel() const noexcept {return monitorLevelCurrent;}
+    std::uint64_t chainEpoch() const noexcept {return settings.input.chainEpoch;}
+    bool hasOrderedChain() const noexcept {return settings.input.order.size>0;}
 private:
     struct EffectRuntime {
         SmoothedEqualizer eq{};
@@ -672,6 +800,98 @@ private:
         std::array<std::int8_t,inputFxCapacity> duskHandle{};
     };
     static_assert(std::is_trivially_copyable_v<MixerConfig>);
+    void processNativeSlot(std::size_t i,float& wetLeft,float& wetRight) noexcept {
+        auto& effect=effects[i];const auto& target=settings.input.fx[i];
+        const float destination=target.backend==InputFxBackend::equalizer&&target.enabled?1.0f:0.0f;
+        if(effect.mix<destination)effect.mix=std::min(destination,effect.mix+rampStep);
+        else if(effect.mix>destination)effect.mix=std::max(destination,effect.mix-rampStep);
+        if(target.backend==InputFxBackend::equalizer||effect.mix>0.0f){
+            float leftEq=0,rightEq=0;
+            effect.eq.process(&wetLeft,&wetRight,&leftEq,&rightEq,1);
+            if(effect.mix==1.0f){wetLeft=leftEq;wetRight=rightEq;}
+            else if(effect.mix>0.0f){wetLeft+=(leftEq-wetLeft)*effect.mix;wetRight+=(rightEq-wetRight)*effect.mix;}
+        }
+        if(effect.compressorActive){
+            auto& compressor=(*compressors)[i];
+            const float inLeft=wetLeft,inRight=wetRight;
+            compressor.process(&inLeft,&inRight,2,&wetLeft,&wetRight,1);
+            if(effect.compressorTail&&!compressor.transitioning()){
+                effect.compressorTail=false;effect.compressorActive=false;
+                compressor.cancelTransition();
+            }
+        }
+        if(effect.delayEngaged){
+            auto& delay=(*delays)[i];
+            if(effect.delaySettings.enabled||!delay.idle()){
+                float outLeft=wetLeft,outRight=wetRight;
+                delay.tick(wetLeft,wetRight,outLeft,outRight);
+                wetLeft=outLeft;wetRight=outRight;
+            }
+            if(!effect.delaySettings.enabled&&delay.idle()
+                &&settings.input.fx[i].backend!=InputFxBackend::delay)
+                effect.delayEngaged=false;
+        }
+        if(effect.driveReady&&!(*drives)[i].isBypassed()){
+            const auto out=(*drives)[i].tick(wetLeft,wetRight);
+            wetLeft=out[0];wetRight=out[1];
+        }
+        if(effect.fuzzReady&&!(*fuzzes)[i].isBypassed()){
+            const auto out=(*fuzzes)[i].tick(wetLeft,wetRight);
+            wetLeft=out[0];wetRight=out[1];
+        }
+        if(effect.reverbActive||effect.reverbPrevious){
+            const float inputLeft=wetLeft,inputRight=wetRight;
+            float nextLeft=inputLeft,nextRight=inputRight;
+            if(effect.reverbActive)
+                (void)effect.reverbActive->tick(inputLeft,inputRight,nextLeft,nextRight);
+            if(effect.reverbPrevious&&effect.reverbFadeRemaining){
+                float oldLeft=inputLeft,oldRight=inputRight;
+                (void)effect.reverbPrevious->tick(inputLeft,inputRight,oldLeft,oldRight);
+                const double blend=1.0-static_cast<double>(effect.reverbFadeRemaining)
+                    /static_cast<double>(reverbFadeFrames);
+                nextLeft=static_cast<float>(oldLeft+blend*(static_cast<double>(nextLeft)-oldLeft));
+                nextRight=static_cast<float>(oldRight+blend*(static_cast<double>(nextRight)-oldRight));
+                if(!--effect.reverbFadeRemaining){
+                    retireReverbHandle(i,effect.reverbPreviousHandle);
+                    effect.reverbPrevious=nullptr;effect.reverbPreviousHandle=-1;
+                }
+            }else if(effect.reverbPrevious){
+                retireReverbHandle(i,effect.reverbPreviousHandle);
+                effect.reverbPrevious=nullptr;effect.reverbPreviousHandle=-1;
+            }
+            wetLeft=nextLeft;wetRight=nextRight;
+        }
+        if(effect.duskActive&&(effect.duskSettings.enabled||effect.duskFadeRemaining)){
+            const float il[1]{wetLeft},ir[1]{wetRight};
+            float ol[1]{wetLeft},orr[1]{wetRight};
+            if(effect.duskActive->process(std::span<const float>(il,1),
+                std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
+                wetLeft=ol[0];wetRight=orr[0];
+            }
+            if(!effect.duskSettings.enabled&&effect.duskFadeRemaining)
+                --effect.duskFadeRemaining;
+        }
+        if(effect.zigZActive&&(effect.zigZSettings.enabled||effect.zigZFadeRemaining)){
+            const float il[1]{wetLeft},ir[1]{wetRight};
+            float ol[1]{wetLeft},orr[1]{wetRight};
+            if(effect.zigZActive->process(std::span<const float>(il,1),
+                std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
+                wetLeft=ol[0];wetRight=orr[0];
+            }
+            if(!effect.zigZSettings.enabled&&effect.zigZFadeRemaining)
+                --effect.zigZFadeRemaining;
+        }
+        if(effect.grizActive&&(effect.grizSettings.enabled||effect.grizFadeRemaining)){
+            const float il[1]{wetLeft},ir[1]{wetRight};
+            float ol[1]{wetLeft},orr[1]{wetRight};
+            if(effect.grizActive->process(std::span<const float>(il,1),
+                std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
+                wetLeft=ol[0];wetRight=orr[0];
+            }
+            if(!effect.grizSettings.enabled&&effect.grizFadeRemaining)
+                --effect.grizFadeRemaining;
+        }
+    }
     void stripSample(float left,float right,Stereo& dry,Stereo& wet) noexcept {
         left=std::isfinite(left)?left:0.0f;
         right=std::isfinite(right)?right:0.0f;
@@ -685,98 +905,8 @@ private:
         advance();
         // Zero-latency DRY path: DRY remains untouched; WET is post trim/FX.
         float wetLeft=dryLeft*trimCurrent,wetRight=dryRight*trimCurrent;
-        for(std::size_t i=0;i<inputFxCapacity;++i){
-            auto& effect=effects[i];const auto& target=settings.input.fx[i];
-            const float destination=target.backend==InputFxBackend::equalizer&&target.enabled?1.0f:0.0f;
-            if(effect.mix<destination)effect.mix=std::min(destination,effect.mix+rampStep);
-            else if(effect.mix>destination)effect.mix=std::max(destination,effect.mix-rampStep);
-            if(target.backend==InputFxBackend::equalizer||effect.mix>0.0f){
-                float leftEq=0,rightEq=0;
-                effect.eq.process(&wetLeft,&wetRight,&leftEq,&rightEq,1);
-                if(effect.mix==1.0f){wetLeft=leftEq;wetRight=rightEq;}
-                else if(effect.mix>0.0f){wetLeft+=(leftEq-wetLeft)*effect.mix;wetRight+=(rightEq-wetRight)*effect.mix;}
-            }
-            if(effect.compressorActive){
-                auto& compressor=(*compressors)[i];
-                const float inLeft=wetLeft,inRight=wetRight;
-                compressor.process(&inLeft,&inRight,2,&wetLeft,&wetRight,1);
-                if(effect.compressorTail&&!compressor.transitioning()){
-                    effect.compressorTail=false;effect.compressorActive=false;
-                    compressor.cancelTransition();
-                }
-            }
-            if(effect.delayEngaged){
-                auto& delay=(*delays)[i];
-                if(effect.delaySettings.enabled||!delay.idle()){
-                    float outLeft=wetLeft,outRight=wetRight;
-                    delay.tick(wetLeft,wetRight,outLeft,outRight);
-                    wetLeft=outLeft;wetRight=outRight;
-                }
-                if(!effect.delaySettings.enabled&&delay.idle()
-                    &&settings.input.fx[i].backend!=InputFxBackend::delay)
-                    effect.delayEngaged=false;
-            }
-            if(effect.driveReady&&!(*drives)[i].isBypassed()){
-                const auto out=(*drives)[i].tick(wetLeft,wetRight);
-                wetLeft=out[0];wetRight=out[1];
-            }
-            if(effect.fuzzReady&&!(*fuzzes)[i].isBypassed()){
-                const auto out=(*fuzzes)[i].tick(wetLeft,wetRight);
-                wetLeft=out[0];wetRight=out[1];
-            }
-            if(effect.reverbActive||effect.reverbPrevious){
-                const float inputLeft=wetLeft,inputRight=wetRight;
-                float nextLeft=inputLeft,nextRight=inputRight;
-                if(effect.reverbActive)
-                    (void)effect.reverbActive->tick(inputLeft,inputRight,nextLeft,nextRight);
-                if(effect.reverbPrevious&&effect.reverbFadeRemaining){
-                    float oldLeft=inputLeft,oldRight=inputRight;
-                    (void)effect.reverbPrevious->tick(inputLeft,inputRight,oldLeft,oldRight);
-                    const double blend=1.0-static_cast<double>(effect.reverbFadeRemaining)
-                        /static_cast<double>(reverbFadeFrames);
-                    nextLeft=static_cast<float>(oldLeft+blend*(static_cast<double>(nextLeft)-oldLeft));
-                    nextRight=static_cast<float>(oldRight+blend*(static_cast<double>(nextRight)-oldRight));
-                    if(!--effect.reverbFadeRemaining){
-                        retireReverbHandle(i,effect.reverbPreviousHandle);
-                        effect.reverbPrevious=nullptr;effect.reverbPreviousHandle=-1;
-                    }
-                }else if(effect.reverbPrevious){
-                    retireReverbHandle(i,effect.reverbPreviousHandle);
-                    effect.reverbPrevious=nullptr;effect.reverbPreviousHandle=-1;
-                }
-                wetLeft=nextLeft;wetRight=nextRight;
-            }
-            if(effect.duskActive&&(effect.duskSettings.enabled||effect.duskFadeRemaining)){
-                const float il[1]{wetLeft},ir[1]{wetRight};
-                float ol[1]{wetLeft},orr[1]{wetRight};
-                if(effect.duskActive->process(std::span<const float>(il,1),
-                    std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
-                    wetLeft=ol[0];wetRight=orr[0];
-                }
-                if(!effect.duskSettings.enabled&&effect.duskFadeRemaining)
-                    --effect.duskFadeRemaining;
-            }
-            if(effect.zigZActive&&(effect.zigZSettings.enabled||effect.zigZFadeRemaining)){
-                const float il[1]{wetLeft},ir[1]{wetRight};
-                float ol[1]{wetLeft},orr[1]{wetRight};
-                if(effect.zigZActive->process(std::span<const float>(il,1),
-                    std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
-                    wetLeft=ol[0];wetRight=orr[0];
-                }
-                if(!effect.zigZSettings.enabled&&effect.zigZFadeRemaining)
-                    --effect.zigZFadeRemaining;
-            }
-            if(effect.grizActive&&(effect.grizSettings.enabled||effect.grizFadeRemaining)){
-                const float il[1]{wetLeft},ir[1]{wetRight};
-                float ol[1]{wetLeft},orr[1]{wetRight};
-                if(effect.grizActive->process(std::span<const float>(il,1),
-                    std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
-                    wetLeft=ol[0];wetRight=orr[0];
-                }
-                if(!effect.grizSettings.enabled&&effect.grizFadeRemaining)
-                    --effect.grizFadeRemaining;
-            }
-        }
+        for(std::size_t i=0;i<inputFxCapacity;++i)
+            processNativeSlot(i,wetLeft,wetRight);
         dry={dryLeft,dryRight};
         wet={wetLeft,wetRight};
     }

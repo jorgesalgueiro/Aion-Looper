@@ -948,14 +948,23 @@ example two Distortion or two Reverb occurrences) render independent regular
 panels. The GLOBAL/FULL preset library stays below the panels; routing and gain
 controls stay in the mixer.
 
-`mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
-atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),
-F (Fuzz), B (Reverb), K (Dusk), Z (ZigZ) and G (Griz). The current capacity remains four placements. Each
-retained occurrence keeps its complete settings and bypass/preset state;
-new occurrences start with native defaults, bypassed. Empty order clears the
-chain. Unsupported letters (including Reverse), invalid types and over-capacity
-orders reject without changing settings. All requests require the current
-generation. `fx` requests may also supply `expectedBackend` to reject a stale
+`mixer` action `chain`, `inputId:0`, `order:"Q[C1]TC[C1]D"` edits the whole input
+chain atomically. Native letters are Q (EQ), C (Compressor), D (Delay),
+T (Distortion), F (Fuzz), B (Reverb), K (Dusk), Z (ZigZ) and G (Griz); up to
+four native placements and up to sixteen bracketed verified library effect
+references may be interleaved in one 256-byte order. References resolve on the
+message thread through `core/PluginChain.h`; instruments, unknown/malformed
+aliases, reverse/loop-only letters and over-capacity orders reject without
+loading plugins or changing state. Each occurrence of the same reference creates
+an independent instance with a durable per-input placement ID and opaque state;
+reordering preserves retained instances, renames update display aliases without
+changing bindings, and removal retires only unmatched instances. Bracket edits
+and edits/recalls touching hosted placements require a current `generation` and
+a valid `expiresAt` envelope (same 0..5000 ms window as hostedEffect);
+native-only edits retain the historical generation-fenced path. Empty order
+clears both native and hosted placements. Legacy single-insert state remains
+compatible; the direct path is unchanged when no hosted placement is active.
+`fx` requests may also supply `expectedBackend` to reject a stale
 placement instead of replacing another effect, `reset:true` (exclusive with
 preset/parameters/width from a populated slot) to restore that backend's native
 defaults, and EQ-only `width:{"band":1..6,"edge":frequency}` to apply the same
@@ -1000,7 +1009,12 @@ python tools/aion.py request '{"operation":"compressor","action":"curve","inputI
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose
 `mixer.inputs[0].fxSlots` with `backend` plus `enabled` and backend-specific
-`parameters`; Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ and Griz slots also expose their
+`parameters`, plus `mixer.inputs[0].chainOrder` and `hostedEffects` for the
+complete ordered chain. Top-level `hostedEffectChain` exposes `order`,
+`nextPlacementId` and placement records (`placementId`, `libraryKey`,
+`reference`, `status`, `bypass`, `latencySamples`, `stateBytes`, `error`);
+`hostedEffect get --placement-id N` returns one placement's exact opaque state.
+Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ and Griz slots also expose their
 frozen preset name or empty for custom values. Invalid slot/backend/preset/parameter/
 range or stale generation is rejected atomically. EQ enable/bypass ramps over
 20 ms with existing native EQ smoothing; Compressor enable/bypass uses the
@@ -1209,21 +1223,22 @@ instruments and effects as distinct types.
 `rename` changes only the display reference; `remove` deletes only that entry
 and never reuses its key. Instruments retain the existing InputId 0 hosted
 instrument load path (`open` switches the strip source atomically). Effects
-load into one real InputId 0 WET effect insert (`open`): the effect processes
-the post-trim/native-FX WET path before fader/pan/meter/master and leaves DRY
-unprocessed. `bypass` toggles the insert without recreating the plugin or losing
-its internal/opaque state; `unload` removes the insert while keeping the library
-entry. Loading is atomic: a failed create/prepare/state load leaves the previous
-insert identity, opaque state, bypass, instance and PCM untouched. `status`
-reports `empty`, `ready`, `failed`, `missing` or `unavailable` honestly;
-`latencySamples` is the plugin's reported latency, not a compensation claim
-(aligned dry/wet PDC remains future work). Missing plugins on host/project
-restore retain identity, opaque state and bypass with visible `missing` status
-and the unprocessed WET path instead of substituting another effect. Legacy
-states without `HostedEffectState`, and all existing MixerState versions, load
-unchanged. Bracket chain syntax and library resolvers live in
-`core/PluginChain.h` as control-thread groundwork; legacy/`.afx` chains remain
-unchanged.
+load into the ordered InputId 0 WET hosted chain (`open` appends to an existing
+ordered chain or replaces the legacy single insert), using the same bracket
+references and durable placement IDs as `input chain`. Effects process in exact
+native+hosted chain order before fader/pan/meter/master and leave DRY
+unprocessed; `bypass` and `unload` accept an optional `--placement-id` to target
+one duplicate placement without recreating the plugin or losing its
+internal/opaque state, while keeping the library entry. Loading is atomic: a
+failed create/prepare/state load leaves the previous chain identity, opaque
+state, bypass, instances and PCM untouched. `status` reports `empty`, `ready`,
+`failed`, `missing` or `unavailable` honestly; `latencySamples` is the plugin's
+reported latency, not a compensation claim (aligned dry/wet PDC remains future
+work). Missing plugins on host/project restore retain identity, opaque state and
+bypass with visible `missing` status and transparent WET instead of substituting
+another effect. Legacy states without `HostedEffectState`/`HostedEffectChain`,
+and all existing MixerState versions, load unchanged; legacy `.afx` chains
+remain unchanged.
 
 ```sh
 python tools/aion.py plugins list
@@ -1233,7 +1248,9 @@ python tools/aion.py plugins rename --key 1 --reference C1
 python tools/aion.py plugins open --key 2
 python tools/aion.py plugins bypass --key 2
 python tools/aion.py plugins bypass --key 2 --off
+python tools/aion.py plugins bypass --key 2 --placement-id 2
 python tools/aion.py plugins unload --key 2
+python tools/aion.py plugins unload --key 2 --placement-id 2
 python tools/aion.py plugins remove --key 1
 ```
 
@@ -1245,17 +1262,24 @@ identity, status, bypass, state byte count and reported `latencySamples`.
 
 ```sh
 python tools/aion.py hosted-effect get
-python tools/aion.py hosted-effect bypass
-python tools/aion.py hosted-effect bypass --off
-python tools/aion.py hosted-effect set-state --state "AQIDBAU="
-python tools/aion.py hosted-effect unload
+python tools/aion.py hosted-effect get --placement-id 2
+python tools/aion.py hosted-effect bypass --placement-id 2
+python tools/aion.py hosted-effect bypass --placement-id 2 --off
+python tools/aion.py hosted-effect set-state --placement-id 2 --state "AQIDBAU="
+python tools/aion.py hosted-effect unload --placement-id 2
+python tools/aion.py input chain "Q[C1]TC[C1]D"
 ```
 
 Opaque state is captured when a runtime is created by open, setState, host
-state restore or project open (same live-recapture boundary as the hosted
-instrument). Plugin library entries/keys and `HostedEffectState` version 1
-persist in host and project state; restored library entries return honestly as
-`unscanned` until a fresh scan. Polling snapshots never scans or loads plugins.
+state restore, preset recall or project open (same message-thread capture
+boundary as the hosted instrument). Plugin library entries/keys, `InputFxLibrary`
+version 3 (hosted chain state and chain-preset bindings), and `HostedEffectChain`
+version 1 persist order/placement IDs/bindings/opaque state in host and project
+state; legacy `HostedEffectState` single inserts and older mixer/library versions
+remain readable, and restored library entries return honestly as `unscanned`
+until a fresh scan. Chain and full input presets persist hosted order/bindings
+and opaque state; missing plugins retain identity/state with transparent WET.
+Polling snapshots never scans or loads plugins.
 
 ### Native sampler FX chains and chain presets
 

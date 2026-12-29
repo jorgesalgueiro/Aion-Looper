@@ -120,6 +120,13 @@ bool writeReaperFile(const juce::File& file,const void* data,std::size_t size,ju
 }
 }
 namespace {
+juce::ValueTree makeHostedEffectChainTree(const juce::String& tag,
+        const aion::HostedEffectChainState& state);
+bool parseHostedEffectChainNode(const juce::ValueTree& stored,
+        aion::HostedEffectChainState& next,juce::String& reason);
+juce::ValueTree makeInputChainBindingsTree(const std::vector<aion::InputChainBinding>& bindings);
+bool parseInputChainBindingsTree(const juce::ValueTree& stored,
+        std::vector<aion::InputChainBinding>& bindings,juce::String& reason);
 // Bounded native project archive helpers. All work here is off the audio
 // callback; the project worker owns the snapshot PCM and encoded bytes.
 struct Sha256 {
@@ -1195,9 +1202,10 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
 }
 juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
     juce::ValueTree tree("InputFxLibrary");
-    // Version 2 adds the shared order-only chain preset slots. Version 1 sessions
-    // remain readable with those slots empty.
-    tree.setProperty("version","2",nullptr);
+    // Version 2 adds shared order-only chain preset slots; version 3 adds hosted
+    // chain state on full presets and placement bindings on chain presets. Older
+    // versions remain readable with those additions empty.
+    tree.setProperty("version","3",nullptr);
     tree.setProperty("nextPresetId",juce::String(static_cast<juce::int64>(library.nextPresetId)),nullptr);
     tree.setProperty("nextChainPresetId",juce::String(static_cast<juce::int64>(library.nextChainPresetId)),nullptr);
     for(std::size_t i=0;i<library.count;++i){
@@ -1206,6 +1214,8 @@ juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
         node.setProperty("id",juce::String(static_cast<juce::int64>(preset.id)),nullptr);
         node.setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())),nullptr);
         node.appendChild(makeInputFxSlotsTree(preset.chain),nullptr);
+        if(!preset.hosted.placements.empty())
+            node.appendChild(makeHostedEffectChainTree("HostedEffectChain",preset.hosted),nullptr);
         tree.appendChild(node,nullptr);
     }
     for(std::size_t i=0;i<library.chainPresetCount;++i){
@@ -1214,6 +1224,8 @@ juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
         node.setProperty("id",juce::String(static_cast<juce::int64>(preset.id)),nullptr);
         node.setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())),nullptr);
         node.setProperty("order",juce::String::fromUTF8(preset.order.data(),static_cast<int>(preset.order.size())),nullptr);
+        if(!preset.bindings.empty())
+            node.appendChild(makeInputChainBindingsTree(preset.bindings),nullptr);
         tree.appendChild(node,nullptr);
     }
     return tree;
@@ -1224,10 +1236,11 @@ bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary&
         reason="Project input FX preset library is invalid";return false;
     }
     const auto version=stored.getProperty("version").toString();
-    if(version!="1"&&version!="2"){
+    if(version!="1"&&version!="2"&&version!="3"){
         reason="Project input FX preset library uses an unsupported version";return false;
     }
-    const bool current=version=="2";
+    const bool current=version=="2"||version=="3";
+    const bool hostedVersion=version=="3";
     if(stored.getNumProperties()!=(current?3:2)||(current&&!stored.hasProperty("nextChainPresetId"))){
         reason="Project input FX preset library has unsupported properties";return false;
     }
@@ -1255,8 +1268,11 @@ bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary&
     library.nextChainPresetId=static_cast<std::uint32_t>(nextChainPresetId);
     for(int child=0;child<fullCount;++child){
         const auto node=stored.getChild(child);
+        const bool withHosted=hostedVersion&&node.getNumChildren()==2
+            &&node.getChild(1).hasType("HostedEffectChain");
         if(node.getNumProperties()!=2||!node.hasProperty("id")
-            ||!node.hasProperty("name")||node.getNumChildren()!=1
+            ||!node.hasProperty("name")
+            ||(node.getNumChildren()!=1&&!withHosted)
             ||!node.getChild(0).hasType("FxSlots")){
             reason="Project input FX preset entry is invalid";return false;
         }
@@ -1276,12 +1292,16 @@ bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary&
         preset.id=static_cast<std::uint32_t>(id);
         preset.name=utf8;
         if(!parseInputFxSlotsTree(node.getChild(0),preset.chain,reason))return false;
+        if(withHosted&&!parseHostedEffectChainNode(node.getChild(1),preset.hosted,reason))return false;
         ++library.count;
     }
     for(int child=fullCount;child<fullCount+chainCount;++child){
         const auto node=stored.getChild(child);
+        const bool withBindings=hostedVersion&&node.getNumChildren()==1
+            &&node.getChild(0).hasType("HostedBindings");
         if(node.getNumProperties()!=3||!node.hasProperty("id")
-            ||!node.hasProperty("name")||!node.hasProperty("order")||node.getNumChildren()!=0){
+            ||!node.hasProperty("name")||!node.hasProperty("order")
+            ||(node.getNumChildren()!=0&&!withBindings)){
             reason="Project chain preset entry is invalid";return false;
         }
         std::uint64_t id=0;
@@ -1302,6 +1322,9 @@ bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary&
         preset.id=static_cast<std::uint32_t>(id);
         preset.name=name;
         preset.order=order;
+        if(withBindings){
+            if(!parseInputChainBindingsTree(node.getChild(0),preset.bindings,reason))return false;
+        }
         ++library.chainPresetCount;
     }
     if(!aion::validInputFxLibrary(library)){
@@ -1389,6 +1412,8 @@ juce::var inputFxPresetValue(const aion::InputFxPreset& preset){
     object->setProperty("id",static_cast<juce::int64>(preset.id));
     object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
     object->setProperty("fxSlots",inputFxSlotsValue(preset.chain));
+    object->setProperty("hosted",!preset.hosted.placements.empty());
+    object->setProperty("hostedCount",static_cast<int>(preset.hosted.placements.size()));
     return juce::var(object);
 }
 juce::var userChainPresetValue(const aion::UserChainPreset& preset){
@@ -1396,6 +1421,16 @@ juce::var userChainPresetValue(const aion::UserChainPreset& preset){
     object->setProperty("id",static_cast<juce::int64>(preset.id));
     object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
     object->setProperty("order",juce::String::fromUTF8(preset.order.data(),static_cast<int>(preset.order.size())));
+    object->setProperty("hosted",!preset.bindings.empty());
+    juce::Array<juce::var> bindings;
+    for(const auto& binding:preset.bindings){
+        auto* item=new juce::DynamicObject();
+        item->setProperty("libraryKey",juce::String(std::to_string(binding.libraryKey)));
+        item->setProperty("reference",juce::String(binding.reference.text().data(),
+            static_cast<int>(binding.reference.text().size())));
+        bindings.add(juce::var(item));
+    }
+    object->setProperty("bindings",bindings);
     return juce::var(object);
 }
 const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
@@ -1522,7 +1557,8 @@ juce::ValueTree makeMixerStateTree(const aion::MixerSettings& settings,const aio
     mixer.appendChild(makeInputFxLibraryTree(library),nullptr);
     return mixer;
 }
-juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputFxLibrary& library,bool available){
+juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputFxLibrary& library,bool available,
+                          const juce::String& chainOrder={},const juce::Array<juce::var>& hostedEffects={}){
     auto* root=new juce::DynamicObject();
     juce::var value(root);
     root->setProperty("version",static_cast<int>(aion::MixerSettings::version));
@@ -1534,11 +1570,17 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputF
         auto* entry=new juce::DynamicObject();
         entry->setProperty("id",static_cast<juce::int64>(preset.id));
         entry->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+        entry->setProperty("hosted",!preset.hosted.placements.empty());
         presets.add(juce::var(entry));
     }
     root->setProperty("presets",presets);
     juce::Array<juce::var> chainPresets;
-    for(std::size_t i=0;i<library.chainPresetCount;++i)chainPresets.add(userChainPresetValue(library.chainPresets[i]));
+    for(std::size_t i=0;i<library.chainPresetCount;++i){
+        auto item=userChainPresetValue(library.chainPresets[i]);
+        if(auto* object=item.getDynamicObject())
+            object->setProperty("hosted",!library.chainPresets[i].bindings.empty());
+        chainPresets.add(item);
+    }
     root->setProperty("chainPresets",chainPresets);
     juce::Array<juce::var> inputs;
     auto* strip=new juce::DynamicObject();
@@ -1553,6 +1595,8 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputF
     strip->setProperty("loopCaptureTap",mixerLoopCaptureTapName(s.loopCaptureTap));
     strip->setProperty("fxSlot",inputFxBackendName(s.fx[0].backend));
     strip->setProperty("fxSlots",inputFxSlotsValue(s.fx));
+    strip->setProperty("chainOrder",chainOrder);
+    strip->setProperty("hostedEffects",hostedEffects);
     strip->setProperty("available",available);
     inputs.add(juce::var(strip));
     root->setProperty("inputs",inputs);
@@ -1635,6 +1679,205 @@ juce::ValueTree makeHostedInstrumentStateTree(const aion::HostedInstrumentState&
 juce::String pluginLibraryKeyString(std::uint64_t value){
     return juce::String(std::to_string(value));
 }
+bool parseHostedEffectChainNode(const juce::ValueTree& stored,
+        aion::HostedEffectChainState& next,juce::String& reason){
+    next={};
+    if(!stored.hasProperty("version")||!stored.hasProperty("nextPlacementId")
+        ||stored.getNumProperties()!=2){
+        reason="Project hosted effect chain has unsupported properties";return false;
+    }
+    if(stored.getProperty("version").toString()!=juce::String(static_cast<int>(aion::hostedEffectChainStateVersion))){
+        reason="Project hosted effect chain uses an unsupported version";return false;
+    }
+    std::uint64_t nextId=0;
+    if(!mixerUnsigned(stored.getProperty("nextPlacementId"),std::numeric_limits<std::uint64_t>::max(),nextId)
+        ||nextId<1){reason="Project hosted effect chain has an invalid placement anchor";return false;}
+    aion::HostedEffectChainState parsed;
+    parsed.nextPlacementId=nextId;
+    bool orderSeen=false;
+    for(const auto& child:stored){
+        if(child.hasType("Placement")){
+            if(orderSeen||parsed.placements.size()>=aion::hostedEffectChainMaxPlacements){
+                reason="Project hosted effect chain placement order or capacity is invalid";return false;
+            }
+            if(child.getNumChildren()!=0||child.getNumProperties()!=11
+                ||!child.hasProperty("placementId")||!child.hasProperty("libraryKey")
+                ||!child.hasProperty("reference")||!child.hasProperty("format")
+                ||!child.hasProperty("identifier")||!child.hasProperty("name")
+                ||!child.hasProperty("manufacturer")||!child.hasProperty("pluginVersion")
+                ||!child.hasProperty("uniqueId")||!child.hasProperty("bypass")
+                ||!child.hasProperty("state")){
+                reason="Project hosted effect chain placement is malformed";return false;
+            }
+            aion::HostedEffectPlacementState placement;
+            if(!mixerUnsigned(child.getProperty("placementId"),std::numeric_limits<std::uint64_t>::max(),placement.placementId)
+                ||placement.placementId==0
+                ||!mixerUnsigned(child.getProperty("libraryKey"),std::numeric_limits<std::uint64_t>::max(),placement.libraryKey)){
+                reason="Project hosted effect chain placement IDs are invalid";return false;
+            }
+            const auto stringProperty=[&](const char* name,std::string& out)->bool{
+                const auto value=child.getProperty(name);
+                if(!value.isString())return false;
+                const auto text=value.toString();
+                out.assign(text.toRawUTF8(),static_cast<std::size_t>(text.getNumBytesAsUTF8()));
+                return true;
+            };
+            if(!stringProperty("format",placement.plugin.format)
+                ||!stringProperty("identifier",placement.plugin.identifier)
+                ||!stringProperty("name",placement.plugin.name)
+                ||!stringProperty("manufacturer",placement.plugin.manufacturer)
+                ||!stringProperty("pluginVersion",placement.plugin.pluginVersion)
+                ||!parseHostedSignedId(child.getProperty("uniqueId"),placement.plugin.uniqueId)
+                ||!mixerBoolean(child.getProperty("bypass"),placement.bypass)){
+                reason="Project hosted effect chain placement identity or bypass is invalid";return false;
+            }
+            const auto aliasValue=child.getProperty("reference");
+            if(!aliasValue.isString()){
+                reason="Project hosted effect chain placement reference is invalid";return false;
+            }
+            const auto aliasText=aliasValue.toString().toStdString();
+            if(aliasText.empty())placement.reference={};
+            else if(!aion::plugin_chain::parseAlias(aliasText,placement.reference)
+                ||std::string(placement.reference.text())!=aliasText){
+                reason="Project hosted effect chain placement reference is invalid";return false;
+            }
+            const auto stateValue=child.getProperty("state");
+            if(!stateValue.isString()){reason="Project hosted effect chain placement state is invalid";return false;}
+            if(!aion::decodeHostedStateBase64(stateValue.toString().toStdString(),placement.state)){
+                reason="Project hosted effect chain placement state is malformed";return false;
+            }
+            if(!aion::validHostedEffectPlacementState(placement)){
+                reason="Project hosted effect chain placement has out-of-range values";return false;
+            }
+            parsed.placements.push_back(std::move(placement));
+            continue;
+        }
+        if(child.hasType("Order")){
+            if(orderSeen||child.getNumProperties()!=0){reason="Project hosted effect chain order is malformed";return false;}
+            orderSeen=true;
+            for(const auto& stepNode:child){
+                if(!stepNode.hasType("Step")||stepNode.getNumChildren()!=0||parsed.orderSize>=parsed.order.size()){
+                    reason="Project hosted effect chain order step is malformed";return false;
+                }
+                const auto kind=stepNode.getProperty("kind");
+                if(!kind.isString()){reason="Project hosted effect chain order step is malformed";return false;}
+                aion::HostedEffectChainStep step;
+                if(kind.toString()=="native"){
+                    if(stepNode.getNumProperties()!=2||!stepNode.hasProperty("slot")){
+                        reason="Project hosted effect chain native order step is malformed";return false;
+                    }
+                    std::uint64_t slot=0;
+                    if(!mixerUnsigned(stepNode.getProperty("slot"),aion::hostedEffectChainMaxNative-1,slot)){
+                        reason="Project hosted effect chain native slot is invalid";return false;
+                    }
+                    step.hosted=false;step.nativeSlot=static_cast<std::uint8_t>(slot);
+                }else if(kind.toString()=="hosted"){
+                    if(stepNode.getNumProperties()!=2||!stepNode.hasProperty("placementId")){
+                        reason="Project hosted effect chain hosted order step is malformed";return false;
+                    }
+                    if(!mixerUnsigned(stepNode.getProperty("placementId"),std::numeric_limits<std::uint64_t>::max(),step.placementId)
+                        ||step.placementId==0){
+                        reason="Project hosted effect chain hosted placement is invalid";return false;
+                    }
+                    step.hosted=true;
+                }else{
+                    reason="Project hosted effect chain order step type is invalid";return false;
+                }
+                parsed.order[parsed.orderSize++]=step;
+            }
+            continue;
+        }
+        reason="Project hosted effect chain contains an unknown entry";return false;
+    }
+    if(!orderSeen&&!parsed.placements.empty()){
+        reason="Project hosted effect chain is missing its order";return false;
+    }
+    if(!aion::validHostedEffectChainState(parsed)){
+        reason="Project hosted effect chain is invalid or out of range";return false;
+    }
+    next=std::move(parsed);
+    return true;
+}
+juce::ValueTree makeHostedEffectChainTree(const juce::String& tag,
+        const aion::HostedEffectChainState& state){
+    juce::ValueTree tree(tag);
+    tree.setProperty("version",juce::String(static_cast<int>(aion::hostedEffectChainStateVersion)),nullptr);
+    tree.setProperty("nextPlacementId",pluginLibraryKeyString(state.nextPlacementId),nullptr);
+    for(const auto& placement:state.placements){
+        juce::ValueTree item("Placement");
+        item.setProperty("placementId",pluginLibraryKeyString(placement.placementId),nullptr);
+        item.setProperty("libraryKey",pluginLibraryKeyString(placement.libraryKey),nullptr);
+        item.setProperty("reference",juce::String(placement.reference.text().data(),
+            static_cast<int>(placement.reference.text().size())),nullptr);
+        item.setProperty("format",hostedString(placement.plugin.format),nullptr);
+        item.setProperty("identifier",hostedString(placement.plugin.identifier),nullptr);
+        item.setProperty("name",hostedString(placement.plugin.name),nullptr);
+        item.setProperty("manufacturer",hostedString(placement.plugin.manufacturer),nullptr);
+        item.setProperty("pluginVersion",hostedString(placement.plugin.pluginVersion),nullptr);
+        item.setProperty("uniqueId",juce::String(static_cast<juce::int64>(placement.plugin.uniqueId)),nullptr);
+        item.setProperty("bypass",placement.bypass?"1":"0",nullptr);
+        item.setProperty("state",hostedString(aion::encodeHostedStateBase64(placement.state)),nullptr);
+        tree.appendChild(item,nullptr);
+    }
+    if(state.orderSize>0){
+        juce::ValueTree order("Order");
+        for(std::size_t i=0;i<state.orderSize;++i){
+            const auto& step=state.order[i];
+            juce::ValueTree node("Step");
+            if(step.hosted){
+                node.setProperty("kind","hosted",nullptr);
+                node.setProperty("placementId",pluginLibraryKeyString(step.placementId),nullptr);
+            }else{
+                node.setProperty("kind","native",nullptr);
+                node.setProperty("slot",juce::String(static_cast<int>(step.nativeSlot)),nullptr);
+            }
+            order.appendChild(node,nullptr);
+        }
+        tree.appendChild(order,nullptr);
+    }
+    return tree;
+}
+juce::ValueTree makeInputChainBindingsTree(const std::vector<aion::InputChainBinding>& bindings){
+    juce::ValueTree tree("HostedBindings");
+    for(const auto& binding:bindings){
+        juce::ValueTree item("Binding");
+        item.setProperty("libraryKey",pluginLibraryKeyString(binding.libraryKey),nullptr);
+        item.setProperty("reference",juce::String(binding.reference.text().data(),
+            static_cast<int>(binding.reference.text().size())),nullptr);
+        tree.appendChild(item,nullptr);
+    }
+    return tree;
+}
+bool parseInputChainBindingsTree(const juce::ValueTree& stored,
+        std::vector<aion::InputChainBinding>& bindings,juce::String& reason){
+    bindings.clear();
+    if(!stored.hasType("HostedBindings")||stored.getNumProperties()!=0
+        ||stored.getNumChildren()>static_cast<int>(aion::hostedEffectChainMaxPlacements)){
+        reason="Project chain preset bindings are invalid";return false;
+    }
+    for(const auto& child:stored){
+        if(!child.hasType("Binding")||child.getNumChildren()!=0||child.getNumProperties()!=2
+            ||!child.hasProperty("libraryKey")||!child.hasProperty("reference")){
+            reason="Project chain preset binding is malformed";return false;
+        }
+        aion::InputChainBinding binding;
+        if(!mixerUnsigned(child.getProperty("libraryKey"),std::numeric_limits<std::uint64_t>::max(),binding.libraryKey)){
+            reason="Project chain preset binding key is invalid";return false;
+        }
+        const auto aliasValue=child.getProperty("reference");
+        if(!aliasValue.isString()){reason="Project chain preset binding reference is invalid";return false;}
+        const auto aliasText=aliasValue.toString().toStdString();
+        if(!aion::plugin_chain::parseAlias(aliasText,binding.reference)
+            ||std::string(binding.reference.text())!=aliasText){
+            reason="Project chain preset binding reference is invalid";return false;
+        }
+        if(!aion::validInputChainBinding(binding)){
+            reason="Project chain preset binding identity is invalid";return false;
+        }
+        bindings.push_back(std::move(binding));
+    }
+    return true;
+}
 bool parseHostedEffectStateTree(const juce::ValueTree& state,aion::HostedEffectState& next,
                                 juce::String& reason){
     next={};
@@ -1692,6 +1935,83 @@ juce::ValueTree makeHostedEffectStateTree(const aion::HostedEffectState& setting
     hosted.setProperty("state",hostedString(aion::encodeHostedStateBase64(settings.state)),nullptr);
     hosted.setProperty("bypass",settings.bypass?"1":"0",nullptr);
     return hosted;
+}
+bool readRestoredHostedChain(const juce::ValueTree& state,const aion::PluginLibraryState& library,
+        const aion::InputFxChain& fx,aion::HostedEffectChainState& out,bool& legacyMode,juce::String& reason){
+    out={};legacyMode=false;
+    aion::HostedEffectState legacy;
+    if(!parseHostedEffectStateTree(state,legacy,reason))return false;
+    unsigned chainCount=0;
+    for(const auto& child:state)if(child.hasType("HostedEffectChain"))++chainCount;
+    if(chainCount>1){reason="Project hosted effect chain appears more than once";return false;}
+    if(chainCount==1){
+        if(!parseHostedEffectChainNode(state.getChildWithName("HostedEffectChain"),out,reason))return false;
+        if(!aion::emptyHostedEffectState(legacy)){
+            reason="Project contains both legacy and ordered hosted effect state";return false;
+        }
+        for(std::size_t i=0;i<out.orderSize;++i){
+            const auto& step=out.order[i];
+            if(step.hosted)continue;
+            if(step.nativeSlot>=aion::inputFxCapacity
+                ||fx[step.nativeSlot].backend==aion::InputFxBackend::empty){
+                reason="Project hosted effect chain references an empty native slot";return false;
+            }
+        }
+        legacyMode=false;
+        return true;
+    }
+    if(aion::emptyHostedEffectState(legacy))return true;
+    out.nextPlacementId=2;
+    aion::HostedEffectPlacementState placement;
+    placement.placementId=1;
+    placement.plugin=legacy.plugin;
+    placement.state=legacy.state;
+    placement.bypass=legacy.bypass;
+    for(const auto& entry:library.entries){
+        if(entry.instrument)continue;
+        if(aion::sameHostedPluginIdentity(entry.plugin,legacy.plugin)){
+            placement.libraryKey=entry.key;
+            placement.reference=entry.reference;
+            break;
+        }
+    }
+    out.placements.push_back(std::move(placement));
+    for(std::size_t i=0;i<aion::inputFxCapacity;++i){
+        if(fx[i].backend==aion::InputFxBackend::empty)continue;
+        out.order[out.orderSize++]=aion::HostedEffectChainStep{false,static_cast<std::uint8_t>(i),0};
+    }
+    out.order[out.orderSize++]=aion::HostedEffectChainStep{true,0,1};
+    legacyMode=true;
+    return true;
+}
+bool attachHostedOrderToMixer(const aion::HostedEffectChainState& chain,aion::MixerSettings& mixer,
+        juce::String& reason){
+    mixer.input.order={};
+    if(chain.placements.empty())return true;
+    if(!aion::validHostedEffectChainState(chain)){
+        reason="Hosted effect chain state is invalid";return false;
+    }
+    std::array<std::uint8_t,aion::hostedEffectChainMaxPlacements> slots{};
+    for(std::size_t i=0;i<chain.placements.size();++i)slots[i]=static_cast<std::uint8_t>(i);
+    for(std::size_t i=0;i<chain.orderSize;++i){
+        const auto& source=chain.order[i];
+        aion::InputChainStep step;
+        if(source.hosted){
+            bool found=false;
+            for(std::size_t p=0;p<chain.placements.size();++p)
+                if(chain.placements[p].placementId==source.placementId){
+                    step.hosted=true;step.hostSlot=slots[p];found=true;break;
+                }
+            if(!found){reason="Hosted effect chain order placement is missing";return false;}
+        }else{
+            step.hosted=false;step.nativeSlot=source.nativeSlot;
+        }
+        mixer.input.order.steps[mixer.input.order.size++]=step;
+    }
+    if(!aion::validMixerSettings(mixer)){
+        reason="Hosted effect chain order is incompatible with the input chain";return false;
+    }
+    return true;
 }
 bool parsePluginLibraryStateTree(const juce::ValueTree& state,aion::PluginLibraryState& next,
                                  juce::String& reason){
@@ -2034,36 +2354,637 @@ bool AionProcessor::hostedInstrumentRequest(const juce::var& request,juce::Dynam
     }
     return fail("Unsupported hosted instrument action");
 }
+AionProcessor::HostedPlacementRecord* AionProcessor::findHostedPlacementLocked(std::uint64_t placementId) noexcept {
+    for(auto& record:hostedPlacements)if(record.state.placementId==placementId)return &record;
+    return nullptr;
+}
+const AionProcessor::HostedPlacementRecord* AionProcessor::findHostedPlacementLocked(std::uint64_t placementId) const noexcept {
+    for(const auto& record:hostedPlacements)if(record.state.placementId==placementId)return &record;
+    return nullptr;
+}
+AionProcessor::HostedPlacementRecord* AionProcessor::hostedLegacyPlacementLocked() noexcept {
+    if(auto* exact=findHostedPlacementLocked(hostedLegacyViewId))return exact;
+    if(hostedPlacements.size()==1)return &hostedPlacements[0];
+    return nullptr;
+}
+std::uint64_t AionProcessor::nextHostedChainEpochLocked() noexcept {
+    if(++hostedChainEpochCounter==0)++hostedChainEpochCounter;
+    return hostedChainEpochCounter;
+}
+juce::String AionProcessor::inputChainOrderTextLocked() const {
+    std::string out;
+    const auto appendHosted=[&](const HostedPlacementRecord& record){
+        auto reference=record.state.reference;
+        if(const auto* entry=aion::findPluginLibraryEntry(pluginLibrary,record.state.libraryKey)){
+            if(aion::validPluginLibraryReference(entry->reference))reference=entry->reference;
+        }
+        out+='[';
+        if(reference.size)out.append(reference.text());
+        else out+='?';
+        out+=']';
+    };
+    if(mixerSettings.input.order.size>0){
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(step.hosted){
+                for(const auto& record:hostedPlacements)
+                    if(record.slot==static_cast<int>(step.hostSlot)){appendHosted(record);break;}
+            }else if(step.nativeSlot<aion::inputFxCapacity){
+                if(const char letter=aion::inputFxLetter(mixerSettings.input.fx[step.nativeSlot].backend))
+                    out+=letter;
+            }
+        }
+    }else{
+        for(std::size_t i=0;i<aion::inputFxCapacity;++i)
+            if(const char letter=aion::inputFxLetter(mixerSettings.input.fx[i].backend))out+=letter;
+    }
+    return juce::String::fromUTF8(out.data(),static_cast<int>(out.size()));
+}
+juce::Array<juce::var> AionProcessor::hostedEffectsArrayLocked(bool includeState){
+    juce::Array<juce::var> result;
+    const auto valueFor=[&](const HostedPlacementRecord& record){
+        auto* item=new juce::DynamicObject();
+        juce::var value(item);
+        const bool runtime=hostedEffect&&record.slot>=0&&hostedEffect->slotHasRuntime(static_cast<std::size_t>(record.slot));
+        const bool failed=hostedEffect&&record.slot>=0&&hostedEffect->slotActiveFailed(static_cast<std::size_t>(record.slot));
+        const bool available=!record.missing&&runtime&&!failed;
+        juce::String status;
+        if(record.missing)status="missing";
+        else if(failed)status="failed";
+        else if(runtime)status="ready";
+        else status="unavailable";
+        item->setProperty("placementId",static_cast<juce::int64>(record.state.placementId));
+        item->setProperty("libraryKey",static_cast<juce::int64>(record.state.libraryKey));
+        item->setProperty("reference",juce::String(record.state.reference.text().data(),
+            static_cast<int>(record.state.reference.text().size())));
+        item->setProperty("format",hostedString(record.state.plugin.format));
+        item->setProperty("identifier",hostedString(record.state.plugin.identifier));
+        item->setProperty("name",hostedString(record.state.plugin.name));
+        item->setProperty("manufacturer",hostedString(record.state.plugin.manufacturer));
+        item->setProperty("pluginVersion",hostedString(record.state.plugin.pluginVersion));
+        item->setProperty("uniqueId",static_cast<juce::int64>(record.state.plugin.uniqueId));
+        item->setProperty("stateBytes",static_cast<int>(record.state.state.size()));
+        item->setProperty("bypass",record.state.bypass);
+        item->setProperty("latencySamples",runtime&&hostedEffect
+            ?hostedEffect->slotReportedLatency(static_cast<std::size_t>(record.slot)):0);
+        item->setProperty("available",available);
+        item->setProperty("status",status);
+        item->setProperty("error",record.error);
+        if(includeState)item->setProperty("state",hostedString(aion::encodeHostedStateBase64(record.state.state)));
+        return value;
+    };
+    std::vector<std::uint64_t> emitted;
+    if(mixerSettings.input.order.size>0){
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(!step.hosted)continue;
+            for(const auto& record:hostedPlacements)
+                if(record.slot==static_cast<int>(step.hostSlot)
+                    &&std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end()){
+                    result.add(valueFor(record));
+                    emitted.push_back(record.state.placementId);
+                    break;
+                }
+        }
+    }
+    for(const auto& record:hostedPlacements)
+        if(std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end())
+            result.add(valueFor(record));
+    return result;
+}
+juce::var AionProcessor::hostedEffectChainSnapshotLocked(bool includeState){
+    auto* root=new juce::DynamicObject();
+    juce::var value(root);
+    root->setProperty("version",static_cast<int>(aion::hostedEffectChainStateVersion));
+    root->setProperty("count",static_cast<int>(hostedPlacements.size()));
+    root->setProperty("nextPlacementId",pluginLibraryKeyString(hostedNextPlacementId));
+    root->setProperty("order",inputChainOrderTextLocked());
+    root->setProperty("placements",hostedEffectsArrayLocked(includeState));
+    return value;
+}
+juce::var AionProcessor::hostedEffectChainSnapshot(bool includeState){
+    std::lock_guard guard(midiSettingsMutex);
+    return hostedEffectChainSnapshotLocked(includeState);
+}
 juce::var AionProcessor::hostedEffectSnapshot(bool includeState){
     std::lock_guard guard(midiSettingsMutex);
     auto* root=new juce::DynamicObject();
     juce::var value(root);
-    const auto& state=hostedEffectState;
-    const bool selected=!state.plugin.identifier.empty();
-    const bool failed=selected&&hostedEffect&&hostedEffect->activeFailed();
-    const bool runtime=selected&&hostedEffect&&hostedEffect->hasRuntime();
-    const bool available=selected&&runtime&&!failed;
+    const HostedPlacementRecord* target=nullptr;
+    if(auto* exact=findHostedPlacementLocked(hostedLegacyViewId))target=exact;
+    else if(hostedPlacements.size()==1)target=&hostedPlacements[0];
+    const aion::HostedEffectPlacementState* state=target?&target->state:nullptr;
+    const bool selected=state!=nullptr;
+    const bool runtime=selected&&hostedEffect&&target->slot>=0
+        &&hostedEffect->slotHasRuntime(static_cast<std::size_t>(target->slot));
+    const bool failed=selected&&hostedEffect&&target->slot>=0
+        &&hostedEffect->slotActiveFailed(static_cast<std::size_t>(target->slot));
+    const bool available=selected&&runtime&&!failed&&!target->missing;
     root->setProperty("version",static_cast<int>(aion::hostedEffectStateVersion));
     root->setProperty("selected",selected);
-    root->setProperty("format",hostedString(state.plugin.format));
-    root->setProperty("identifier",hostedString(state.plugin.identifier));
-    root->setProperty("name",hostedString(state.plugin.name));
-    root->setProperty("manufacturer",hostedString(state.plugin.manufacturer));
-    root->setProperty("pluginVersion",hostedString(state.plugin.pluginVersion));
-    root->setProperty("uniqueId",static_cast<juce::int64>(state.plugin.uniqueId));
-    root->setProperty("stateBytes",static_cast<int>(state.state.size()));
-    root->setProperty("bypass",state.bypass);
-    root->setProperty("latencySamples",selected&&hostedEffect?hostedEffect->reportedLatencySamples():0);
+    root->setProperty("placementId",selected?static_cast<juce::int64>(state->placementId):0);
+    root->setProperty("format",selected?hostedString(state->plugin.format):juce::String{});
+    root->setProperty("identifier",selected?hostedString(state->plugin.identifier):juce::String{});
+    root->setProperty("name",selected?hostedString(state->plugin.name):juce::String{});
+    root->setProperty("manufacturer",selected?hostedString(state->plugin.manufacturer):juce::String{});
+    root->setProperty("pluginVersion",selected?hostedString(state->plugin.pluginVersion):juce::String{});
+    root->setProperty("uniqueId",selected?static_cast<juce::int64>(state->plugin.uniqueId):0);
+    root->setProperty("stateBytes",selected?static_cast<int>(state->state.size()):0);
+    root->setProperty("bypass",selected&&state->bypass);
+    root->setProperty("latencySamples",selected&&runtime&&hostedEffect
+        ?hostedEffect->slotReportedLatency(static_cast<std::size_t>(target->slot)):0);
     root->setProperty("available",available);
-    root->setProperty("status",!selected?"empty":failed?"failed":available?"ready":hostedEffectMissing?"missing":"unavailable");
-    root->setProperty("error",hostedEffectError);
-    if(includeState)root->setProperty("state",hostedString(aion::encodeHostedStateBase64(state.state)));
+    juce::String status="empty",error;
+    if(selected){
+        if(target->error.isNotEmpty())error=target->error;
+        if(target->missing)status="missing";
+        else if(failed)status="failed";
+        else if(runtime)status="ready";
+        else status="unavailable";
+    }
+    root->setProperty("status",status);
+    root->setProperty("error",error);
+    if(includeState)root->setProperty("state",selected
+        ?hostedString(aion::encodeHostedStateBase64(state->state)):juce::String{});
     return value;
+}
+juce::var AionProcessor::mixerSnapshotValueLocked(bool available){
+    return mixerStateValue(mixerSettings,inputFxLibrary,available,
+        inputChainOrderTextLocked(),hostedEffectsArrayLocked(false));
 }
 void AionProcessor::setHostedEffectTestFactoryForTest(
         std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
         std::vector<aion::HostedPluginIdentity> identities){
     if(hostedEffect)hostedEffect->setTestFactory(std::move(factory),std::move(identities));
+}
+aion::HostedEffectChainState AionProcessor::hostedChainStateLocked() const {
+    aion::HostedEffectChainState state;
+    state.nextPlacementId=hostedNextPlacementId;
+    if(hostedPlacements.empty())return state;
+    const auto appendPlacement=[&](const HostedPlacementRecord& record){
+        state.placements.push_back(record.state);
+        if(state.orderSize<state.order.size()){
+            state.order[state.orderSize]=aion::HostedEffectChainStep{true,0,record.state.placementId};
+            ++state.orderSize;
+        }
+    };
+    if(mixerSettings.input.order.size>0&&mixerSettings.input.order.size<=state.order.size()){
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(step.hosted){
+                for(const auto& record:hostedPlacements)
+                    if(record.slot==static_cast<int>(step.hostSlot)){appendPlacement(record);break;}
+            }else if(step.nativeSlot<aion::inputFxCapacity){
+                state.order[state.orderSize++]=aion::HostedEffectChainStep{false,step.nativeSlot,0};
+            }
+        }
+    }else{
+        for(const auto& record:hostedPlacements)appendPlacement(record);
+    }
+    return state;
+}
+bool AionProcessor::prepareHostedChainRestore(const aion::HostedEffectChainState& saved,bool legacyMode,
+        double sampleRate,HostedChainStage& stage,juce::String& error) const {
+    stage=HostedChainStage{};
+    if(!aion::validHostedEffectChainState(saved)){
+        error="Hosted effect chain state is invalid";return false;
+    }
+    if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
+    const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
+    stage.placements.resize(saved.placements.size());
+    stage.runtimes.resize(saved.placements.size());
+    stage.replaceRuntime.assign(saved.placements.size(),true);
+    for(std::size_t i=0;i<saved.placements.size();++i){
+        auto& record=stage.placements[i];
+        record.state=saved.placements[i];
+        record.slot=static_cast<int>(i);
+        record.missing=false;record.error={};
+        juce::String reason;
+        auto runtime=hostedEffect->createRuntime(record.state.plugin,record.state.state,
+            !record.state.state.empty(),rate,nullptr,reason);
+        if(!runtime){
+            record.missing=true;
+            record.error=reason.isNotEmpty()?reason:juce::String("Hosted effect is unavailable");
+        }
+        stage.runtimes[i]=std::move(runtime);
+    }
+    stage.order={};
+    if(!stage.placements.empty()){
+        if(saved.orderSize==0){error="Hosted effect chain is missing its order";return false;}
+        for(std::size_t i=0;i<saved.orderSize;++i){
+            const auto& source=saved.order[i];
+            aion::InputChainStep step;
+            if(source.hosted){
+                bool found=false;
+                for(const auto& record:stage.placements)
+                    if(record.state.placementId==source.placementId){
+                        step.hosted=true;step.hostSlot=static_cast<std::uint8_t>(record.slot);
+                        found=true;break;
+                    }
+                if(!found){error="Hosted effect chain order references a missing placement";return false;}
+            }else{
+                step.hosted=false;step.nativeSlot=source.nativeSlot;
+            }
+            stage.order.steps[stage.order.size++]=step;
+        }
+    }
+    stage.nextPlacementId=saved.nextPlacementId;
+    stage.legacyMode=legacyMode&&!stage.placements.empty();
+    stage.legacyViewId=!stage.placements.empty()
+        ?stage.placements[0].state.placementId:0;
+    return true;
+}
+bool AionProcessor::commitHostedChainStageLocked(HostedChainStage& stage,aion::MixerSettings next,
+        juce::String& error){
+    if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
+    const std::uint64_t epoch=nextHostedChainEpochLocked();
+    next.input.order=stage.order;
+    next.input.chainEpoch=epoch;
+    if(!aion::validMixerSettings(next)){error="Invalid mixer settings";return false;}
+    if(!engine.canConfigureMixer()){error="Mixer queue is full or audio is unavailable";return false;}
+    std::array<bool,aion::HostedEffectChainHost::maxSlots> used{};
+    if(stage.placements.size()>aion::HostedEffectChainHost::maxSlots||stage.nextPlacementId==0){
+        error="Hosted chain capacity is exhausted";return false;
+    }
+    for(const auto& record:stage.placements){
+        if(!aion::validHostedEffectPlacementState(record.state)
+            ||record.state.placementId>=stage.nextPlacementId){
+            error="Hosted placement state is invalid";return false;
+        }
+        for(const auto& other:stage.placements)
+            if(&other!=&record&&other.state.placementId==record.state.placementId){
+                error="Hosted placement IDs are not unique";return false;
+            }
+        if(record.slot<0||record.slot>=static_cast<int>(aion::HostedEffectChainHost::maxSlots)
+            ||used[static_cast<std::size_t>(record.slot)]){
+            error="Hosted chain slot capacity is exhausted";return false;
+        }
+        used[static_cast<std::size_t>(record.slot)]=true;
+    }
+    std::array<bool,aion::HostedEffectChainHost::maxSlots> touched{};
+    for(std::size_t i=0;i<stage.placements.size();++i){
+        auto& record=stage.placements[i];
+        const bool replace=i<stage.replaceRuntime.size()&&stage.replaceRuntime[i];
+        if(!replace)continue;
+        const auto slot=static_cast<std::size_t>(record.slot);
+        if(i<stage.runtimes.size()&&stage.runtimes[i])
+            hostedEffect->publishSlotRuntime(slot,std::move(stage.runtimes[i]),record.state.bypass,epoch);
+        else
+            hostedEffect->publishSlotClear(slot,epoch);
+        touched[slot]=true;
+    }
+    for(const auto& old:hostedPlacements){
+        if(old.slot<0||old.slot>=static_cast<int>(aion::HostedEffectChainHost::maxSlots))continue;
+        if(used[static_cast<std::size_t>(old.slot)])continue;
+        hostedEffect->publishSlotClear(static_cast<std::size_t>(old.slot),epoch);
+        touched[static_cast<std::size_t>(old.slot)]=true;
+    }
+    const bool injectedConfigureFailure=hostedChainConfigureFailureForTest;
+    hostedChainConfigureFailureForTest=false;
+    if(injectedConfigureFailure||!engine.configureMixer(next)){
+        for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+            if(touched[slot])hostedEffect->discardSlotPendingEpoch(slot,epoch);
+        error=injectedConfigureFailure
+            ?juce::String("Mixer configuration failed before commit")
+            :juce::String("Mixer queue is full or audio is unavailable");
+        return false;
+    }
+    for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+        if(touched[slot])hostedEffect->commitSlotStaged(slot,epoch);
+    hostedPlacements=std::move(stage.placements);
+    hostedNextPlacementId=stage.nextPlacementId;
+    hostedLegacyViewId=stage.legacyViewId;
+    hostedChainMode=!hostedPlacements.empty()&&!stage.legacyMode;
+    mixerSettings=next;
+    midiMixerRetry=false;
+    if(hostedChainEpochCounter<epoch)hostedChainEpochCounter=epoch;
+    return true;
+}
+bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
+        const std::vector<aion::InputChainBinding>* providedBindings,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error){
+    stage=HostedChainStage{};
+    next=mixerSettings;
+    const auto hasBracket=order.find('[')!=std::string::npos||order.find(']')!=std::string::npos;
+    if(!hasBracket){
+        aion::InputFxChain nextFx=mixerSettings.input.fx;
+        if(!aion::reorderInputFx(nextFx,order)){
+            error="Input chain supports up to four effects: Q C D T F B K Z G";return false;
+        }
+        next.input.fx=nextFx;
+        next.input.order={};
+        stage.nextPlacementId=hostedNextPlacementId;
+        stage.legacyMode=false;stage.legacyViewId=0;
+        return true;
+    }
+    std::uint32_t allowed=0;
+    for(unsigned b=1;b<=static_cast<unsigned>(aion::InputFxBackend::griz);++b)
+        allowed|=aion::signalChainLetterBit(aion::inputFxLetter(static_cast<aion::InputFxBackend>(b)));
+    aion::plugin_chain::Plan plan;
+    const auto parsed=aion::plugin_chain::parseWithRepeatedLetters(order,plan,allowed,
+        aion::hostedEffectChainMaxNative,aion::hostedEffectChainMaxPlacements);
+    const auto parseErrorText=[&](const aion::plugin_chain::Result& result)->juce::String{
+        const auto offset=juce::String(static_cast<juce::int64>(result.offset));
+        switch(result.error){
+            case aion::plugin_chain::Error::none:return {};
+            case aion::plugin_chain::Error::tooLong:return "Input chain text exceeds 256 bytes";
+            case aion::plugin_chain::Error::missingClose:return "Input chain has an unclosed plugin reference at offset "+offset;
+            case aion::plugin_chain::Error::invalidAlias:return "Invalid plugin reference at offset "+offset;
+            case aion::plugin_chain::Error::invalidLetter:return "Unsupported input chain effect at offset "+offset;
+            case aion::plugin_chain::Error::tooManyLetters:return "Input chain supports up to four native effects";
+            case aion::plugin_chain::Error::tooManyPlugins:return "Input chain supports up to sixteen hosted effects";
+            case aion::plugin_chain::Error::unknownAlias:return "Unknown plugin reference at offset "+offset;
+            case aion::plugin_chain::Error::ambiguousAlias:return "Ambiguous plugin reference at offset "+offset;
+            case aion::plugin_chain::Error::instrument:return "Plugin reference at offset "+offset+" is an instrument";
+            default:return "Invalid input chain";
+        }
+    };
+    if(!parsed){error=parseErrorText(parsed);return false;}
+    struct ResolvedSource {
+        std::uint64_t libraryKey=0;
+        aion::HostedPluginIdentity plugin{};
+        aion::plugin_chain::Alias reference{};
+        int existingIndex=-1;
+    };
+    std::vector<ResolvedSource> sources;
+    std::vector<aion::plugin_chain::LibraryEntry> entries;
+    const auto tokenUsed=[&](std::uint64_t token){
+        for(const auto& entry:entries)if(entry.id==token)return true;
+        return false;
+    };
+    std::size_t externalSlotCount=0;
+    for(unsigned i=0;i<plan.size;++i)if(plan.slots[i].external())++externalSlotCount;
+    const bool useProvidedBindings=providedBindings!=nullptr&&!providedBindings->empty();
+    if(useProvidedBindings&&providedBindings->size()!=externalSlotCount){
+        error="Chain preset bindings do not match its plugin order";return false;
+    }
+    aion::plugin_chain::Bindings bindings{};
+    if(!useProvidedBindings){
+        for(const auto& entry:pluginLibrary.entries){
+            if(entry.instrument)continue;
+            if(entries.size()>=4096){error="Plugin library is too large";return false;}
+            sources.push_back({entry.key,entry.plugin,entry.reference,-1});
+            entries.push_back({entry.reference,entry.key,false});
+        }
+        for(std::size_t i=0;i<hostedPlacements.size();++i){
+            const auto& record=hostedPlacements[i];
+            bool covered=false;
+            for(const auto& source:sources)
+                if(source.libraryKey!=0&&source.libraryKey==record.state.libraryKey
+                    &&aion::sameHostedPluginIdentity(source.plugin,record.state.plugin)){covered=true;break;}
+            if(covered)continue;
+            if(record.state.reference.size==0)continue;
+            if(entries.size()>=4096){error="Plugin library is too large";return false;}
+            std::uint64_t token=record.state.libraryKey;
+            if(token==0||tokenUsed(token)){
+                token=0x8000000000000000ull|record.state.placementId;
+                while(token==0||tokenUsed(token))++token;
+            }
+            sources.push_back({record.state.libraryKey,record.state.plugin,record.state.reference,
+                static_cast<int>(i)});
+            entries.push_back({record.state.reference,token,false});
+        }
+        const auto resolved=aion::plugin_chain::resolve(plan,entries,bindings);
+        if(resolved.error!=aion::plugin_chain::Error::none){
+            error=parseErrorText({resolved.error,resolved.slot});return false;
+        }
+    }
+    const auto backendForLetter=[](char letter)->aion::InputFxBackend{
+        switch(letter){
+            case 'Q':return aion::InputFxBackend::equalizer;
+            case 'C':return aion::InputFxBackend::compressor;
+            case 'D':return aion::InputFxBackend::delay;
+            case 'T':return aion::InputFxBackend::drive;
+            case 'F':return aion::InputFxBackend::fuzz;
+            case 'B':return aion::InputFxBackend::reverb;
+            case 'K':return aion::InputFxBackend::dusk;
+            case 'Z':return aion::InputFxBackend::zigZ;
+            case 'G':return aion::InputFxBackend::griz;
+            default:return aion::InputFxBackend::empty;
+        }
+    };
+    aion::InputFxChain nextFx{};
+    std::array<bool,aion::inputFxCapacity> usedNative{};
+    std::vector<bool> usedPlacement(hostedPlacements.size(),false);
+    std::vector<HostedPlacementRecord> records;
+    std::vector<std::unique_ptr<aion::HostedRuntime>> runtimes;
+    std::vector<bool> replaceRuntime;
+    struct StepRef {bool hosted=false;std::uint8_t nativeSlot=0;std::size_t recordIndex=0;};
+    std::vector<StepRef> steps;
+    unsigned nativeCount=0,externalOrdinal=0;
+    std::uint64_t nextId=hostedNextPlacementId;
+    const double rate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+    for(unsigned i=0;i<plan.size;++i){
+        const auto& slot=plan.slots[i];
+        if(!slot.external()){
+            const auto backend=backendForLetter(slot.letter);
+            if(backend==aion::InputFxBackend::empty||nativeCount>=aion::inputFxCapacity){
+                error="Unsupported input chain effect";return false;
+            }
+            aion::InputFxSettings settings{};
+            bool reused=false;
+            for(std::size_t j=0;j<aion::inputFxCapacity;++j){
+                if(!usedNative[j]&&mixerSettings.input.fx[j].backend==backend){
+                    settings=mixerSettings.input.fx[j];usedNative[j]=true;reused=true;break;
+                }
+            }
+            if(!reused){settings=aion::InputFxSettings{};settings.backend=backend;}
+            nextFx[nativeCount]=settings;
+            steps.push_back({false,static_cast<std::uint8_t>(nativeCount),0});
+            ++nativeCount;
+            continue;
+        }
+        auto reference=slot.alias;
+        std::uint64_t libraryKey=0;
+        aion::HostedPluginIdentity plugin{};
+        if(providedBindings&&externalOrdinal<providedBindings->size()){
+            const auto& binding=(*providedBindings)[externalOrdinal];
+            if(!aion::validInputChainBinding(binding)){
+                error="Chain preset plugin binding is invalid";return false;
+            }
+            const aion::PluginLibraryEntry* entry=nullptr;
+            for(const auto& candidate:pluginLibrary.entries)
+                if(!candidate.instrument&&candidate.key==binding.libraryKey){entry=&candidate;break;}
+            if(entry){
+                libraryKey=entry->key;plugin=entry->plugin;reference=entry->reference;
+            }else{
+                const HostedPlacementRecord* existing=nullptr;
+                for(const auto& record:hostedPlacements)
+                    if(record.state.libraryKey==binding.libraryKey){existing=&record;break;}
+                if(!existing){error="Chain preset plugin binding is unavailable";return false;}
+                libraryKey=binding.libraryKey;
+                plugin=existing->state.plugin;
+                reference=binding.reference.size?binding.reference:existing->state.reference;
+            }
+        }else{
+            const auto token=bindings[i];
+            const ResolvedSource* source=nullptr;
+            for(std::size_t s=0;s<entries.size();++s)
+                if(entries[s].id==token){source=&sources[s];break;}
+            if(!source){error="Unknown plugin reference";return false;}
+            libraryKey=source->libraryKey;
+            plugin=source->plugin;
+            if(source->reference.size)reference=source->reference;
+        }
+        if(!aion::validHostedPluginIdentity(plugin)||reference.size==0){
+            error="Hosted plugin reference is invalid";return false;
+        }
+        int matched=-1;
+        for(std::size_t p=0;p<hostedPlacements.size();++p){
+            if(usedPlacement[p])continue;
+            const auto& candidate=hostedPlacements[p];
+            const bool identityMatch=aion::sameHostedPluginIdentity(candidate.state.plugin,plugin);
+            const bool keyMatch=libraryKey!=0&&candidate.state.libraryKey!=0
+                &&candidate.state.libraryKey==libraryKey;
+            if(!identityMatch)continue;
+            if(libraryKey!=0&&candidate.state.libraryKey!=0&&!keyMatch)continue;
+            matched=static_cast<int>(p);break;
+        }
+        const std::size_t recordIndex=records.size();
+        if(matched>=0){
+            usedPlacement[static_cast<std::size_t>(matched)]=true;
+            HostedPlacementRecord record=hostedPlacements[static_cast<std::size_t>(matched)];
+            record.state.reference=reference;
+            if(libraryKey!=0&&record.state.libraryKey==0)record.state.libraryKey=libraryKey;
+            records.push_back(std::move(record));
+            runtimes.emplace_back();
+            replaceRuntime.push_back(false);
+        }else{
+            if(nextId==0||nextId==std::numeric_limits<std::uint64_t>::max()){
+                error="Hosted placement IDs are exhausted";return false;
+            }
+            std::vector<std::uint8_t> captured;
+            juce::String reason;
+            auto runtime=hostedEffect->createRuntime(plugin,{},false,rate,&captured,reason);
+            if(!runtime){
+                error=reason.isNotEmpty()?reason:juce::String("Hosted effect unavailable");return false;
+            }
+            HostedPlacementRecord record;
+            record.state.placementId=nextId++;
+            record.state.libraryKey=libraryKey;
+            record.state.reference=reference;
+            record.state.plugin=plugin;
+            record.state.state=std::move(captured);
+            record.state.bypass=false;
+            record.slot=-1;
+            records.push_back(std::move(record));
+            runtimes.push_back(std::move(runtime));
+            replaceRuntime.push_back(true);
+        }
+        steps.push_back({true,0,recordIndex});
+        ++externalOrdinal;
+    }
+    std::array<bool,aion::HostedEffectChainHost::maxSlots> usedSlots{};
+    for(const auto& record:records){
+        if(record.slot<0)continue;
+        if(record.slot>=static_cast<int>(aion::HostedEffectChainHost::maxSlots)
+            ||usedSlots[static_cast<std::size_t>(record.slot)]){
+            error="Hosted chain slot capacity is exhausted";return false;
+        }
+        usedSlots[static_cast<std::size_t>(record.slot)]=true;
+    }
+    for(auto& record:records){
+        if(record.slot>=0)continue;
+        int chosen=-1;
+        for(int s=0;s<static_cast<int>(aion::HostedEffectChainHost::maxSlots);++s)
+            if(!usedSlots[static_cast<std::size_t>(s)]){chosen=s;break;}
+        if(chosen<0){error="Hosted chain slot capacity is exhausted";return false;}
+        record.slot=chosen;
+        usedSlots[static_cast<std::size_t>(chosen)]=true;
+    }
+    stage.order={};
+    for(const auto& ref:steps){
+        if(stage.order.size>=stage.order.steps.size())break;
+        aion::InputChainStep step;
+        if(ref.hosted){
+            step.hosted=true;step.hostSlot=static_cast<std::uint8_t>(records[ref.recordIndex].slot);
+        }else{
+            step.hosted=false;step.nativeSlot=ref.nativeSlot;
+        }
+        stage.order.steps[stage.order.size++]=step;
+    }
+    stage.placements=std::move(records);
+    stage.runtimes=std::move(runtimes);
+    stage.replaceRuntime=std::move(replaceRuntime);
+    stage.nextPlacementId=nextId;
+    stage.legacyMode=false;
+    stage.legacyViewId=0;
+    if(const auto* legacy=findHostedPlacementLocked(hostedLegacyViewId)){
+        for(const auto& record:stage.placements)
+            if(record.state.placementId==legacy->state.placementId){stage.legacyViewId=legacy->state.placementId;break;}
+    }
+    if(stage.legacyViewId==0&&!stage.placements.empty())
+        stage.legacyViewId=stage.placements[0].state.placementId;
+    next.input.fx=nextFx;
+    return true;
+}
+bool AionProcessor::stageFullInputPresetLocked(const aion::InputFxPreset& preset,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error){
+    stage=HostedChainStage{};
+    next=mixerSettings;
+    next.input.fx=preset.chain;
+    next.input.order={};
+    stage.nextPlacementId=hostedNextPlacementId;
+    stage.legacyMode=false;stage.legacyViewId=0;
+    if(preset.hosted.placements.empty())return true;
+    if(!aion::validHostedEffectChainState(preset.hosted)){
+        error="Input FX preset hosted chain is invalid";return false;
+    }
+    if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
+    const double rate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+    std::uint64_t nextId=hostedNextPlacementId;
+    std::array<std::uint64_t,aion::hostedEffectChainMaxPlacements> remap{};
+    for(std::size_t i=0;i<preset.hosted.placements.size();++i){
+        if(nextId==0||nextId==std::numeric_limits<std::uint64_t>::max()){
+            error="Hosted placement IDs are exhausted";return false;
+        }
+        remap[i]=nextId++;
+        HostedPlacementRecord record;
+        record.state=preset.hosted.placements[i];
+        record.state.placementId=remap[i];
+        for(const auto& entry:pluginLibrary.entries){
+            if(entry.instrument)continue;
+            if(entry.key==record.state.libraryKey
+                &&aion::sameHostedPluginIdentity(entry.plugin,record.state.plugin)){
+                record.state.reference=entry.reference;break;
+            }
+        }
+        record.slot=static_cast<int>(i);
+        juce::String reason;
+        auto runtime=hostedEffect->createRuntime(record.state.plugin,record.state.state,
+            !record.state.state.empty(),rate,nullptr,reason);
+        if(!runtime){
+            record.missing=true;
+            record.error=reason.isNotEmpty()?reason:juce::String("Hosted effect is unavailable");
+        }
+        stage.placements.push_back(std::move(record));
+        stage.runtimes.push_back(std::move(runtime));
+        stage.replaceRuntime.push_back(true);
+    }
+    stage.order={};
+    for(std::size_t i=0;i<preset.hosted.orderSize;++i){
+        const auto& source=preset.hosted.order[i];
+        aion::InputChainStep step;
+        if(source.hosted){
+            bool found=false;
+            for(std::size_t p=0;p<preset.hosted.placements.size();++p){
+                if(preset.hosted.placements[p].placementId==source.placementId){
+                    step.hosted=true;step.hostSlot=static_cast<std::uint8_t>(p);found=true;break;
+                }
+            }
+            if(!found){error="Input FX preset hosted order is invalid";return false;}
+        }else{
+            if(source.nativeSlot>=aion::inputFxCapacity
+                ||preset.chain[source.nativeSlot].backend==aion::InputFxBackend::empty){
+                error="Input FX preset native order is invalid";return false;
+            }
+            step.hosted=false;step.nativeSlot=source.nativeSlot;
+        }
+        stage.order.steps[stage.order.size++]=step;
+    }
+    stage.nextPlacementId=nextId;
+    if(!stage.placements.empty())stage.legacyViewId=stage.placements[0].state.placementId;
+    return true;
 }
 bool AionProcessor::loadHostedEffectLocked(const aion::HostedPluginIdentity& identity,
         const std::vector<std::uint8_t>& state,bool applyState,bool bypass,juce::String& error){
@@ -2073,64 +2994,223 @@ bool AionProcessor::loadHostedEffectLocked(const aion::HostedPluginIdentity& ide
     const double sampleRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
     auto runtime=hostedEffect->createRuntime(identity,state,applyState,sampleRate,&captured,error);
     if(!runtime){if(error.isEmpty())error="Hosted effect unavailable";return false;}
-    aion::HostedEffectState next;
-    next.plugin=identity;
-    next.state=std::move(captured);
-    next.bypass=bypass;
-    if(!aion::validHostedEffectState(next)){error="Hosted effect state is invalid";return false;}
-    hostedEffect->setBypassTarget(bypass);
-    hostedEffect->publish(std::move(runtime));
-    hostedEffectState=std::move(next);
-    hostedEffectError={};
-    hostedEffectMissing=false;
+    aion::HostedEffectPlacementState nextState;
+    nextState.plugin=identity;
+    nextState.state=std::move(captured);
+    nextState.bypass=bypass;
+    if(!aion::validHostedEffectState({nextState.plugin,nextState.state,nextState.bypass})){
+        error="Hosted effect state is invalid";return false;
+    }
+    const HostedPlacementRecord* existing=hostedLegacyPlacementLocked();
+    const std::uint64_t placementId=existing?existing->state.placementId:hostedNextPlacementId;
+    const std::uint64_t anchor=hostedNextPlacementId;
+    if(!existing&&(anchor==0||anchor==std::numeric_limits<std::uint64_t>::max())){
+        error="Hosted placement IDs are exhausted";return false;
+    }
+    nextState.placementId=placementId;
+    nextState.libraryKey=existing?existing->state.libraryKey:0;
+    nextState.reference=existing?existing->state.reference:aion::plugin_chain::Alias{};
+    for(const auto& entry:pluginLibrary.entries){
+        if(entry.instrument)continue;
+        if(aion::sameHostedPluginIdentity(entry.plugin,identity)){
+            nextState.libraryKey=entry.key;
+            nextState.reference=entry.reference;
+            break;
+        }
+    }
+    if(nextState.libraryKey==0&&existing&&existing->state.libraryKey!=0){
+        nextState.libraryKey=existing->state.libraryKey;
+        if(nextState.reference.size==0)nextState.reference=existing->state.reference;
+    }
+    HostedChainStage stage;
+    HostedPlacementRecord record;
+    record.state=std::move(nextState);
+    record.slot=0;
+    stage.placements.push_back(std::move(record));
+    stage.runtimes.push_back(std::move(runtime));
+    stage.replaceRuntime.push_back(true);
+    aion::MixerSettings next=mixerSettings;
+    stage.order={};
+    for(std::size_t i=0;i<aion::inputFxCapacity;++i){
+        if(mixerSettings.input.fx[i].backend==aion::InputFxBackend::empty)continue;
+        aion::InputChainStep step;step.hosted=false;step.nativeSlot=static_cast<std::uint8_t>(i);
+        stage.order.steps[stage.order.size++]=step;
+    }
+    {
+        aion::InputChainStep step;step.hosted=true;step.hostSlot=0;
+        stage.order.steps[stage.order.size++]=step;
+    }
+    stage.nextPlacementId=anchor+(existing?0:1);
+    stage.legacyMode=true;
+    stage.legacyViewId=placementId;
+    if(!commitHostedChainStageLocked(stage,next,error))return false;
     return true;
 }
-void AionProcessor::unloadHostedEffectLocked() noexcept {
-    if(hostedEffect){
-        hostedEffect->setBypassTarget(false);
-        hostedEffect->publish(nullptr);
-    }
-    hostedEffectState={};
-    hostedEffectError={};
-    hostedEffectMissing=false;
+bool AionProcessor::unloadHostedEffectLocked(juce::String& error){
+    if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
+    HostedChainStage stage;
+    stage.order={};
+    stage.nextPlacementId=hostedNextPlacementId;
+    stage.legacyMode=false;stage.legacyViewId=0;
+    aion::MixerSettings next=mixerSettings;
+    next.input.order={};
+    return commitHostedChainStageLocked(stage,next,error);
 }
 bool AionProcessor::hostedEffectRequest(const juce::var& request,juce::DynamicObject& result){
     const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
     const auto action=request.getProperty("action",{}).toString();
     std::lock_guard guard(midiSettingsMutex);
     if(action=="get"){
-        result.setProperty("hostedEffect",hostedEffectSnapshot(true));
+        const auto placementValue=request.getProperty("placementId",{});
+        if(!placementValue.isVoid()){
+            std::uint64_t placementId=0;
+            if(!mixerUnsigned(placementValue,std::numeric_limits<std::uint64_t>::max(),placementId)
+                ||placementId==0)return fail("Unknown hosted placement");
+            auto* target=findHostedPlacementLocked(placementId);
+            if(!target)return fail("Unknown hosted placement");
+            auto* item=new juce::DynamicObject();
+            juce::var snapshotValue(item);
+            const bool runtime=target->slot>=0&&hostedEffect
+                &&hostedEffect->slotHasRuntime(static_cast<std::size_t>(target->slot));
+            const bool failed=target->slot>=0&&hostedEffect
+                &&hostedEffect->slotActiveFailed(static_cast<std::size_t>(target->slot));
+            item->setProperty("version",static_cast<int>(aion::hostedEffectStateVersion));
+            item->setProperty("selected",true);
+            item->setProperty("placementId",static_cast<juce::int64>(target->state.placementId));
+            item->setProperty("libraryKey",static_cast<juce::int64>(target->state.libraryKey));
+            item->setProperty("reference",juce::String(target->state.reference.text().data(),
+                static_cast<int>(target->state.reference.text().size())));
+            item->setProperty("format",hostedString(target->state.plugin.format));
+            item->setProperty("identifier",hostedString(target->state.plugin.identifier));
+            item->setProperty("name",hostedString(target->state.plugin.name));
+            item->setProperty("manufacturer",hostedString(target->state.plugin.manufacturer));
+            item->setProperty("pluginVersion",hostedString(target->state.plugin.pluginVersion));
+            item->setProperty("uniqueId",static_cast<juce::int64>(target->state.plugin.uniqueId));
+            item->setProperty("stateBytes",static_cast<int>(target->state.state.size()));
+            item->setProperty("bypass",target->state.bypass);
+            item->setProperty("latencySamples",runtime&&hostedEffect
+                ?hostedEffect->slotReportedLatency(static_cast<std::size_t>(target->slot)):0);
+            const bool available=!target->missing&&runtime&&!failed;
+            item->setProperty("available",available);
+            item->setProperty("status",target->missing?"missing":failed?"failed":runtime?"ready":"unavailable");
+            item->setProperty("error",target->error);
+            item->setProperty("state",hostedString(aion::encodeHostedStateBase64(target->state.state)));
+            result.setProperty("hostedEffect",snapshotValue);
+        }else result.setProperty("hostedEffect",hostedEffectSnapshot(true));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(true));
         return true;
     }
     juce::String envelopeError;
     if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+    auto targetPlacement=[&]()->HostedPlacementRecord*{
+        const auto placementValue=request.getProperty("placementId",{});
+        if(!placementValue.isVoid()){
+            std::uint64_t placementId=0;
+            if(!mixerUnsigned(placementValue,std::numeric_limits<std::uint64_t>::max(),placementId)
+                ||placementId==0)return nullptr;
+            return findHostedPlacementLocked(placementId);
+        }
+        return hostedLegacyPlacementLocked();
+    };
     if(action=="setState"){
-        if(hostedEffectState.plugin.identifier.empty())return fail("No hosted effect loaded");
+        auto* target=targetPlacement();
+        if(!target)return fail("No hosted effect loaded");
         const auto value=request.getProperty("state",{});
         if(!value.isString())return fail("Expected hosted effect state");
         std::vector<std::uint8_t> stateBytes;
         if(!aion::decodeHostedStateBase64(value.toString().toStdString(),stateBytes))
             return fail("Hosted effect state is invalid");
+        std::vector<std::uint8_t> captured;
         juce::String reason;
-        if(!loadHostedEffectLocked(hostedEffectState.plugin,stateBytes,!stateBytes.empty(),
-                hostedEffectState.bypass,reason))
+        const double rate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+        auto runtime=hostedEffect->createRuntime(target->state.plugin,stateBytes,
+            !stateBytes.empty(),rate,&captured,reason);
+        if(!runtime)return fail(reason.isNotEmpty()?reason:"Hosted effect state rejected");
+        HostedChainStage stage;
+        aion::MixerSettings next=mixerSettings;
+        for(std::size_t i=0;i<hostedPlacements.size();++i){
+            auto record=hostedPlacements[i];
+            stage.runtimes.emplace_back();
+            stage.replaceRuntime.push_back(false);
+            if(record.state.placementId==target->state.placementId){
+                record.state.state=std::move(captured);
+                record.missing=false;record.error={};
+                stage.runtimes.back()=std::move(runtime);
+                stage.replaceRuntime.back()=true;
+            }
+            stage.placements.push_back(std::move(record));
+        }
+        stage.order=mixerSettings.input.order;
+        stage.nextPlacementId=hostedNextPlacementId;
+        stage.legacyMode=!hostedChainMode;
+        stage.legacyViewId=hostedLegacyViewId;
+        if(!commitHostedChainStageLocked(stage,next,reason))
             return fail(reason.isNotEmpty()?reason:"Hosted effect state rejected");
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         return true;
     }
     if(action=="bypass"){
-        if(hostedEffectState.plugin.identifier.empty())return fail("No hosted effect loaded");
+        auto* target=targetPlacement();
+        if(!target)return fail("No hosted effect loaded");
         const auto value=request.getProperty("bypass",{});
         if(!value.isBool())return fail("Expected hosted effect bypass flag");
         const bool bypass=static_cast<bool>(value);
-        if(hostedEffect)hostedEffect->setBypassTarget(bypass);
-        hostedEffectState.bypass=bypass;
+        target->state.bypass=bypass;
+        if(target->slot>=0&&hostedEffect)
+            hostedEffect->setSlotBypassTarget(static_cast<std::size_t>(target->slot),bypass);
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         return true;
     }
     if(action=="unload"){
-        unloadHostedEffectLocked();
+        const auto placementValue=request.getProperty("placementId",{});
+        std::uint64_t placementId=0;
+        if(!placementValue.isVoid()){
+            if(!mixerUnsigned(placementValue,std::numeric_limits<std::uint64_t>::max(),placementId)
+                ||placementId==0)return fail("Unknown hosted placement");
+        }else if(auto* legacy=hostedLegacyPlacementLocked()){
+            placementId=legacy->state.placementId;
+        }else if(hostedPlacements.size()==1){
+            placementId=hostedPlacements[0].state.placementId;
+        }else if(hostedPlacements.empty()){
+            return fail("No hosted effect loaded");
+        }else return fail("Select a hosted placement to unload");
+        if(!findHostedPlacementLocked(placementId))return fail("Unknown hosted placement");
+        HostedChainStage stage;
+        stage.nextPlacementId=hostedNextPlacementId;
+        stage.legacyMode=!hostedChainMode;
+        stage.legacyViewId=hostedLegacyViewId;
+        for(const auto& record:hostedPlacements){
+            if(record.state.placementId==placementId)continue;
+            stage.placements.push_back(record);
+            stage.runtimes.emplace_back();
+            stage.replaceRuntime.push_back(false);
+        }
+        // Rebuild order without removed hosted steps.
+        stage.order={};
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(step.hosted){
+                bool kept=false;
+                for(const auto& record:stage.placements)
+                    if(record.slot==static_cast<int>(step.hostSlot)){kept=true;break;}
+                if(!kept)continue;
+            }
+            stage.order.steps[stage.order.size++]=step;
+        }
+        if(stage.placements.empty())stage.order={};
+        if(stage.legacyViewId==placementId)
+            stage.legacyViewId=stage.placements.size()==1?stage.placements[0].state.placementId:0;
+        else if(stage.legacyViewId==0&&stage.placements.size()==1)
+            stage.legacyViewId=stage.placements[0].state.placementId;
+        if(stage.placements.empty())stage.legacyMode=false;
+        aion::MixerSettings next=mixerSettings;
+        juce::String reason;
+        if(!commitHostedChainStageLocked(stage,next,reason))
+            return fail(reason.isNotEmpty()?reason:"Hosted effect unload failed");
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         return true;
     }
     if(action=="load"){
@@ -2165,6 +3245,7 @@ bool AionProcessor::hostedEffectRequest(const juce::var& request,juce::DynamicOb
         if(!loadHostedEffectLocked(identity,stateBytes,applyState,false,reason))
             return fail(reason.isNotEmpty()?reason:"Hosted effect unavailable");
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         return true;
     }
     return fail("Unsupported hosted effect action");
@@ -2173,9 +3254,29 @@ bool AionProcessor::readHostedEffect(const juce::ValueTree& state,
         aion::HostedEffectState& next,juce::String& reason){
     return parseHostedEffectStateTree(state,next,reason);
 }
+bool AionProcessor::readHostedEffectChain(const juce::ValueTree& state,
+        aion::HostedEffectChainState& next,juce::String& reason){
+    next={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("HostedEffectChain"))++count;
+    if(count==0)return true;
+    if(count>1){reason="Project hosted effect chain appears more than once";return false;}
+    return parseHostedEffectChainNode(state.getChildWithName("HostedEffectChain"),next,reason);
+}
 void AionProcessor::saveHostedEffect(juce::ValueTree& state){
     state.removeChild(state.getChildWithName("HostedEffectState"),nullptr);
-    state.appendChild(makeHostedEffectStateTree(hostedEffectState),nullptr);
+    state.removeChild(state.getChildWithName("HostedEffectChain"),nullptr);
+    if(hostedChainMode&&!hostedPlacements.empty()){
+        state.appendChild(makeHostedEffectChainTree("HostedEffectChain",hostedChainStateLocked()),nullptr);
+    }else{
+        aion::HostedEffectState legacy{};
+        if(const auto* target=hostedLegacyPlacementLocked()){
+            legacy.plugin=target->state.plugin;
+            legacy.state=target->state.state;
+            legacy.bypass=target->state.bypass;
+        }
+        state.appendChild(makeHostedEffectStateTree(legacy),nullptr);
+    }
 }
 juce::var AionProcessor::pluginLibrarySnapshot(){
     std::lock_guard guard(midiSettingsMutex);
@@ -2199,12 +3300,20 @@ juce::var AionProcessor::pluginLibrarySnapshot(){
         item->setProperty("uniqueId",static_cast<juce::int64>(entry.plugin.uniqueId));
         item->setProperty("status",juce::String(aion::pluginLibraryStatusName(entry.status)));
         item->setProperty("error",hostedString(entry.error));
-        const bool activeEffect=!entry.instrument&&!hostedEffectState.plugin.identifier.empty()
-            &&entry.plugin.format==hostedEffectState.plugin.format
-            &&entry.plugin.identifier==hostedEffectState.plugin.identifier
-            &&entry.plugin.uniqueId==hostedEffectState.plugin.uniqueId;
+        bool activeEffect=false,allBypassed=true;
+        int placementCount=0;
+        if(!entry.instrument){
+            for(const auto& placement:hostedPlacements){
+                if(!aion::sameHostedPluginIdentity(placement.state.plugin,entry.plugin))continue;
+                if(entry.key!=0&&placement.state.libraryKey!=0
+                    &&placement.state.libraryKey!=entry.key)continue;
+                activeEffect=true;++placementCount;
+                if(!placement.state.bypass)allBypassed=false;
+            }
+        }
         item->setProperty("activeEffect",activeEffect);
-        item->setProperty("effectBypassed",activeEffect&&hostedEffectState.bypass);
+        item->setProperty("effectBypassed",activeEffect&&allBypassed);
+        item->setProperty("placementCount",placementCount);
         entries.add(value);
     }
     root->setProperty("entries",entries);
@@ -2373,11 +3482,14 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         if(!aion::pluginLibraryReferenceAvailable(pluginLibrary,alias,key))
             return fail("Plugin reference already exists");
         entry->reference=alias;
+        for(auto& placement:hostedPlacements)
+            if(placement.state.libraryKey==key)placement.state.reference=alias;
         pluginLibraryStatus="Plugin renamed";
         result.setProperty("key",static_cast<juce::int64>(key));
         result.setProperty("reference",juce::String(alias.text().data(),
             static_cast<int>(alias.text().size())));
         result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         return true;
     }
     if(action=="remove"){
@@ -2410,22 +3522,86 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
                     entry->plugin.identifier,entry->plugin.uniqueId);
                 if(sourcePath.isNotEmpty())hostedEffect->rememberVerifiedSource(entry->plugin,sourcePath);
             }
-            if(!loadHostedEffectLocked(entry->plugin,{},false,false,effectError)){
-                const auto error=effectError.isNotEmpty()?effectError:juce::String("Hosted effect unavailable");
-                entry->status=aion::PluginLibraryStatus::failed;
-                const auto errorBytes=error.toStdString();
-                entry->error=errorBytes.size()<=aion::pluginLibraryErrorBytes
-                    &&aion::validHostedUtf8Text(errorBytes,0,aion::pluginLibraryErrorBytes)
-                    ?errorBytes:std::string("Hosted effect unavailable");
-                pluginLibraryStatus=error;
-                result.setProperty("error",pluginLibraryStatus);
-                return false;
+            const bool append=hostedChainMode||hostedPlacements.size()>1;
+            if(!append){
+                if(!loadHostedEffectLocked(entry->plugin,{},false,false,effectError)){
+                    const auto error=effectError.isNotEmpty()?effectError:juce::String("Hosted effect unavailable");
+                    entry->status=aion::PluginLibraryStatus::failed;
+                    const auto errorBytes=error.toStdString();
+                    entry->error=errorBytes.size()<=aion::pluginLibraryErrorBytes
+                        &&aion::validHostedUtf8Text(errorBytes,0,aion::pluginLibraryErrorBytes)
+                        ?errorBytes:std::string("Hosted effect unavailable");
+                    pluginLibraryStatus=error;
+                    result.setProperty("error",pluginLibraryStatus);
+                    return false;
+                }
+            }else{
+                HostedChainStage stage;
+                std::array<bool,aion::HostedEffectChainHost::maxSlots> usedSlots{};
+                for(const auto& placement:hostedPlacements)
+                    if(placement.slot>=0&&placement.slot<static_cast<int>(aion::HostedEffectChainHost::maxSlots))
+                        usedSlots[static_cast<std::size_t>(placement.slot)]=true;
+                int freeSlot=-1;
+                for(int slot=0;slot<static_cast<int>(aion::HostedEffectChainHost::maxSlots);++slot)
+                    if(!usedSlots[static_cast<std::size_t>(slot)]){freeSlot=slot;break;}
+                if(freeSlot<0)return fail("Hosted chain slot capacity is exhausted");
+                if(hostedNextPlacementId==0
+                    ||hostedNextPlacementId==std::numeric_limits<std::uint64_t>::max())
+                    return fail("Hosted placement IDs are exhausted");
+                for(const auto& placement:hostedPlacements){
+                    stage.placements.push_back(placement);
+                    stage.runtimes.emplace_back();
+                    stage.replaceRuntime.push_back(false);
+                }
+                const double rate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+                std::vector<std::uint8_t> captured;
+                juce::String createError;
+                auto runtime=hostedEffect->createRuntime(entry->plugin,{},false,rate,&captured,createError);
+                if(!runtime){
+                    const auto error=createError.isNotEmpty()?createError:juce::String("Hosted effect unavailable");
+                    entry->status=aion::PluginLibraryStatus::failed;
+                    const auto errorBytes=error.toStdString();
+                    entry->error=errorBytes.size()<=aion::pluginLibraryErrorBytes
+                        &&aion::validHostedUtf8Text(errorBytes,0,aion::pluginLibraryErrorBytes)
+                        ?errorBytes:std::string("Hosted effect unavailable");
+                    pluginLibraryStatus=error;
+                    result.setProperty("error",pluginLibraryStatus);
+                    return false;
+                }
+                HostedPlacementRecord record;
+                record.state.placementId=hostedNextPlacementId;
+                record.state.libraryKey=entry->key;
+                record.state.reference=entry->reference;
+                record.state.plugin=entry->plugin;
+                record.state.state=std::move(captured);
+                record.state.bypass=false;
+                record.slot=freeSlot;
+                stage.placements.push_back(std::move(record));
+                stage.runtimes.push_back(std::move(runtime));
+                stage.replaceRuntime.push_back(true);
+                stage.order={};
+                for(std::size_t i=0;i<mixerSettings.input.order.size;++i)
+                    stage.order.steps[stage.order.size++]=mixerSettings.input.order.steps[i];
+                aion::InputChainStep hostedStep;
+                hostedStep.hosted=true;hostedStep.hostSlot=static_cast<std::uint8_t>(freeSlot);
+                stage.order.steps[stage.order.size++]=hostedStep;
+                stage.nextPlacementId=hostedNextPlacementId+1;
+                stage.legacyMode=false;
+                stage.legacyViewId=hostedLegacyViewId?hostedLegacyViewId:hostedNextPlacementId;
+                aion::MixerSettings nextMixer=mixerSettings;
+                if(!commitHostedChainStageLocked(stage,nextMixer,effectError)){
+                    const auto error=effectError.isNotEmpty()?effectError:juce::String("Hosted effect unavailable");
+                    pluginLibraryStatus=error;
+                    result.setProperty("error",pluginLibraryStatus);
+                    return false;
+                }
             }
             entry->status=aion::PluginLibraryStatus::ready;
             entry->error.clear();
             pluginLibraryStatus=juce::String("Opened ")+juce::String(entry->reference.text().data(),
                 static_cast<int>(entry->reference.text().size()))+" into INPUT 0 effects";
             result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+            result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
             result.setProperty("key",static_cast<juce::int64>(entry->key));
             result.setProperty("pluginLibrary",pluginLibrarySnapshot());
             return true;
@@ -2467,19 +3643,33 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         auto* entry=aion::findPluginLibraryEntry(pluginLibrary,key);
         if(!entry)return fail("Unknown plugin key");
         if(entry->instrument)return fail("Not a hosted effect");
-        if(hostedEffectState.plugin.identifier.empty()
-            ||entry->plugin.format!=hostedEffectState.plugin.format
-            ||entry->plugin.identifier!=hostedEffectState.plugin.identifier
-            ||entry->plugin.uniqueId!=hostedEffectState.plugin.uniqueId)
-            return fail("Hosted effect is not loaded for this key");
+        std::uint64_t placementFilter=0;
+        const auto placementValue=request.getProperty("placementId",{});
+        if(!placementValue.isVoid()){
+            if(!mixerUnsigned(placementValue,std::numeric_limits<std::uint64_t>::max(),placementFilter)
+                ||placementFilter==0)return fail("Invalid hosted placement ID");
+        }
+        std::vector<HostedPlacementRecord*> targets;
+        for(auto& placement:hostedPlacements){
+            if(!aion::sameHostedPluginIdentity(placement.state.plugin,entry->plugin))continue;
+            if(placement.state.libraryKey!=0&&entry->key!=0
+                &&placement.state.libraryKey!=entry->key)continue;
+            if(placementFilter&&placement.state.placementId!=placementFilter)continue;
+            targets.push_back(&placement);
+        }
+        if(targets.empty())return fail("Hosted effect is not loaded for this key");
         const auto value=request.getProperty("bypass",{});
         if(!value.isBool())return fail("Expected hosted effect bypass flag");
         const bool bypass=static_cast<bool>(value);
-        if(hostedEffect)hostedEffect->setBypassTarget(bypass);
-        hostedEffectState.bypass=bypass;
+        for(auto* placement:targets){
+            placement->state.bypass=bypass;
+            if(placement->slot>=0&&hostedEffect)
+                hostedEffect->setSlotBypassTarget(static_cast<std::size_t>(placement->slot),bypass);
+        }
         pluginLibraryStatus=bypass?"Hosted effect bypassed":"Hosted effect enabled";
         result.setProperty("key",static_cast<juce::int64>(key));
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         result.setProperty("pluginLibrary",pluginLibrarySnapshot());
         return true;
     }
@@ -2493,17 +3683,63 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
             auto* entry=aion::findPluginLibraryEntry(pluginLibrary,unloadKey);
             if(!entry)return fail("Unknown plugin key");
             if(entry->instrument)return fail("Not a hosted effect");
-            if(hostedEffectState.plugin.identifier.empty()
-                ||entry->plugin.format!=hostedEffectState.plugin.format
-                ||entry->plugin.identifier!=hostedEffectState.plugin.identifier
-                ||entry->plugin.uniqueId!=hostedEffectState.plugin.uniqueId)
-                return fail("Hosted effect is not loaded for this key");
-        }else if(hostedEffectState.plugin.identifier.empty()){
-            return fail("No hosted effect loaded");
+            std::uint64_t placementFilter=0;
+            const auto placementValue=request.getProperty("placementId",{});
+            if(!placementValue.isVoid()){
+                if(!mixerUnsigned(placementValue,std::numeric_limits<std::uint64_t>::max(),placementFilter)
+                    ||placementFilter==0)return fail("Invalid hosted placement ID");
+            }
+            std::vector<std::uint64_t> removeIds;
+            for(const auto& placement:hostedPlacements){
+                if(!aion::sameHostedPluginIdentity(placement.state.plugin,entry->plugin))continue;
+                if(placement.state.libraryKey!=0&&entry->key!=0
+                    &&placement.state.libraryKey!=entry->key)continue;
+                if(placementFilter&&placement.state.placementId!=placementFilter)continue;
+                removeIds.push_back(placement.state.placementId);
+            }
+            if(removeIds.empty())return fail("Hosted effect is not loaded for this key");
+            if(removeIds.size()==hostedPlacements.size()){
+                juce::String unloadError;
+                if(!unloadHostedEffectLocked(unloadError))
+                    return fail(unloadError.isNotEmpty()?unloadError:juce::String("Hosted effect unload failed"));
+            }else{
+                HostedChainStage stage;
+                stage.nextPlacementId=hostedNextPlacementId;
+                stage.legacyMode=!hostedChainMode;
+                stage.legacyViewId=hostedLegacyViewId;
+                for(const auto& placement:hostedPlacements){
+                    if(std::find(removeIds.begin(),removeIds.end(),placement.state.placementId)!=removeIds.end())continue;
+                    stage.placements.push_back(placement);
+                    stage.runtimes.emplace_back();
+                    stage.replaceRuntime.push_back(false);
+                }
+                stage.order={};
+                for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+                    const auto& step=mixerSettings.input.order.steps[i];
+                    if(step.hosted){
+                        bool kept=false;
+                        for(const auto& placement:stage.placements)
+                            if(placement.slot==static_cast<int>(step.hostSlot)){kept=true;break;}
+                        if(!kept)continue;
+                    }
+                    stage.order.steps[stage.order.size++]=step;
+                }
+                if(stage.legacyViewId&&std::find(removeIds.begin(),removeIds.end(),stage.legacyViewId)!=removeIds.end())
+                    stage.legacyViewId=stage.placements.size()==1?stage.placements[0].state.placementId:0;
+                aion::MixerSettings nextMixer=mixerSettings;
+                juce::String reason;
+                if(!commitHostedChainStageLocked(stage,nextMixer,reason))
+                    return fail(reason.isNotEmpty()?reason:"Hosted effect unload failed");
+            }
+        }else{
+            if(hostedPlacements.empty())return fail("No hosted effect loaded");
+            juce::String unloadError;
+            if(!unloadHostedEffectLocked(unloadError))
+                return fail(unloadError.isNotEmpty()?unloadError:juce::String("Hosted effect unload failed"));
         }
-        unloadHostedEffectLocked();
         pluginLibraryStatus="Hosted effect unloaded";
         result.setProperty("hostedEffect",hostedEffectSnapshot(false));
+        result.setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
         result.setProperty("pluginLibrary",pluginLibrarySnapshot());
         if(hasKey)result.setProperty("key",static_cast<juce::int64>(unloadKey));
         return true;
@@ -2570,7 +3806,7 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     meterTimers=std::make_unique<MeterTimers>(); // Empty slots; no host-thread JUCE timer construction.
     hostedInstrument=std::make_unique<aion::HostedInstrumentHost>();
     engine.setHostedInstrumentSource(hostedInstrument.get());
-    hostedEffect=std::make_unique<aion::HostedInstrumentHost>(aion::HostedInstrumentHost::Mode::effect);
+    hostedEffect=std::make_unique<aion::HostedEffectChainHost>();
     engine.setHostedEffectSource(hostedEffect.get());
     // Plugin hosts own hardware MIDI routing. Only our Standalone device manager
     // needs OS hotplug notifications; probing here otherwise requires ALSA on WSL.
@@ -6479,10 +7715,13 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         &&hostedInstrument.plugin.identifier.empty()){
         reason="Project selects a hosted instrument without a persisted plugin identity";return false;
     }
-    aion::HostedEffectState hostedEffect;
-    if(!parseHostedEffectStateTree(state,hostedEffect,reason))return false;
     aion::PluginLibraryState pluginLibrary;
     if(!parsePluginLibraryStateTree(state,pluginLibrary,reason))return false;
+    aion::HostedEffectChainState hostedEffect;
+    bool hostedEffectLegacyMode=false;
+    if(!readRestoredHostedChain(state,pluginLibrary,mixer.input.fx,hostedEffect,
+            hostedEffectLegacyMode,reason))return false;
+    if(!attachHostedOrderToMixer(hostedEffect,mixer,reason))return false;
     DroneSession restoredDrones;
     if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
     SamplerSession restoredSamplers;
@@ -6542,7 +7781,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
             ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="HostedInstrumentState"
-            ||type=="HostedEffectState"||type=="PluginLibrary"||type=="DroneState"||type=="SamplerState"||type=="TrackerState"){
+            ||type=="HostedEffectState"||type=="HostedEffectChain"||type=="PluginLibrary"
+            ||type=="DroneState"||type=="SamplerState"||type=="TrackerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -6586,6 +7826,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->inputFxLibrary=inputFxLibrary;
         staged->hostedInstrument=hostedInstrument;
         staged->hostedEffect=hostedEffect;
+        staged->hostedEffectLegacyMode=hostedEffectLegacyMode;
         staged->pluginLibrary=pluginLibrary;
         staged->drone=restoredDrones;
         staged->sampler=restoredSamplers;
@@ -7105,9 +8346,14 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenCommitFence.store(false,std::memory_order_release);
     projectOpenCommitParameterNormalized.clear();
     projectOpenHostedRuntime.reset();
-    projectOpenHostedEffectRuntime.reset();
-    projectOpenHostedEffectError={};
-    projectOpenHostedEffectMissing=false;
+    if(hostedEffect&&projectOpenHostedEffectPublished&&!projectOpenHostedEffectCommitted){
+        for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+            hostedEffect->discardSlotPendingEpoch(slot,projectOpenHostedEffectEpoch);
+    }
+    projectOpenHostedEffectStage=HostedChainStage{};
+    projectOpenHostedEffectEpoch=0;
+    projectOpenHostedEffectPublished=false;
+    projectOpenHostedEffectCommitted=false;
     projectOpenStaged.reset();
     projectOpenInstalled=false;
     projectOpenMessageAdopted=false;
@@ -7378,15 +8624,15 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         hostedInstrument->publish(std::move(projectOpenHostedRuntime));
         std::swap(hostedInstrumentState,staged.hostedInstrument);
         if(!hostedInstrumentError.isEmpty())hostedInstrumentError={};
-        if(hostedEffect){
-            hostedEffect->setBypassTarget(staged.hostedEffect.bypass);
-            hostedEffect->publish(std::move(projectOpenHostedEffectRuntime));
-        }
-        hostedEffectState=staged.hostedEffect;
-        hostedEffectError=projectOpenHostedEffectError;
-        hostedEffectMissing=projectOpenHostedEffectMissing;
-        projectOpenHostedEffectError={};
-        projectOpenHostedEffectMissing=false;
+        hostedPlacements=std::move(projectOpenHostedEffectStage.placements);
+        hostedNextPlacementId=projectOpenHostedEffectStage.nextPlacementId;
+        hostedLegacyViewId=projectOpenHostedEffectStage.legacyViewId;
+        hostedChainMode=!hostedPlacements.empty()&&!projectOpenHostedEffectStage.legacyMode;
+        projectOpenHostedEffectCommitted=true;
+        projectOpenHostedEffectPublished=false;
+        if(hostedEffect)
+            for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+                hostedEffect->commitSlotStaged(slot,projectOpenHostedEffectEpoch);
         pluginLibrary=std::move(staged.pluginLibrary);
         pluginLibraryStatus={};
         const auto droneChainRevision=droneSession.chainRevision;
@@ -7553,9 +8799,10 @@ void AionProcessor::serviceProjectOpen(){
         }
         projectOpenStaged=std::move(job->openStaged);
         projectOpenHostedRuntime.reset();
-        projectOpenHostedEffectRuntime.reset();
-        projectOpenHostedEffectError={};
-        projectOpenHostedEffectMissing=false;
+        projectOpenHostedEffectStage=HostedChainStage{};
+        projectOpenHostedEffectEpoch=0;
+        projectOpenHostedEffectPublished=false;
+        projectOpenHostedEffectCommitted=false;
         // Normalize and validate every resource the post-commit message adoption
         // will touch. These checks must pass BEFORE the audio transaction so no
         // fallible state work remains after PCM/FX become audible.
@@ -7709,18 +8956,43 @@ void AionProcessor::serviceProjectOpen(){
                 return;
             }
         }
-        projectOpenHostedEffectRuntime.reset();
-        projectOpenHostedEffectError={};
-        projectOpenHostedEffectMissing=false;
-        if(!projectOpenStaged->hostedEffect.plugin.identifier.empty()&&hostedEffect){
-            juce::String effectError;
-            projectOpenHostedEffectRuntime=hostedEffect->createRuntime(
-                projectOpenStaged->hostedEffect.plugin,projectOpenStaged->hostedEffect.state,
-                !projectOpenStaged->hostedEffect.state.empty(),job->sampleRate,nullptr,effectError);
-            if(!projectOpenHostedEffectRuntime){
-                projectOpenHostedEffectMissing=true;
-                projectOpenHostedEffectError=effectError.isNotEmpty()?effectError:juce::String("Hosted effect is unavailable");
+        projectOpenHostedEffectStage=HostedChainStage{};
+        projectOpenHostedEffectEpoch=nextHostedChainEpochLocked();
+        projectOpenHostedEffectPublished=false;
+        projectOpenHostedEffectCommitted=false;
+        {
+            HostedChainStage prepared;
+            juce::String effectStageError;
+            if(!prepareHostedChainRestore(projectOpenStaged->hostedEffect,
+                    projectOpenStaged->hostedEffectLegacyMode,job->sampleRate,prepared,effectStageError)){
+                abortProjectOpen("Project open failed: "+(effectStageError.isNotEmpty()
+                    ?effectStageError:juce::String("hosted effect chain is unavailable")));
+                return;
             }
+            projectOpenStaged->mixer.input.order=prepared.order;
+            projectOpenStaged->mixer.input.chainEpoch=projectOpenHostedEffectEpoch;
+            if(!aion::validMixerSettings(projectOpenStaged->mixer)){
+                abortProjectOpen("Project open failed: hosted effect chain is invalid");
+                return;
+            }
+            if(hostedEffect){
+                for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot){
+                    if(slot<prepared.placements.size()&&slot<prepared.runtimes.size()
+                        &&prepared.runtimes[slot]){
+                        hostedEffect->publishSlotRuntime(slot,std::move(prepared.runtimes[slot]),
+                            prepared.placements[slot].state.bypass,projectOpenHostedEffectEpoch);
+                    }else{
+                        hostedEffect->publishSlotClear(slot,projectOpenHostedEffectEpoch);
+                    }
+                }
+            }
+            projectOpenHostedEffectStage=std::move(prepared);
+            projectOpenHostedEffectPublished=true;
+        }
+        if(job->injectedFailure.load(std::memory_order_acquire)
+            ==static_cast<int>(ProjectOpenInjectedFailure::publication)){
+            abortProjectOpen("Project open failed: injected publication failure");
+            return;
         }
         // From here through adoption, ordinary mutation commands are refused at
         // the request boundary. This is the explicit commit boundary: no accepted
@@ -8572,8 +9844,9 @@ void AionProcessor::prepareToPlay(double rate, int) {
      {
          juce::String effectError;
          if(!hostedEffect||!hostedEffect->prepare(rate,effectError)){
-             if(effectError.isNotEmpty())hostedEffectError=effectError;
-         }else if(!hostedEffectMissing)hostedEffectError={};
+             for(auto& record:hostedPlacements)
+                 if(effectError.isNotEmpty()&&record.error.isEmpty())record.error=effectError;
+         }
      }
      // prepare rebuilds every D ring from the published state, so an unfinished
      // live replacement is retired with it instead of committing into the new
@@ -8863,12 +10136,15 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!parseHostedInstrumentStateTree(state,restoredHosted,hostedReason))return;
         if(restoredMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
             &&restoredHosted.plugin.identifier.empty())return;
-        aion::HostedEffectState restoredHostedEffect;
-        juce::String hostedEffectReason;
-        if(!parseHostedEffectStateTree(state,restoredHostedEffect,hostedEffectReason))return;
         aion::PluginLibraryState restoredPluginLibrary;
         juce::String pluginLibraryReason;
         if(!parsePluginLibraryStateTree(state,restoredPluginLibrary,pluginLibraryReason))return;
+        aion::HostedEffectChainState restoredHostedEffect;
+        bool restoredHostedEffectLegacyMode=false;
+        juce::String hostedEffectReason;
+        if(!readRestoredHostedChain(state,restoredPluginLibrary,restoredMixer.input.fx,
+                restoredHostedEffect,restoredHostedEffectLegacyMode,hostedEffectReason))return;
+        if(!attachHostedOrderToMixer(restoredHostedEffect,restoredMixer,hostedEffectReason))return;
         DroneSession restoredDrones;
         if(!readDrones(state,restoredDrones))return;
         SamplerSession restoredSamplers;
@@ -8877,53 +10153,63 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         if(!readTracker(state,restoredTracker))return;
         {
             std::lock_guard guard(midiSettingsMutex);
+            const auto restoredHostedEpoch=nextHostedChainEpochLocked();
+            restoredMixer.input.chainEpoch=restoredHostedEpoch;
             // Reject before any live mutation when either bounded queue is full
             // or the staged pair is invalid. Both queues have one message-side
             // producer, so preflight remains valid through the paired push.
             if(!engine.canConfigureMidiAndMixer(next,restoredMixer))return;
+            HostedChainStage restoredStage;
+            juce::String effectStageError;
+            const double hostedRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
+            if(!prepareHostedChainRestore(restoredHostedEffect,restoredHostedEffectLegacyMode,
+                    hostedRate,restoredStage,effectStageError))return;
+            restoredMixer.input.order=restoredStage.order;
+            if(!aion::validMixerSettings(restoredMixer))return;
             std::unique_ptr<aion::HostedRuntime> preparedHosted;
             if(!restoredHosted.plugin.identifier.empty()){
                 juce::String hostedError;
-                const double hostedRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
                 preparedHosted=hostedInstrument->createRuntime(restoredHosted.plugin,restoredHosted.state,
                     !restoredHosted.state.empty(),hostedRate,nullptr,hostedError);
                 if(!preparedHosted)return;
-            }
-            std::unique_ptr<aion::HostedRuntime> preparedHostedEffect;
-            juce::String preparedHostedEffectError;
-            bool preparedHostedEffectMissing=false;
-            if(!restoredHostedEffect.plugin.identifier.empty()&&hostedEffect){
-                const double hostedRate=engine.sampleRate()>0.0?engine.sampleRate():48000.0;
-                preparedHostedEffect=hostedEffect->createRuntime(restoredHostedEffect.plugin,
-                    restoredHostedEffect.state,!restoredHostedEffect.state.empty(),hostedRate,nullptr,
-                    preparedHostedEffectError);
-                if(!preparedHostedEffect){
-                    preparedHostedEffectMissing=true;
-                    if(preparedHostedEffectError.isEmpty())
-                        preparedHostedEffectError="Hosted effect is unavailable";
-                }
             }
             next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
             const bool grizMidiWasEnabled=engine.grizMidiEnabled();engine.enableGrizMidi(false);
-            if(!updateMidi(next,&restoredMixer)){
+            if(hostedEffect){
+                for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot){
+                    if(slot<restoredStage.placements.size()&&slot<restoredStage.runtimes.size()
+                        &&restoredStage.runtimes[slot]){
+                        hostedEffect->publishSlotRuntime(slot,std::move(restoredStage.runtimes[slot]),
+                            restoredStage.placements[slot].state.bypass,restoredHostedEpoch);
+                    }else{
+                        hostedEffect->publishSlotClear(slot,restoredHostedEpoch);
+                    }
+                }
+            }
+            const bool injectedStatePublicationFailure=hostedStatePublicationFailureForTest;
+            hostedStatePublicationFailureForTest=false;
+            if(injectedStatePublicationFailure||!updateMidi(next,&restoredMixer)){
                 engine.enableDuskMidi(duskMidiWasEnabled);engine.enableZigZMidi(zigZMidiWasEnabled);engine.enableGrizMidi(grizMidiWasEnabled);
+                if(hostedEffect)
+                    for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+                        hostedEffect->discardSlotPendingEpoch(slot,restoredHostedEpoch);
                 return;
             }
+            if(hostedEffect)
+                for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot)
+                    hostedEffect->commitSlotStaged(slot,restoredHostedEpoch);
             tapTempo.reset(); // A host state load replaces the tempo authority too.
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
             hostedInstrument->publish(std::move(preparedHosted));
             hostedInstrumentState=restoredHosted;
             hostedInstrumentError={};
-            if(hostedEffect){
-                hostedEffect->setBypassTarget(restoredHostedEffect.bypass);
-                hostedEffect->publish(std::move(preparedHostedEffect));
-            }
-            hostedEffectState=restoredHostedEffect;
-            hostedEffectError=preparedHostedEffectError;
-            hostedEffectMissing=preparedHostedEffectMissing;
+            hostedPlacements=std::move(restoredStage.placements);
+            hostedNextPlacementId=restoredStage.nextPlacementId;
+            hostedLegacyViewId=restoredStage.legacyViewId;
+            hostedChainMode=!hostedPlacements.empty()&&!restoredStage.legacyMode;
             pluginLibrary=std::move(restoredPluginLibrary);
             pluginLibraryStatus={};
             const auto droneChainRevision=droneSession.chainRevision;
@@ -9100,7 +10386,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceProjectOpenBarrierReceipts();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
-    const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
+    const auto fail = [result, &reply](const juce::String& reason) { result->setProperty("error", reason); return reply; };
     if (!validEnvelope) return fail("Expected one request object");
     const auto& request = args[0];
     const auto session=request.getProperty("_aionSession",{});
@@ -9207,10 +10493,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("freeFrames", static_cast<int>(latest.freeFrames));
         result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);result->setProperty("preClampPeak",latest.preClampPeak);
         {
-            aion::MixerSettings mixerCopy;
-            aion::InputFxLibrary libraryCopy;
-            {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;libraryCopy=inputFxLibrary;}
-            result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,effectiveInputAvailable()));
+            {
+                std::lock_guard guard(midiSettingsMutex);
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+                result->setProperty("hostedEffectChain",hostedEffectChainSnapshotLocked(false));
+            }
             result->setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
             result->setProperty("hostedEffect",hostedEffectSnapshot(false));
             result->setProperty("pluginLibrary",pluginLibrarySnapshot());
@@ -9991,15 +11278,31 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             if(!order.isString())return fail("Expected input FX chain letters");
             const auto text=order.toString();
             const auto utf8=text.toRawUTF8();
-            if(!aion::reorderInputFx(next.input.fx,std::string_view(utf8,static_cast<std::size_t>(text.getNumBytesAsUTF8()))))
-                return fail("Input chain supports up to four effects: Q C D T F B K Z G");
-            if(!aion::validMixerSettings(next))return fail("Invalid input FX chain");
+            const std::string orderText(utf8,static_cast<std::size_t>(text.getNumBytesAsUTF8()));
+            const bool bracketOrder=orderText.find('[')!=std::string::npos||orderText.find(']')!=std::string::npos;
+            if(bracketOrder||!hostedPlacements.empty()){
+                juce::String envelopeError;
+                if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+            }
+            HostedChainStage stage;
+            juce::String stageError;
+            if(!stageInputChainOrderLocked(orderText,nullptr,next,stage,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX chain"));
+            if(!commitHostedChainStageLocked(stage,next,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX chain"));
+            result->setProperty("ok",true);
+            result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+            result->setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
+            result->setProperty("hostedEffect",hostedEffectSnapshot(false));
+            return reply;
         }else if(action=="fx"){
             const auto inputId=request.getProperty("inputId",{}),slotValue=request.getProperty("slot",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
             if(!slotValue.isInt()||static_cast<int>(slotValue)<0
                 ||static_cast<int>(slotValue)>=static_cast<int>(aion::inputFxCapacity))return fail("Unsupported input FX slot");
-            auto& effect=next.input.fx[static_cast<std::size_t>(static_cast<int>(slotValue))];
+            const auto slotIndex=static_cast<std::size_t>(static_cast<int>(slotValue));
+            auto& effect=next.input.fx[slotIndex];
+            const auto oldBackend=effect.backend;
             const auto* fields=request.getDynamicObject();
             if(!fields)return fail("Expected input FX object");
             bool changed=false;
@@ -10363,6 +11666,23 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 }else return fail("Expected native Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ or Griz backend");
                 changed=true;
             }
+            if(changed&&next.input.order.size>0){
+                aion::InputChainOrder rewritten{};
+                for(std::size_t i=0;i<next.input.order.size;++i){
+                    const auto step=next.input.order.steps[i];
+                    if(!step.hosted&&step.nativeSlot==slotIndex&&effect.backend==aion::InputFxBackend::empty)
+                        continue;
+                    if(rewritten.size>=rewritten.steps.size())return fail("Invalid input FX settings");
+                    rewritten.steps[rewritten.size++]=step;
+                }
+                if(oldBackend==aion::InputFxBackend::empty&&effect.backend!=aion::InputFxBackend::empty){
+                    if(rewritten.size>=rewritten.steps.size())return fail("Invalid input FX settings");
+                    aion::InputChainStep step;
+                    step.hosted=false;step.nativeSlot=static_cast<std::uint8_t>(slotIndex);
+                    rewritten.steps[rewritten.size++]=step;
+                }
+                next.input.order=rewritten;
+            }
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");
         }else if(action=="monitor"){
             const auto value=request.getProperty("monitorLevel",{});
@@ -10393,14 +11713,44 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(inputFxLibrary.chainPresets[i].name==utf8)return fail("Chain preset name already exists");
                 const auto target=request.getProperty("target","input").toString();
                 std::string order;
+                std::vector<aion::InputChainBinding> chainBindings;
                 if(target=="input"){
                     const auto inputId=request.getProperty("inputId",{});
                     if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
-                    for(const auto& effect:mixerSettings.input.fx){
-                        if(effect.backend==aion::InputFxBackend::empty)continue;
-                        const char letter=aion::inputFxLetter(effect.backend);
-                        if(!letter)return fail("Input FX chain contains an unrepresentable placement");
-                        order+=letter;
+                    if(mixerSettings.input.order.size>0){
+                        std::string built;
+                        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+                            const auto& step=mixerSettings.input.order.steps[i];
+                            if(step.hosted){
+                                const HostedPlacementRecord* record=nullptr;
+                                for(const auto& candidate:hostedPlacements)
+                                    if(candidate.slot==static_cast<int>(step.hostSlot)){record=&candidate;break;}
+                                if(!record)return fail("Input FX chain contains an unrepresentable placement");
+                                auto reference=record->state.reference;
+                                if(const auto* entry=aion::findPluginLibraryEntry(pluginLibrary,record->state.libraryKey))
+                                    if(aion::validPluginLibraryReference(entry->reference))reference=entry->reference;
+                                if(!aion::validPluginLibraryReference(reference)||
+                                    !aion::validHostedPluginIdentity(record->state.plugin))
+                                    return fail("Input FX chain contains an unrepresentable placement");
+                                built+='[';built.append(reference.text());built+=']';
+                                aion::InputChainBinding binding;
+                                binding.libraryKey=record->state.libraryKey;
+                                binding.reference=reference;
+                                chainBindings.push_back(binding);
+                            }else{
+                                const char letter=aion::inputFxLetter(mixerSettings.input.fx[step.nativeSlot].backend);
+                                if(!letter)return fail("Input FX chain contains an unrepresentable placement");
+                                built+=letter;
+                            }
+                        }
+                        order=built;
+                    }else{
+                        for(const auto& effect:mixerSettings.input.fx){
+                            if(effect.backend==aion::InputFxBackend::empty)continue;
+                            const char letter=aion::inputFxLetter(effect.backend);
+                            if(!letter)return fail("Input FX chain contains an unrepresentable placement");
+                            order+=letter;
+                        }
                     }
                 }else if(target=="loop"){
                     const auto trackValue=request.getProperty("track",{});
@@ -10419,10 +11769,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 preset.id=inputFxLibrary.nextChainPresetId++;
                 preset.name=utf8;
                 preset.order=order;
+                preset.bindings=std::move(chainBindings);
                 ++inputFxLibrary.chainPresetCount;
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             if(action=="applyUserChainPreset"){
@@ -10430,12 +11781,23 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
                 const auto* preset=aion::findUserChainPreset(inputFxLibrary,presetId);
                 if(!preset)return fail("Unknown chain preset");
-                if(!aion::reorderInputFx(next.input.fx,preset->order))return fail("Invalid input chain preset");
-                if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
-                if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
-                mixerSettings=next;midiMixerRetry=false;
+                const bool hostedOrder=!hostedPlacements.empty()||!preset->bindings.empty()
+                    ||preset->order.find('[')!=std::string::npos||preset->order.find(']')!=std::string::npos;
+                if(hostedOrder){
+                    juce::String envelopeError;
+                    if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+                }
+                HostedChainStage stage;
+                juce::String stageError;
+                if(!stageInputChainOrderLocked(preset->order,
+                        preset->bindings.empty()?nullptr:&preset->bindings,next,stage,stageError))
+                    return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
+                if(!commitHostedChainStageLocked(stage,next,stageError))
+                    return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
                 result->setProperty("ok",true);
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+                result->setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
+                result->setProperty("hostedEffect",hostedEffectSnapshot(false));
                 return reply;
             }
             if(action=="renameChainPreset"){
@@ -10452,7 +11814,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.chainPresets[i].name=utf8;
                     result->setProperty("ok",true);
                     result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[i]));
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                    result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown chain preset");
@@ -10472,10 +11834,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 preset.id=inputFxLibrary.nextChainPresetId++;
                 preset.name=utf8;
                 preset.order=source->order;
+                preset.bindings=source->bindings;
                 ++inputFxLibrary.chainPresetCount;
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             if(action=="moveChainPreset"){
@@ -10495,7 +11858,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 std::swap(inputFxLibrary.chainPresets[index],inputFxLibrary.chainPresets[target]);
                 result->setProperty("ok",true);
                 result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[target]));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             if(action=="deleteChainPreset"){
@@ -10506,7 +11869,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.chainPresets[inputFxLibrary.chainPresetCount-1]=aion::UserChainPreset{};
                     --inputFxLibrary.chainPresetCount;
                     result->setProperty("ok",true);
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                    result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown chain preset");
@@ -10528,10 +11891,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 preset.id=inputFxLibrary.nextPresetId++;
                 preset.name=utf8;
                 preset.chain=mixerSettings.input.fx;
+                preset.hosted=hostedChainStateLocked();
                 ++inputFxLibrary.count;
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             const auto presetIdValue=request.getProperty("presetId",{});
@@ -10553,7 +11917,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.presets[i].name=utf8;
                     result->setProperty("ok",true);
                     result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[i]));
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                    result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown input FX preset");
@@ -10574,10 +11938,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 preset.id=inputFxLibrary.nextPresetId++;
                 preset.name=utf8;
                 preset.chain=source->chain;
+                preset.hosted=source->hosted;
                 ++inputFxLibrary.count;
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(preset));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             if(action=="movePreset"){
@@ -10598,7 +11963,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 std::swap(inputFxLibrary.presets[index],inputFxLibrary.presets[target]);
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[target]));
-                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 return reply;
             }
             if(action=="deletePreset"){
@@ -10609,7 +11974,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     inputFxLibrary.presets[inputFxLibrary.count-1]=aion::InputFxPreset{};
                     --inputFxLibrary.count;
                     result->setProperty("ok",true);
-                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+                    result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                     return reply;
                 }
                 return fail("Unknown input FX preset");
@@ -10618,15 +11983,82 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             if(!preset)return fail("Unknown input FX preset");
             if(action=="applyChainPreset"){
                 std::string order;
-                for(const auto& effect:preset->chain)if(const char letter=aion::inputFxLetter(effect.backend))order+=letter;
-                if(!aion::reorderInputFx(next.input.fx,order))return fail("Invalid input chain preset");
-            }else next.input.fx=preset->chain;
-            if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
+                std::vector<aion::InputChainBinding> bindings;
+                if(preset->hosted.placements.empty()){
+                    for(const auto& effect:preset->chain)
+                        if(const char letter=aion::inputFxLetter(effect.backend))order+=letter;
+                }else{
+                    if(!aion::validHostedEffectChainState(preset->hosted)
+                        ||preset->hosted.orderSize==0)return fail("Invalid input chain preset");
+                    for(std::size_t i=0;i<preset->hosted.orderSize;++i){
+                        const auto& source=preset->hosted.order[i];
+                        if(source.hosted){
+                            const aion::HostedEffectPlacementState* placement=nullptr;
+                            for(const auto& candidate:preset->hosted.placements)
+                                if(candidate.placementId==source.placementId){placement=&candidate;break;}
+                            if(!placement)return fail("Invalid input chain preset");
+                            auto reference=placement->reference;
+                            if(const auto* entry=aion::findPluginLibraryEntry(pluginLibrary,placement->libraryKey))
+                                if(entry->key==placement->libraryKey
+                                    &&aion::sameHostedPluginIdentity(entry->plugin,placement->plugin)
+                                    &&aion::validPluginLibraryReference(entry->reference))
+                                    reference=entry->reference;
+                            if(!aion::validPluginLibraryReference(reference))
+                                return fail("Input chain preset needs a plugin reference");
+                            order+='[';order.append(reference.text());order+=']';
+                            aion::InputChainBinding binding;
+                            binding.libraryKey=placement->libraryKey;
+                            binding.reference=reference;
+                            bindings.push_back(binding);
+                        }else{
+                            if(source.nativeSlot>=aion::inputFxCapacity)
+                                return fail("Invalid input chain preset");
+                            const char letter=aion::inputFxLetter(preset->chain[source.nativeSlot].backend);
+                            if(!letter)return fail("Invalid input chain preset");
+                            order+=letter;
+                        }
+                    }
+                }
+                const bool hostedOrder=!hostedPlacements.empty()||!bindings.empty()
+                    ||order.find('[')!=std::string::npos||order.find(']')!=std::string::npos;
+                if(hostedOrder){
+                    juce::String envelopeError;
+                    if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+                }
+                HostedChainStage stage;
+                juce::String stageError;
+                if(!stageInputChainOrderLocked(order,
+                        bindings.empty()?nullptr:&bindings,next,stage,stageError))
+                    return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
+                if(!commitHostedChainStageLocked(stage,next,stageError))
+                    return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
+                result->setProperty("ok",true);
+                result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+                result->setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
+                result->setProperty("hostedEffect",hostedEffectSnapshot(false));
+                return reply;
+            }
+            const bool hostedPreset=!preset->hosted.placements.empty();
+            if(hostedPreset||!hostedPlacements.empty()){
+                juce::String envelopeError;
+                if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+            }
+            HostedChainStage stage;
+            juce::String stageError;
+            if(!stageFullInputPresetLocked(*preset,next,stage,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX settings"));
+            if(!commitHostedChainStageLocked(stage,next,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX settings"));
+            result->setProperty("ok",true);
+            result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+            result->setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
+            result->setProperty("hostedEffect",hostedEffectSnapshot(false));
+            return reply;
         }else return fail("Unknown mixer action");
         if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
         mixerSettings=next;midiMixerRetry=false;
         result->setProperty("ok",true);
-        result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,effectiveInputAvailable()));
+        result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
     } else if(operation == "hostedInstrument") {
         if(!hostedInstrumentRequest(request,*result))return reply;
         result->setProperty("ok",true);

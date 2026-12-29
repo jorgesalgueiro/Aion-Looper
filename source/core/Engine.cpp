@@ -237,11 +237,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     trackerPlayback->beginBlock(frame,loops);
     inputMixer.begin();
     if(hostedInstrumentSource)hostedInstrumentSource->beginBlock();
-    if(hostedEffectSource)hostedEffectSource->beginBlock();
+    if(hostedEffectSource)hostedEffectSource->beginBlock(inputMixer.chainEpoch());
     const bool hostedInput=inputMixer.usesHostedInstrument();
     int hostedChunkStart=0,hostedChunkEnd=0;
     bool hostedValid=false;
-    const bool chunkedInput=hostedEffectSource!=nullptr&&hostedEffectSource->hasActiveEffect();
+    const bool chunkedInput=hostedEffectSource!=nullptr
+        &&(hostedEffectSource->hasActiveEffect()||inputMixer.hasOrderedChain());
     int effectChunkBase=0,effectChunkEnd=0;
     bool effectChunkSourceValid=false;
     const InputTapSample* effectChunkTaps=nullptr;

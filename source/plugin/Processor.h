@@ -19,7 +19,7 @@
 #include <thread>
 static_assert(std::atomic<float>::is_always_lock_free, "Audio parameter loads must be lock-free");
 static_assert(std::atomic<bool>::is_always_lock_free, "MIDI input readiness must be lock-free");
-namespace aion {class DeviceCallbackBinding;class LocalCommandServer;class HostedInstrumentHost;struct HostedRuntime;}
+namespace aion {class DeviceCallbackBinding;class LocalCommandServer;class HostedInstrumentHost;class HostedEffectChainHost;struct HostedRuntime;}
 struct LoadPreparation;
 struct DevicePlaybackObservation {
     aion::CallbackClockStamp callback{};
@@ -300,7 +300,7 @@ public:
     // session. A GUI-origin replacement pauses at awaitingReplace so the user can
     // confirm discarding that exact pinned session before preparation starts.
     enum class ProjectOpenState : std::uint8_t {idle,choosing,reading,awaitingReplace,preparing,committing,adopting,confirming,restoring,opened,cancelled,failed};
-    enum class ProjectOpenInjectedFailure : int {none=0,outOfMemory=1,prepare=2,commit=3};
+    enum class ProjectOpenInjectedFailure : int {none=0,outOfMemory=1,prepare=2,commit=3,publication=4};
     void cancelProjectOpen();
     void cancelProjectOpenChooser();
     void setProjectOpenDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
@@ -580,6 +580,9 @@ public:
     void setHostedEffectTestFactoryForTest(
         std::function<std::unique_ptr<juce::AudioPluginInstance>(const aion::HostedPluginIdentity&,juce::String&)> factory,
         std::vector<aion::HostedPluginIdentity> identities={});
+    // Native deterministic failure seams only; never exposed through IPC/state.
+    void injectNextHostedChainConfigureFailureForTest() noexcept {hostedChainConfigureFailureForTest=true;}
+    void injectNextHostedStatePublicationFailureForTest() noexcept {hostedStatePublicationFailureForTest=true;}
     void setSamplerPickerPathForTest(const juce::String& path) {samplerPickerPathForTest=path;}
     void setSamplerPickerBeforeLockHookForTest(std::function<void()> hook) {samplerPickerBeforeLockHook=std::move(hook);}
     void setSamplerFxAfterDelayStageHookForTest(std::function<void()> hook) {samplerFxAfterDelayStageHook=std::move(hook);}
@@ -628,21 +631,61 @@ private:
     aion::HostedInstrumentState hostedInstrumentState; // Message-owned identity/state; never on audio callback.
     juce::String hostedInstrumentError; // Last message-owned load/restore error; never audio.
     std::unique_ptr<aion::HostedInstrumentHost> hostedInstrument; // JUCE instances; audio only begins/renders/ends.
-    aion::HostedEffectState hostedEffectState; // Message-owned InputId 0 hosted WET insert; never audio.
-    juce::String hostedEffectError; // Last message-owned effect load/restore/availability error.
-    bool hostedEffectMissing=false; // Saved effect identity/state retained but plugin unavailable.
-    std::unique_ptr<aion::HostedInstrumentHost> hostedEffect; // Effect-mode JUCE host; audio begins/renders/ends.
+    struct HostedPlacementRecord {
+        aion::HostedEffectPlacementState state;
+        int slot=-1;
+        juce::String error;
+        bool missing=false;
+    };
+    struct HostedChainStage {
+        std::vector<HostedPlacementRecord> placements;
+        std::vector<std::unique_ptr<aion::HostedRuntime>> runtimes; // parallel; null = no runtime publication
+        std::vector<bool> replaceRuntime; // parallel; true => publish runtime/clear for this placement
+        aion::InputChainOrder order{};
+        std::uint64_t nextPlacementId=1;
+        bool legacyMode=false;
+        std::uint64_t legacyViewId=0;
+        juce::String error;
+    };
+    std::vector<HostedPlacementRecord> hostedPlacements; // Message-owned InputId 0 hosted chain; never audio.
+    std::uint64_t hostedNextPlacementId=1; // Durable per-input placement ID anchor.
+    std::uint64_t hostedChainEpochCounter=0; // Monotonic runtime handoff epoch; never persisted.
+    std::uint64_t hostedLegacyViewId=0; // Compatibility single-insert snapshot target.
+    bool hostedChainMode=false; // Persist ordered HostedEffectChain instead of legacy HostedEffectState.
+    bool hostedChainConfigureFailureForTest=false;
+    bool hostedStatePublicationFailureForTest=false;
+    std::unique_ptr<aion::HostedEffectChainHost> hostedEffect; // Bounded effect host slots; audio begins/renders/ends.
     aion::PluginLibraryState pluginLibrary; // Message-owned verified plugin library; never on audio callback.
     juce::String pluginLibraryStatus; // Last message-owned library/scan/load feedback; never audio.
     juce::var hostedInstrumentSnapshot(bool includeState);
     juce::var hostedEffectSnapshot(bool includeState);
+    juce::var hostedEffectChainSnapshot(bool includeState);
     juce::var pluginLibrarySnapshot();
     bool hostedEffectRequest(const juce::var&,juce::DynamicObject&);
     bool loadHostedEffectLocked(const aion::HostedPluginIdentity&,const std::vector<std::uint8_t>&,
         bool applyState,bool bypass,juce::String&);
-    void unloadHostedEffectLocked() noexcept;
+    bool unloadHostedEffectLocked(juce::String& error);
+    HostedPlacementRecord* findHostedPlacementLocked(std::uint64_t placementId) noexcept;
+    const HostedPlacementRecord* findHostedPlacementLocked(std::uint64_t placementId) const noexcept;
+    HostedPlacementRecord* hostedLegacyPlacementLocked() noexcept;
+    juce::String inputChainOrderTextLocked() const;
+    juce::Array<juce::var> hostedEffectsArrayLocked(bool includeState=false);
+    juce::var hostedEffectChainSnapshotLocked(bool includeState=false);
+    juce::var mixerSnapshotValueLocked(bool available);
+    aion::HostedEffectChainState hostedChainStateLocked() const;
+    std::uint64_t nextHostedChainEpochLocked() noexcept;
+    bool prepareHostedChainRestore(const aion::HostedEffectChainState& saved,bool legacyMode,
+        double sampleRate,HostedChainStage& stage,juce::String& error) const;
+    bool stageInputChainOrderLocked(const std::string& order,
+        const std::vector<aion::InputChainBinding>* bindings,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error);
+    bool stageFullInputPresetLocked(const aion::InputFxPreset& preset,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error);
+    bool commitHostedChainStageLocked(HostedChainStage& stage,aion::MixerSettings next,
+        juce::String& error);
     void saveHostedEffect(juce::ValueTree&);
     static bool readHostedEffect(const juce::ValueTree&,aion::HostedEffectState&,juce::String&);
+    static bool readHostedEffectChain(const juce::ValueTree&,aion::HostedEffectChainState&,juce::String&);
     bool hostedInstrumentRequest(const juce::var&,juce::DynamicObject&);
     bool pluginLibraryRequest(const juce::var&,juce::DynamicObject&);
     bool hostedInstrumentEnvelope(const juce::var&,juce::String&);
@@ -829,9 +872,10 @@ private:
     // APVTS/MIDI/FX/name mutation happens before the core install is accepted.
     std::unique_ptr<ProjectOpenStaged> projectOpenStaged;
     std::unique_ptr<aion::HostedRuntime> projectOpenHostedRuntime;
-    std::unique_ptr<aion::HostedRuntime> projectOpenHostedEffectRuntime;
-    juce::String projectOpenHostedEffectError;
-    bool projectOpenHostedEffectMissing=false;
+    HostedChainStage projectOpenHostedEffectStage;
+    std::uint64_t projectOpenHostedEffectEpoch=0;
+    bool projectOpenHostedEffectPublished=false;
+    bool projectOpenHostedEffectCommitted=false;
     std::uint32_t projectOpenBankRequest=0;
     bool projectOpenBankSubmitted=false,projectOpenBankDrain=false;
     bool projectOpenInstalled=false;
@@ -1670,7 +1714,8 @@ public:
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
         aion::HostedInstrumentState hostedInstrument{};
-        aion::HostedEffectState hostedEffect{};
+        aion::HostedEffectChainState hostedEffect{};
+        bool hostedEffectLegacyMode=false;
         aion::PluginLibraryState pluginLibrary{};
         DroneSession drone{};
         SamplerSession sampler{};
