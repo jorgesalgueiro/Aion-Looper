@@ -106,6 +106,35 @@ Commercial architecture references:
 [ARP 2600 M manual](https://cdn.korg.com/jp/support/download/files/166d3cdeddaf8fc954d6bce36b0456b8.pdf).
 They inform design, not rights to commercial code, waveforms or presets.
 
+## Spectral drone roadmap — 28 December 2026
+
+A player should be able to hold the sound of a recorded loop or sampler note,
+then play over it while the original recording remains available and unchanged.
+
+1. **Stereo freeze foundation.** Analyse one 8,192-frame window on a worker.
+   Select up to 24 strong spectral peaks and sustain them with a bank of
+   oscillators. Preserve channel balance and relative phase. Reject invalid or
+   silent captures and cap the peak level. This first candidate sustains a
+   static tone. It does not yet follow a moving texture or run in the app.
+2. **Capture and playback.** Pin an immutable loop or sampler region. Prepare
+   a replacement away from the audio thread, then hand it to the audio owner
+   at a sample boundary. Reject stale results after clear, source replacement,
+   rate change or project reload. Crossfade between captures and retire old
+   storage off the audio thread. Leave the playing sound intact on failure.
+3. **Musical control.** Support original pitch, the selected tuning and scale,
+   and gradual movement between adjacent analysis windows. Preserve note
+   generation, clear and copy. Compare sustained bass, chords, noise and
+   percussion by ear before choosing defaults.
+4. **Integration.** Route through the drone's regular FX chain, mute, solo,
+   master and dry/wet export paths. Use shared native commands and versioned
+   project state. Older projects retain their analog sound. Agree visible
+   controls with the owner before changing the interface.
+
+Require bounded audio-thread work, stable timing at 64/128 samples, stereo
+and mono tests, Windows and Linux integration, and independent audio, state
+and concurrency review. Measure CPU cost with multiple tracks before
+expanding the number of simultaneous spectral voices.
+
 ## Proposed implementation order after agreement
 
 First deliver the native analog voice bank, existing sequence/control path and
@@ -198,4 +227,13 @@ decide whether the instrument has the desired character.
   follow the preserved `DroneSynth.toggleSolo`/`SoloManager` behavior. No new
   visible controls, IDs, parameters or audio-callback allocation/locking were
   added.
+- Candidate 29 December 2026: standalone `source/core/SpectralDrone.h` provides
+  the spectral freeze foundation: 8,192-frame mono/stereo worker analysis,
+  up to 24 interpolated spectral peaks, a phase-preserving oscillator bank and
+  a 10 ms gate ramp capped at 0.8 per channel. It is not wired into drones,
+  Engine, CLI, UI or saved state, adds no visible controls and keeps analysis
+  off the audio path. Focused tests cover 44.1/48/96 kHz, 64/128 blocks,
+  off-bin pitch, opposite stereo phase, separate pitches, mono, headroom,
+  silence/gate and invalid-input reset. Independent platform gates and review
+  plus device listening remain separate; no hardware acceptance is claimed.
 

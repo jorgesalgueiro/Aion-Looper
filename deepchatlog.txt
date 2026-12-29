@@ -22512,3 +22512,30 @@ EVIDENCE:
 - Preflight failure log: build/agent-automation/runs/preflight-68145a25d11946a5906ffb75366fbf55/validation-1d2083171feb43d295746532f194355c.json (linux-isolated-project-contracts exit 1: new task files not reviewed/staged).
 REPRODUCER/COVERAGE: guard condition verified locally; Linux compile/link and previously notRun sampler, master-record, mouse, full-preset checks unrun here.
 REMAINING FOR DETERMINISTIC VALIDATION: fresh preflight/validation must re-run linux_gate.py (passes untracked guard into Linux configure/build/tests), confirm zero failing checks and no source/input/runner drift; all previously notRun checks must complete on this exact candidate. No audit/push authorized.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native spectral freeze DSP foundation from the independently reviewed external patch
+ACTIVE ASSIGNMENT: Integrate Echo's spectral freeze foundation from build/echo-spectral-968375e/spectral.patch together with its evidence.md into current main at the accepted compile-efficiency checkpoint. Reconcile against existing core sampler, loop and FX work, keep it a core foundation with no visible UI controls until owner approval, and preserve current IDs, saved state and real-time ownership.
+ACCEPTANCE CHECKLIST:
+- Patch is reconciled against current main without overwriting newer drone, sampler or hosted work
+- Focused deterministic spectral freeze tests and affected core and processor regressions pass at 64/128
+- No visible controls, protected-file edits, callback allocations, locks or rewritten saved-state fields are introduced
+- Fresh independent audio/state/concurrency review accepts the integration before guarded commit and pushCANDIDATE (29 Dec 2026, source checkpoint 6b82cc4 + existing working tree)
+Outcome: Integrated Echo's spectral freeze foundation from build/echo-spectral-968375e/spectral.patch and evidence.md; no generated drivers/binaries imported.
+Changed: source/core/SpectralDrone.h (new, exact reviewed header); docs/DRONE_SYNTH_PROPOSAL.md (roadmap and honest candidate status); tests/CoreTests.cpp (spectralDroneTests invoked by --drone, preserving newer drone tests).
+Evidence: build/agent-automation/test-runs/spectral-core-build-20261229T122630794769Z-1c541778.log exit 0; build/agent-automation/test-runs/spectral-core-drone-20261229T122657032097Z-e671dd31.log exit 0 with spectral PASS at 44.1/48/96 kHz and 64/128.
+Remaining: deterministic Windows/Linux 64/128 core/processor regressions and fresh independent audio/state/concurrency review; no device listening claimed.
+No visible UI/controls, Engine/CLI/state wiring, protected-file edits, callback allocations/locks or saved-state changes.
+TASK TYPE: implementation
+FEATURE IDENTITY: spectral drone foundation candidate rejected by linux-isolated-drone-contracts because new task header source/core/SpectralDrone.h is untracked and missing from the isolated task patch
+ACTIVE ASSIGNMENT: Keep the reviewed header, docs and tests unchanged; stage only source/core/SpectralDrone.h (git add -N source/core/SpectralDrone.h or git add -- source/core/SpectralDrone.h) without staging any protected or unrelated preexisting changes, then rerun the deterministic validator including linux-isolated-drone-contracts so the isolated snapshot includes the new file.
+ACCEPTANCE CHECKLIST:
+- source/core/SpectralDrone.h appears in git diff HEAD as a new file while only the three task files are part of the task patch and no protected/unrelated path is staged
+- Linux isolated gate creates its snapshot, compiles aion_core_tests with SpectralDrone.h and exits 0 with PASS from aion_core_tests --project-open (which runs droneTests/spectralDroneTests), aion_dusk_processor_tests --project-save 64/128 and aion_afx_definition_tests
+- Windows checks remain exit 0 on unchanged source with sourceDrift/inputDrift/runnerDrift false and protected owner/private paths untouched
+- Fresh independent review of the rerun validation report before guarded publishTASK TYPE: implementation
+FEATURE IDENTITY: spectral drone foundation staging repair (source/core/SpectralDrone.h)
+ACTIVE ASSIGNMENT: Staging repair complete. Only source/core/SpectralDrone.h was marked intent-to-add (git add -N) so it appears as a new file in git diff HEAD and exits the untracked list. Source/docs/tests content unchanged.
+CANDIDATE STATUS: ready for deterministic revalidation (source checkpoint HEAD 6b82cc4f941fd88ffdb17cd4bb568f5fec9c5dff plus staged new source/core/SpectralDrone.h).
+CHANGED FILES (task patch): docs/DRONE_SYNTH_PROPOSAL.md, tests/CoreTests.cpp, source/core/SpectralDrone.h. No protected or unrelated path staged; 0 files in git diff --cached --name-only.
+LOCAL EVIDENCE: git ls-files --others -- source/core/SpectralDrone.h empty; git diff --name-only HEAD -- source docs/DRONE_SYNTH_PROPOSAL.md tests/CoreTests.cpp lists exactly the three task files.
+REMAINING: coordinator rerun of linux-isolated-drone-contracts (snapshot includes SpectralDrone.h, core --project-open, processor --project-save 64/128, afx definitions), Windows checks already passing unchanged, then fresh independent review before guarded publish.

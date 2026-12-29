@@ -1,8 +1,8 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Native spectral freeze DSP foundation from the independently reviewed external patch
-ACTIVE ASSIGNMENT: Integrate Echo's spectral freeze foundation from build/echo-spectral-968375e/spectral.patch together with its evidence.md into current main at the accepted compile-efficiency checkpoint. Reconcile against existing core sampler, loop and FX work, keep it a core foundation with no visible UI controls until owner approval, and preserve current IDs, saved state and real-time ownership.
+FEATURE IDENTITY: spectral freeze capture and playback handoff (immutable region pin, worker preparation, sample-boundary swap)
+ACTIVE ASSIGNMENT: Deliver roadmap step 2 for the spectral freeze foundation as a bounded native component: pin an immutable loop or sampler region with source/revision/rate identity, prepare a spectral replacement from source/core/SpectralDrone.h away from the audio thread, adopt it only at a sample boundary, reject stale clear/source-replacement/rate-change/project-reload completions, crossfade between captures and retire superseded storage off the audio thread while keeping the playing sound intact on any failure. Keep existing Engine, UI, CLI and saved-state behavior unchanged in this slice, and add focused core tests at 64/128 with stereo and mono sources and zero callback allocation/free.
 ACCEPTANCE CHECKLIST:
-- Patch is reconciled against current main without overwriting newer drone, sampler or hosted work
-- Focused deterministic spectral freeze tests and affected core and processor regressions pass at 64/128
-- No visible controls, protected-file edits, callback allocations, locks or rewritten saved-state fields are introduced
-- Fresh independent audio/state/concurrency review accepts the integration before guarded commit and push
+- immutable region pin rejects stale clear, source replacement, rate change and project reload completions without mutating active sound
+- sample-boundary adoption, crossfade and off-audio storage retirement preserve the prior capture on failed or rejected preparation
+- bounded callback allocation/free, stereo/mono PCM and concurrent prepare/swap handoff tests pass on Windows and Linux at 64/128
+- fresh independent audio/state/concurrency review and guarded acceptance before any Engine, UI, CLI or saved-state wiring

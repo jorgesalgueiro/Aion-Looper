@@ -1,3 +1,4 @@
+#include "core/SpectralDrone.h"
 #include "core/Engine.h"
 #include <atomic>
 #include <chrono>
@@ -119,7 +120,83 @@ static void hostTransportTests() {
     check(allocations==0,"Host snapshot callback allocation/free");
     std::cout<<"PASS: optional host validation, preroll, meter/cycle, loss/reset and coherent bounded snapshots at 64/128\n";
 }
+static void spectralDroneTests() {
+    using aion::SpectralDrone;
+    constexpr double tau = 2.0 * std::numbers::pi;
+    for (const int rate : {44100,48000,96000}) {
+        std::vector<float> left(SpectralDrone::frames), right(left.size());
+        SpectralDrone drone;
+        check(!drone.prepare(left,{},rate),"Silence cannot seed a drone");
+        for (std::size_t n=0;n<left.size();++n) {
+            left[n]=static_cast<float>(0.35*std::sin(tau*217.3*n/rate));
+            right[n]=-left[n];
+        }
+        check(drone.prepare(left,right,rate),"Opposite stereo phase must survive analysis");
+        const auto initial=drone;
+        std::vector<float> reference(rate);
+        for (const int block : {64,128}) {
+            drone=initial;
+            int crossings=0;
+            float prior=0,peak=0;
+            const auto before=allocations.load();
+            bool valid=true;
+            watch=true;
+            drone.gate(true);
+            for (int base=0;base<rate;base+=block) {
+                for (int n=base;n<std::min(rate,base+block);++n) {
+                    const auto out=drone.next();
+                    valid &= std::isfinite(out.left) && out.left==-out.right;
+                    if (block==64) reference[n]=out.left;
+                    else valid &= reference[n]==out.left;
+                    if (out.left>0 && prior<=0) ++crossings;
+                    prior=out.left;
+                    peak=std::max(peak,std::abs(out.left));
+                }
+            }
+            drone.gate(false);
+            for (int n=0;n<=rate/100;++n) drone.next();
+            const auto stopped=drone.next();
+            watch=false;
+            check(allocations==before,"Spectral playback and stop allocate nothing");
+            check(valid && peak>0.25f && peak<0.4f && std::abs(crossings-217)<=2,
+                  "Spectral stereo, pitch and block-size invariance");
+            check(stopped.left==0 && stopped.right==0,"Spectral gate reaches silence");
+        }
+        for (std::size_t n=0;n<right.size();++n)
+            right[n]=static_cast<float>(0.2*std::cos(tau*653.2*n/rate));
+        check(drone.prepare(left,right,rate),"Distinct stereo partials");
+        drone.gate(true);
+        int lCount=0,rCount=0;
+        SpectralDrone::Stereo previous{};
+        for (int n=0;n<rate;++n) {
+            const auto out=drone.next();
+            if (out.left>0 && previous.left<=0) ++lCount;
+            if (out.right>0 && previous.right<=0) ++rCount;
+            previous=out;
+        }
+        check(std::abs(lCount-217)<=2 && std::abs(rCount-653)<=2,"Separate left and right pitch");
+        check(drone.prepare(left,{},rate),"Mono analysis");
+        drone.gate(true);
+        for (int n=0;n<rate/10;++n) {
+            const auto out=drone.next();
+            check(out.left==out.right,"Mono capture stays centred");
+        }
+        for (std::size_t i=0;i<left.size();++i)
+            left[i]=static_cast<float>(3.0*std::sin(tau*350*i/rate)+2.0*std::cos(tau*817*i/rate));
+        check(drone.prepare(left,{},rate),"Hot multitone capture");
+        drone.gate(true);
+        float peak=0;
+        for (int n=0;n<rate;++n) peak=std::max(peak,std::abs(drone.next().left));
+        check(peak>0.5f && peak<=0.80001f,"Phase alignment stays inside headroom");
+        left[0]=std::numeric_limits<float>::quiet_NaN();
+        check(!drone.prepare(left,right,rate),"Reject nonfinite samples");
+        drone.gate(true);
+        check(drone.next().left==0 && !drone.prepare({},right,rate),"Failed analysis retains no old tone");
+    }
+    std::cout<<"PASS: spectral capture, pitch, stereo, headroom, gate and allocation at 64/128\n";
+}
 static void droneTests() {
+    spectralDroneTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
         env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);
