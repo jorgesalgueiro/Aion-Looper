@@ -262,4 +262,16 @@ decide whether the instrument has the desired character.
   pitch/scale accuracy, invalid inputs, 64/128 block invariance, morph bounds,
   failed/stale preservation and zero audio allocation; listening/device checks
   remain separate.
+- Candidate 29 December 2026 (step 4): DroneId 0 now routes spectral freeze
+  through the production `DroneBank`/Engine drone bus into the existing FX chain,
+  mute, solo, master and DRY/WET export/stem taps while preserving analog output
+  when inactive. The shared `drone` Processor request and CLI (`drone freeze
+  start/stop/clear/status`) capture immutable loop regions through a bounded
+  audio-pinned worker copy or immutable sampler regions directly, with original
+  pitch or `droneFrequency(scale, midiNote)` tuning, bounded morph and atomic
+  rejection that keeps active sound. Source/generation/clear/rate/project fences
+  invalidate stale pending captures; worker preparation stays off audio with zero
+  callback allocation/locks. `DroneState` v4 adds an optional DroneId 0 `Freeze`
+  child with versioned captured PCM plus older v1-v3 compatibility; no visible
+  controls or layout changed.
 

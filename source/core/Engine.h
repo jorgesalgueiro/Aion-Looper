@@ -616,6 +616,15 @@ public:
     void cancelArpBank(unsigned track=LoopBank::trackCount) noexcept;
     PreparedArpInspection inspectPreparedArpAudioThread(unsigned track) noexcept;
     bool popExport(WavExport& output) noexcept;
+    bool requestLoopFreezeRegion(std::uint32_t requestId,std::uint32_t track,
+                                 std::uint64_t waveformId,std::uint64_t clearEpoch,
+                                 std::uint64_t regionStart,std::uint32_t frames) noexcept {
+        return generation()&&requestId&&loops.requestFreezeRegion(requestId,generation(),track,
+            waveformId,clearEpoch,regionStart,frames);
+    }
+    bool popLoopFreezeRegion(LoopBank::FreezeRegionResult& result) noexcept {
+        return loops.popFreezeRegion(result);
+    }
     void cancelStutter(std::uint32_t track = LoopBank::trackCount) noexcept {
         if(track<LoopBank::trackCount)stutterRevisions[track].fetch_add(1,std::memory_order_release);
         else for(auto& revision:stutterRevisions)revision.fetch_add(1,std::memory_order_release);

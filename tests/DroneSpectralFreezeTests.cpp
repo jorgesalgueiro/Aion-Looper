@@ -1147,6 +1147,116 @@ void freezeMorphDeferredAdoption(int block) {
     std::cout << "PASS: spectral morph deferred adoption at " << block << "\n";
 }
 
+void freezeOutcomeTokens() {
+    const double rate = 48000.0;
+    const auto id = freezeLoop(rate);
+    const auto a = freezeTone(rate, 217.3, 0.35, true);
+    const auto b = freezeTone(rate, 653.2, 0.28, true);
+    const auto silent = freezeSilence(true);
+    auto freeze = std::make_unique<DroneSpectralFreeze>();
+    std::uint64_t frame = 0;
+    freezeInstallFirst(*freeze, id, a, 64, frame);
+    check(freeze->pin(id, 40, b.left, b.right, DroneSpectralFreeze::CaptureControl{}, 101),
+          "Spectral freeze token capture A admitted");
+    Completion queuedA, queuedB;
+    freezeAudio([&] { queuedA = freeze->poll(frame); });
+    check(queuedA.queued == 1, "Spectral freeze token capture A queued");
+    freeze->serviceWorker();
+    check(freeze->pin(id, 60, b.left, b.right, DroneSpectralFreeze::CaptureControl{}, 202),
+          "Spectral freeze token capture B admitted");
+    freezeAudio([&] { queuedB = freeze->poll(frame); });
+    check(queuedB.queued == 1 && queuedB.rejected == 1 && queuedB.rejectedTokenCount == 1
+          && queuedB.rejectedTokens[0] == 101 && queuedB.installedToken == 0,
+          "Spectral freeze superseded capture reports its own rejection token");
+    freeze->serviceWorker();
+    check(freeze->pin(id, 80, silent.left, silent.right, DroneSpectralFreeze::CaptureControl{}, 303),
+          "Spectral freeze token silent capture admitted");
+    Completion queuedSilent, failedSilent;
+    freezeAudio([&] { queuedSilent = freeze->poll(frame); });
+    check(queuedSilent.queued == 1 && queuedSilent.rejected == 1
+          && queuedSilent.rejectedTokens[0] == 202,
+          "Spectral freeze replaced pending capture reports its own rejection token");
+    freeze->serviceWorker();
+    freezeAudio([&] { failedSilent = freeze->poll(frame); });
+    check(failedSilent.failed == 1 && failedSilent.failedToken == 303
+          && failedSilent.installed == 0
+          && freeze->status().active && freeze->status().source == id,
+          "Spectral freeze silent failure reports its exact capture token");
+    check(freeze->pin(id, 100, b.left, b.right, DroneSpectralFreeze::CaptureControl{}, 404),
+          "Spectral freeze token stale incoming admitted");
+    auto nextId = id;
+    nextId.revision += 1;
+    check(freeze->sourceReplaced(nextId), "Spectral freeze token source replacement");
+    Completion staleIncoming;
+    freezeAudio([&] { staleIncoming = freeze->poll(frame); });
+    check(staleIncoming.rejected == 1 && staleIncoming.rejectedTokenCount == 1
+          && staleIncoming.rejectedTokens[0] == 404,
+          "Spectral freeze stale incoming pin reports its exact token");
+    auto fresh = std::make_unique<DroneSpectralFreeze>();
+    check(fresh->prepareStopped(id), "Spectral freeze token fresh prepare");
+    check(fresh->pin(id, 120, a.left, a.right, DroneSpectralFreeze::CaptureControl{}, 505),
+          "Spectral freeze token installed capture admitted");
+    Completion freshQueued, freshInstalled;
+    freezeAudio([&] { freshQueued = fresh->poll(0); });
+    check(freshQueued.queued == 1, "Spectral freeze token fresh capture queued");
+    fresh->serviceWorker();
+    freezeAudio([&] { freshInstalled = fresh->poll(64); });
+    check(freshInstalled.installed == 1 && freshInstalled.installedToken == 505
+          && fresh->status().active,
+          "Spectral freeze installation reports its exact capture token");
+    freezeAudio([&] { fresh->clear(); });
+    fresh->serviceWorker();
+    std::cout << "PASS: spectral freeze terminal outcomes carry exact pin tokens\n";
+}
+
+void freezeRequestedClearTests(int block) {
+    const double rate = 48000.0;
+    const auto id = freezeLoop(rate);
+    const auto a = freezeTone(rate, 217.3, 0.35, true);
+    const auto b = freezeTone(rate, 331.1, 0.32, true, 0.7);
+    // A control-requested clear is applied at the next audio poll before any
+    // later pin; a pin created after requestClear uses the new fence and adopts.
+    {
+        auto freeze = std::make_unique<DroneSpectralFreeze>();
+        std::uint64_t frame = 0;
+        freezeInstallFirst(*freeze, id, a, block, frame);
+        check(freeze->status().active, "Requested clear baseline active");
+        freeze->requestClear();
+        check(freeze->pin(id, 55, b.left, b.right), "Pin after requested clear admitted");
+        Completion result;
+        freezeAudio([&] { result = freeze->poll(frame); });
+        check(result.rejected == 0 && result.queued == 1 && result.installed == 0
+              && !freeze->status().active && freeze->status().pending,
+              "Requested clear retires active before queuing later pin");
+        freeze->serviceWorker();
+        Completion adopted;
+        freezeAudio([&] { adopted = freeze->poll(frame); });
+        check(adopted.installed == 1 && freeze->status().active
+              && freeze->status().regionStart == 55,
+              "Requested clear followed by pin adopts the later capture");
+        freezeAudio([&] {
+            for (int i = 0; i < block; ++i) (void)freeze->next();
+        });
+        freeze->clear();
+        freeze->serviceWorker();
+    }
+    // A pin queued before requestClear is fenced out while the active capture stops.
+    {
+        auto freeze = std::make_unique<DroneSpectralFreeze>();
+        std::uint64_t frame = 0;
+        freezeInstallFirst(*freeze, id, a, block, frame);
+        check(freeze->pin(id, 77, b.left, b.right), "Pin before requested clear queued");
+        freeze->requestClear();
+        Completion result;
+        freezeAudio([&] { result = freeze->poll(frame); });
+        check(result.rejected == 1 && result.queued == 0 && result.installed == 0
+              && !freeze->status().active && !freeze->status().pending,
+              "Requested clear fences pins created before it");
+        freeze->serviceWorker();
+    }
+    std::cout << "PASS: spectral freeze requested clear ordering at " << block << "\n";
+}
+
 void spectralFreezeTests() {
     freezePlaybackTests();
     freezeCrossfadeTests();
@@ -1156,8 +1266,10 @@ void spectralFreezeTests() {
         freezeConcurrentHandoff(block);
         freezeMorphFailureAndStale(block);
         freezeMorphDeferredAdoption(block);
+        freezeRequestedClearTests(block);
     }
     freezeInFlightCancellation();
+    freezeOutcomeTokens();
     freezePitchScaleTests();
     freezeMorphTests();
     std::cout << "PASS: spectral freeze capture and playback handoff foundation complete\n";

@@ -2,6 +2,8 @@
 #include "core/ReferenceDsp.h"
 #include <cmath>
 #include <chrono>
+#include <cstddef>
+#include <limits>
 #include <new>
 namespace aion {
 namespace {
@@ -85,6 +87,13 @@ void LoopBank::shutdown(){
     }
     projectSnapshotState.store(0,std::memory_order_release);
     projectSnapshotCancel.store(false,std::memory_order_release);
+    if(freezeRegionClaim){
+        releaseOnWorker(freezeRegionClaim);
+        freezeRegionClaim=nullptr;
+    }
+    freezeRegionRequest={};
+    freezeRegionResult={};
+    freezeRegionState.store(0,std::memory_order_release);
     // The worker has joined. A queued/prepared/terminal project install is
     // private work; release any registered clips before the bank storage below.
     ProjectOpenRequest* open=nullptr;
@@ -142,6 +151,7 @@ void LoopBank::workerLoop() noexcept {
     // before destroying clips.
     while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1
         ||projectSnapshotState.load(std::memory_order_acquire)==2
+        ||freezeRegionState.load(std::memory_order_acquire)==2
         ||projectOpenState.load(std::memory_order_acquire)==2
         ||(stopping.load(std::memory_order_acquire)&&projectOpenState.load(std::memory_order_acquire)==3)){
         if(stopping.load(std::memory_order_acquire)&&projectOpenState.load(std::memory_order_acquire)==3){
@@ -156,6 +166,7 @@ void LoopBank::workerLoop() noexcept {
         serviceLoadWorker();
         serviceProjectOpenWorker();
         serviceProjectSnapshotWorker();
+        serviceFreezeRegionWorker();
         if(exportState.load(std::memory_order_acquire)==1){
             try {
                 exported.sampleRate=exportRate;
@@ -268,6 +279,100 @@ bool LoopBank::popExport(WavExport& output) noexcept {
     output.sampleRate=exported.sampleRate;output.waveformId=exported.waveformId;
     exported.floatLeft.clear();exported.floatRight.clear();
     exportState.store(0,std::memory_order_release);return true;
+}
+bool LoopBank::requestFreezeRegion(std::uint32_t requestId,std::uint32_t generation,
+                                   std::uint32_t track,std::uint64_t waveformId,
+                                   std::uint64_t clearEpoch,std::uint64_t regionStart,
+                                   std::uint32_t frames) noexcept {
+    if(!requestId||!generation||track>=trackCount||!waveformId||!frames||frames>8192u)return false;
+    if(regionStart>static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())-frames)return false;
+    try {
+        unsigned expected=0;
+        if(!freezeRegionState.compare_exchange_strong(expected,4,std::memory_order_acq_rel,
+            std::memory_order_acquire))return false;
+        freezeRegionRequest={requestId,generation,track,frames,waveformId,clearEpoch,regionStart};
+        freezeRegionResult=FreezeRegionResult{};
+        freezeRegionClaim=nullptr;
+        freezeRegionState.store(1,std::memory_order_release);
+        return true;
+    }catch(...){freezeRegionState.store(0,std::memory_order_release);return false;}
+}
+bool LoopBank::popFreezeRegion(FreezeRegionResult& output) noexcept {
+    if(freezeRegionState.load(std::memory_order_acquire)!=3)return false;
+    auto& source=freezeRegionResult;
+    output=FreezeRegionResult{};
+    output.requestId=source.requestId;output.generation=source.generation;output.track=source.track;
+    output.frames=source.frames;output.waveformId=source.waveformId;output.clearEpoch=source.clearEpoch;
+    output.regionStart=source.regionStart;output.sourceChannels=source.sourceChannels;output.status=source.status;
+    output.left=std::move(source.left);output.right=std::move(source.right);
+    source=FreezeRegionResult{};
+    freezeRegionState.store(0,std::memory_order_release);
+    return true;
+}
+void LoopBank::serviceFreezeRegionRequest() noexcept {
+    if(freezeRegionState.load(std::memory_order_acquire)!=1)return;
+    const auto request=freezeRegionRequest;
+    auto& out=freezeRegionResult;
+    out.requestId=request.requestId;out.generation=request.generation;out.track=request.track;
+    out.frames=request.frames;out.waveformId=request.waveformId;out.clearEpoch=request.clearEpoch;
+    out.regionStart=request.regionStart;out.sourceChannels=2;
+    auto status=FreezeRegionStatus::accepted;
+    Clip* clip=nullptr;
+    if(request.generation!=audioGeneration.load(std::memory_order_acquire))status=FreezeRegionStatus::stale;
+    else if(request.track>=trackCount||request.regionStart+request.frames<request.regionStart)
+        status=FreezeRegionStatus::invalid;
+    else {
+        const auto& track=tracks[request.track];
+        const auto state=track.info.state;
+        if(!track.clip)status=FreezeRegionStatus::empty;
+        else if(track.clearEpoch!=request.clearEpoch
+            ||track.clip->waveformId!=request.waveformId)status=FreezeRegionStatus::stale;
+        else if(state==LoopState::recording||state==LoopState::overdubbing
+            ||state==LoopState::substituting||state==LoopState::multiplying
+            ||state==LoopState::finalizing||state==LoopState::armed
+            ||state==LoopState::queued||track.queuedSourcePending||track.queuedStoredEdit
+            ||track.multiplyQueued||track.multiplySource||track.blockCount||track.captureLength)
+            status=FreezeRegionStatus::busy;
+        else if(track.clip->length<request.regionStart+request.frames
+            ||track.clip->channels[0].size()!=track.clip->length
+            ||track.clip->channels[1].size()!=track.clip->length)status=FreezeRegionStatus::invalid;
+        else {
+            clip=track.clip;out.sourceChannels=track.clip->sourceChannels;
+        }
+    }
+    out.status=status;
+    if(status==FreezeRegionStatus::accepted&&clip){
+        clip->leases.fetch_add(1,std::memory_order_relaxed);
+        freezeRegionClaim=clip;
+        freezeRegionState.store(2,std::memory_order_release);
+    }else freezeRegionState.store(3,std::memory_order_release);
+}
+void LoopBank::serviceFreezeRegionWorker() noexcept {
+    if(freezeRegionState.load(std::memory_order_acquire)!=2)return;
+    const auto request=freezeRegionRequest;
+    Clip* clip=freezeRegionClaim;
+    freezeRegionClaim=nullptr;
+    auto& out=freezeRegionResult;
+    auto status=FreezeRegionStatus::accepted;
+    try {
+        if(!clip||stopping.load(std::memory_order_acquire))status=FreezeRegionStatus::cancelled;
+        else {
+            const auto start=static_cast<std::size_t>(request.regionStart);
+            const auto count=static_cast<std::size_t>(request.frames);
+            if(start+count>clip->channels[0].size()||start+count>clip->channels[1].size())
+                status=FreezeRegionStatus::invalid;
+            else {
+                out.left.assign(clip->channels[0].begin()+static_cast<std::ptrdiff_t>(start),
+                    clip->channels[0].begin()+static_cast<std::ptrdiff_t>(start+count));
+                out.right.assign(clip->channels[1].begin()+static_cast<std::ptrdiff_t>(start),
+                    clip->channels[1].begin()+static_cast<std::ptrdiff_t>(start+count));
+                out.sourceChannels=clip->sourceChannels;
+            }
+        }
+    }catch(...){out.left.clear();out.right.clear();status=FreezeRegionStatus::outOfMemory;}
+    if(clip)releaseOnWorker(clip);
+    out.status=status;
+    freezeRegionState.store(3,std::memory_order_release);
 }
 bool LoopBank::popLoadResult(LoadResult& output) noexcept {
     return loadResults.pop(output);
@@ -1886,7 +1991,7 @@ void LoopBank::completeOfflineEdits() noexcept {
     }
     acceptResult();
 }
-void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();serviceProjectOpen();serviceProjectSnapshot();for(auto& track:tracks)track.info.peak=0;}
+void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();serviceProjectOpen();serviceProjectSnapshot();serviceFreezeRegionRequest();for(auto& track:tracks)track.info.peak=0;}
 bool LoopBank::schedulePhase(Track& track,std::uint32_t id,double target,bool master,bool replacePending,Clip* sourceBuffer,const SourceMetadata* metadata) noexcept {
     const auto deadline=SyncClock::deadline(target*rate);
     auto* source=sourceBuffer?sourceBuffer:track.clip;

@@ -1,7 +1,8 @@
-TASK TYPE: implementation
-FEATURE IDENTITY: spectral freeze integration into the native drone path (DroneId 0 audible capture/playback, shared command/state and existing FX/mute/solo/master/export routing)
-ACTIVE ASSIGNMENT: Wire the accepted spectral freeze components into the production DroneBank/Engine audio path for DroneId 0 through the shared Processor request, CLI and versioned state path: start/stop an immutable loop or sampler capture with original-pitch or droneFrequency(scale, midiNote) mapping and optional bounded morph, route output through the existing drone FX chain, mute, solo, master and dry/wet export, preserve older-project analog sound and existing IDs, keep worker preparation off audio with zero callback allocation/locks, and add no visible controls or layout changes.
+TASK TYPE: verification
+FEATURE IDENTITY: external CLI spectral freeze start/stop/clear/status workflow is not exercised end-to-end against the running Standalone.
+VERIFICATION BASIS: new-correctness-gap - tools/aion.py freeze start/stop/clear request building and wait loop are only syntax-parsed by validation; tests/DuskCliTests.py is unmapped and asserts only freeze status, while the native request path passed core/Processor tests.
+ACTIVE ASSIGNMENT: Run the external CLI freeze workflow against an isolated owned Standalone instance at 64 and 128 samples: status, loop and sampler start (including --original-pitch and --scale/--midi-note parsing), stop, clear, invalid id/source rejection and pending-to-active wait outcomes. Retain exact command/output logs and confirm loop/sampler PCM and saved state stay unchanged. Do not edit native DSP, UI or protected files; report any CLI defect for bounded repair.
 ACCEPTANCE CHECKLIST:
-- Shared Processor/CLI request and versioned state handle freeze start/stop, pitch/tuning, morph and clear with stale generation/source/clear/rate/project fencing and atomic rejection that preserves active sound and older projects' analog behavior.
-- Production Engine/DroneBank 64/128 stereo and mono tests show audible spectral freeze through the existing FX chain, mute/solo/master gating, exact DRY/WET export and zero audio-callback allocation, free or lock; state round-trip is versioned and backward compatible.
-- Focused Windows and isolated Linux gates pass on fresh exact-checkpoint evidence; fresh independent audio/state/concurrency review passes; protected/owner paths remain untouched and no visible UI changes are made without owner approval.
+- Owned Standalone CLI runs at 64 and 128 complete status/start/stop/clear with exact JSON receipts and no timeout.
+- Loop and sampler captures become active, stop/clear settle inactive, and invalid id/source requests reject without mutating source PCM or project state.
+- Existing core/processor freeze token evidence and the unmapped external CLI test status are recorded honestly; no UI or protected-file changes.

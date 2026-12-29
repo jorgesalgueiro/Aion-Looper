@@ -19,6 +19,7 @@
 #include "Drive.h"
 #include "DriveSettings.h"
 #include "DroneTuning.h"
+#include "DroneSpectralFreeze.h"
 #include "Dusk.h"
 #include "DuskSettings.h"
 #include "EqSettings.h"
@@ -430,9 +431,17 @@ public:
     // Complete message->audio drone state. Tracks keep the existing array
     // layout/access; soloId is the transient exclusive drone solo (reference
     // DroneSynth.soloInstanceId, -1 clears) and is never saved.
+    struct FreezeFence {
+        bool valid = false;
+        bool detached = false; // Saved self-contained capture; do not bind to live source state.
+        std::uint64_t serial = 0;
+        DroneSpectralFreeze::SourceIdentity source{};
+        bool operator==(const FreezeFence&) const noexcept = default;
+    };
     struct Settings {
         std::array<DroneRenderSettings, droneCapacity> tracks{};
         int soloId = -1;
+        FreezeFence freeze{};
         DroneRenderSettings& operator[](std::size_t i) noexcept { return tracks[i]; }
         const DroneRenderSettings& operator[](std::size_t i) const noexcept { return tracks[i]; }
         auto begin() noexcept { return tracks.begin(); }
@@ -441,7 +450,9 @@ public:
         auto end() const noexcept { return tracks.end(); }
         bool operator==(const Settings&) const noexcept = default;
     };
-    DroneBank() = default;
+    DroneBank() : spectralFreeze(std::make_unique<DroneSpectralFreeze>()) {
+        (void)spectralFreeze->prepareStopped(defaultFreezeSource(48000.0));
+    }
     ~DroneBank() { discardDelayReplacements(); discardReverbReplacements(); }
     void prepare(double sampleRate) noexcept {
         // A fresh prepare is the new storage authority: retire any candidate or
@@ -450,6 +461,25 @@ public:
         discardReverbReplacements();
         rate = sampleRate > 0 ? sampleRate : 48000.0;
         reset();
+        if (spectralFreeze) {
+            spectralFreeze->releaseStopped();
+            (void)spectralFreeze->prepareStopped(defaultFreezeSource(rate));
+        }
+        freezeSourceIdentity = defaultFreezeSource(rate);
+        freezeFenceAppliedSerial = 0;
+        freezeFenceAppliedSerialPublished.store(0, std::memory_order_release);
+        spectralWorkerRequested.store(false, std::memory_order_release);
+        freezeAudible = false;
+        freezeWasActive = false;
+        freezeHadTransition = false;
+        freezeRejectedTotal.store(0, std::memory_order_release);
+        freezeFailedTotal.store(0, std::memory_order_release);
+        {
+            SpectralFreezeOutcome discarded{};
+            while (freezeOutcomes.pop(discarded)) {}
+            freezeOutcomeLostToken.store(0, std::memory_order_release);
+        }
+        publishFreezeStatus(DroneSpectralFreeze::Status{});
         prepareFx();
         storagePrepared = true;
     }
@@ -465,6 +495,9 @@ public:
         loopSolo = false;
         blockSettingsValid = false;
         blockFxActive = false;
+        freezeAudible = false;
+        freezeWasActive = false;
+        freezeHadTransition = false;
         bpm = 120;
         syncOrigin = 0;
         syncEnabled = false;
@@ -495,10 +528,11 @@ public:
         snapshot.publish();
     }
     // Audio owner only, once per callback before the first render().
-    void beginBlock() noexcept {
+    void beginBlock(std::uint64_t firstFrame = 0) noexcept {
         serviceDelayReplacements();
         serviceReverbReplacements();
         const Settings& next = snapshot.read();
+        applyFreezeFence(next.freeze);
         blockSettings = next;
         blockSoloId = next.soloId >= 0 && next.soloId < static_cast<int>(droneCapacity) ? next.soloId : -1;
         blockSettingsValid = true;
@@ -519,7 +553,109 @@ public:
             runtime.revision = fx.revision;
             runtime.forceApply = false;
         }
+        if (!spectralFreeze) return;
+        const auto completion = spectralFreeze->poll(firstFrame);
+        if (completion.rejected) freezeRejectedTotal.fetch_add(completion.rejected, std::memory_order_relaxed);
+        if (completion.failed) freezeFailedTotal.fetch_add(completion.failed, std::memory_order_relaxed);
+        const auto recordFreezeOutcome = [this](std::uint64_t token, SpectralFreezeOutcomeKind kind) noexcept {
+            if (!token) return;
+            if (!freezeOutcomes.push(SpectralFreezeOutcome{token, kind})) {
+                std::uint64_t expected = 0;
+                (void)freezeOutcomeLostToken.compare_exchange_strong(expected, token,
+                    std::memory_order_release, std::memory_order_relaxed);
+            }
+        };
+        if (completion.installed)
+            recordFreezeOutcome(completion.installedToken, SpectralFreezeOutcomeKind::installed);
+        if (completion.failed)
+            recordFreezeOutcome(completion.failedToken, SpectralFreezeOutcomeKind::failed);
+        for (unsigned n = 0; n < completion.rejectedTokenCount; ++n)
+            recordFreezeOutcome(completion.rejectedTokens[n], SpectralFreezeOutcomeKind::rejected);
+        const auto status = spectralFreeze->status();
+        const bool wasActive = freezeWasActive;
+        const bool wasTransitioning = freezeHadTransition;
+        freezeWasActive = status.active;
+        freezeHadTransition = status.fading || status.morphing || status.pending;
+        if (completion.queued || completion.failed || completion.rejected || status.pending
+            || freezeHadTransition || wasTransitioning || wasActive != status.active
+            || status.fading || status.morphing) {
+            spectralWorkerRequested.store(true, std::memory_order_release);
+        }
+        freezeAudible = status.active;
+        publishFreezeStatus(status);
     }
+    // Message/control owner: one bounded immutable capture handoff. The sole
+    // worker prepares it off audio; DroneId 0 renders it through its usual bus.
+    // Optional pin tokens attribute each terminal outcome to its exact request.
+    bool pinSpectralFreeze(const DroneSpectralFreeze::SourceIdentity& source, std::uint64_t regionStart,
+                           std::span<const float> left, std::span<const float> right,
+                           const DroneSpectralFreeze::CaptureControl& control,
+                           std::uint64_t token) noexcept {
+        if (!spectralFreeze || !spectralFreeze->pin(source, regionStart, left, right, control, token))
+            return false;
+        spectralWorkerRequested.store(true, std::memory_order_release);
+        return true;
+    }
+    bool pinSpectralFreeze(const DroneSpectralFreeze::SourceIdentity& source, std::uint64_t regionStart,
+                           std::span<const float> left, std::span<const float> right,
+                           const DroneSpectralFreeze::CaptureControl& control) noexcept {
+        return pinSpectralFreeze(source, regionStart, left, right, control, 0);
+    }
+    bool pinSpectralFreeze(const DroneSpectralFreeze::SourceIdentity& source, std::uint64_t regionStart,
+                           std::span<const float> left, std::span<const float> right) noexcept {
+        return pinSpectralFreeze(source, regionStart, left, right, DroneSpectralFreeze::CaptureControl{}, 0);
+    }
+    enum class SpectralFreezeOutcomeKind : std::uint8_t { installed, failed, rejected };
+    struct SpectralFreezeOutcome {
+        std::uint64_t token = 0;
+        SpectralFreezeOutcomeKind kind = SpectralFreezeOutcomeKind::rejected;
+    };
+    // Message owner: consume terminal outcomes in audio order. Outcomes never
+    // alter the audio path or allocate; the bounded ring covers all live pins.
+    bool popSpectralFreezeOutcome(SpectralFreezeOutcome& outcome) noexcept {
+        return freezeOutcomes.pop(outcome);
+    }
+    std::uint64_t spectralFreezeOutcomeLostToken() const noexcept {
+        return freezeOutcomeLostToken.load(std::memory_order_acquire);
+    }
+    // Control owner: ordered clear applied at the next audio block boundary.
+    void requestSpectralFreezeClear() noexcept {
+        if (!spectralFreeze) return;
+        spectralFreeze->requestClear();
+        spectralWorkerRequested.store(true, std::memory_order_release);
+    }
+    bool serviceSpectralFreezeWorkerOnce() noexcept {
+        return spectralFreeze && spectralFreeze->serviceWorker();
+    }
+    bool takeSpectralFreezeWorkerService() noexcept {
+        return spectralWorkerRequested.exchange(false, std::memory_order_acq_rel);
+    }
+    bool spectralFreezeWorkerServiceRequested() const noexcept {
+        return spectralWorkerRequested.load(std::memory_order_acquire);
+    }
+    std::uint64_t spectralFreezeFenceApplied() const noexcept {
+        return freezeFenceAppliedSerialPublished.load(std::memory_order_acquire);
+    }
+    // Audio owner only (Engine): observe the latest published fence/selection so
+    // actual loop/sampler source changes invalidate pending pins on that boundary.
+    FreezeFence latestFreezeFenceForAudio() noexcept { return snapshot.read().freeze; }
+    void applyActualFreezeSource(const DroneSpectralFreeze::SourceIdentity& actual,
+                                 std::uint64_t serial) noexcept {
+        if (!spectralFreeze || !serial || freezeSourceIdentity == actual) return;
+        applyFreezeSourceIdentity(actual);
+        freezeFenceAppliedSerial = serial;
+        freezeFenceAppliedSerialPublished.store(serial, std::memory_order_release);
+    }
+    bool spectralFreezeActive() const noexcept { return freezeActivePublished.load(std::memory_order_acquire); }
+    bool spectralFreezePending() const noexcept { return freezePendingPublished.load(std::memory_order_acquire); }
+    bool spectralFreezeFading() const noexcept { return freezeFadingPublished.load(std::memory_order_acquire); }
+    bool spectralFreezeMorphing() const noexcept { return freezeMorphingPublished.load(std::memory_order_acquire); }
+    unsigned spectralFreezeMorphRemaining() const noexcept { return freezeMorphRemainingPublished.load(std::memory_order_acquire); }
+    bool spectralFreezeFailed() const noexcept { return freezeFailedPublished.load(std::memory_order_acquire); }
+    std::uint64_t spectralFreezeInstallations() const noexcept { return freezeInstallationsPublished.load(std::memory_order_acquire); }
+    std::uint64_t spectralFreezeAdoptedFrame() const noexcept { return freezeAdoptedFramePublished.load(std::memory_order_acquire); }
+    std::uint64_t spectralFreezeRejectedTotal() const noexcept { return freezeRejectedTotal.load(std::memory_order_acquire); }
+    std::uint64_t spectralFreezeFailedTotal() const noexcept { return freezeFailedTotal.load(std::memory_order_acquire); }
     void setClock(double tempo, double origin, bool synced, double loopFrames = 0) noexcept {
         bpm = std::isfinite(tempo) && tempo >= 10.0 && tempo <= 999.0 ? tempo : 120.0;
         syncOrigin = std::isfinite(origin) ? origin : 0.0;
@@ -776,6 +912,59 @@ public:
         return renderInternal(frame, nullptr, 0, stemMask, dryLeft, dryRight, wetLeft, wetRight);
     }
 private:
+    static DroneSpectralFreeze::SourceIdentity defaultFreezeSource(double sampleRate) noexcept {
+        DroneSpectralFreeze::SourceIdentity id{};
+        id.source = DroneSpectralFreeze::SourceKind::loop;
+        id.track = 0;
+        id.revision = 1;
+        id.clearEpoch = 0;
+        id.projectEpoch = 0;
+        id.sampleRate = std::isfinite(sampleRate) && sampleRate >= 8000.0 && sampleRate <= 192000.0
+            ? sampleRate : 48000.0;
+        return id;
+    }
+    void applyFreezeSourceIdentity(const DroneSpectralFreeze::SourceIdentity& target) noexcept {
+        const bool identical = freezeSourceIdentity == target;
+        auto current = freezeSourceIdentity;
+        if (identical) {
+            // A newer serial with the same source identity is an explicit pending
+            // capture invalidation; active playback deliberately keeps sounding.
+            (void)spectralFreeze->sourceReplaced(target);
+        } else {
+            if (target.projectEpoch != current.projectEpoch) {
+                spectralFreeze->projectReloaded(target.projectEpoch);
+                current.projectEpoch = target.projectEpoch;
+            }
+            if (target.sampleRate != current.sampleRate
+                && spectralFreeze->rateChanged(target.sampleRate)) {
+                current.sampleRate = target.sampleRate;
+            }
+            if (target.source == current.source && target.track == current.track
+                && target.clearEpoch != current.clearEpoch
+                && spectralFreeze->sourceCleared(target.source, target.track, target.clearEpoch)) {
+                current.clearEpoch = target.clearEpoch;
+            }
+            if (!(current == target)) (void)spectralFreeze->sourceReplaced(target);
+            current = target;
+        }
+        freezeSourceIdentity = current;
+    }
+    void applyFreezeFence(const FreezeFence& next) noexcept {
+        if (!spectralFreeze || !next.valid || next.serial == freezeFenceAppliedSerial) return;
+        applyFreezeSourceIdentity(next.source);
+        freezeFenceAppliedSerial = next.serial;
+        freezeFenceAppliedSerialPublished.store(next.serial, std::memory_order_release);
+    }
+    void publishFreezeStatus(const DroneSpectralFreeze::Status& status) noexcept {
+        freezeActivePublished.store(status.active, std::memory_order_release);
+        freezePendingPublished.store(status.pending, std::memory_order_release);
+        freezeFadingPublished.store(status.fading, std::memory_order_release);
+        freezeMorphingPublished.store(status.morphing, std::memory_order_release);
+        freezeMorphRemainingPublished.store(status.morphRemaining, std::memory_order_release);
+        freezeFailedPublished.store(status.failed, std::memory_order_release);
+        freezeInstallationsPublished.store(status.installations, std::memory_order_release);
+        freezeAdoptedFramePublished.store(status.adoptedFrame, std::memory_order_release);
+    }
     static bool stemSelected(std::uint32_t mask, unsigned track) noexcept {
         return track < droneCapacity && (mask & (std::uint32_t{1} << track)) != 0;
     }
@@ -948,6 +1137,18 @@ private:
                 if (dryOut && d == dryTrack) { dryLeft += l; dryRight += r; }
                 if (captureStems && stemSelected(stemMask, d)) { stemLeft[d] += l; stemRight[d] += r; }
             });
+            if (freezeAudible && spectralFreeze) {
+                const auto spectral = spectralFreeze->next();
+                const auto& s0 = blockSettings[0];
+                if (!s0.muted && !loopSolo && (blockSoloId < 0 || blockSoloId == 0)) {
+                    const double gain = static_cast<double>(s0.volume);
+                    const double fl = static_cast<double>(spectral.left) * gain;
+                    const double fr = static_cast<double>(spectral.right) * gain;
+                    left += fl; right += fr;
+                    if (dryOut && dryTrack == 0) { dryLeft += fl; dryRight += fr; }
+                    if (captureStems && stemSelected(stemMask, 0)) { stemLeft[0] += fl; stemRight[0] += fr; }
+                }
+            }
             if (dryOut) *dryOut = {static_cast<float>(dryLeft), static_cast<float>(dryRight)};
             if (captureStems) {
                 for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -976,6 +1177,15 @@ private:
             droneBus[d].left += static_cast<float>(l);
             droneBus[d].right += static_cast<float>(r);
         });
+        if (freezeAudible && spectralFreeze) {
+            const auto spectral = spectralFreeze->next();
+            const auto& s0 = blockSettings[0];
+            if (!s0.muted && !loopSolo && (blockSoloId < 0 || blockSoloId == 0)) {
+                const double gain = static_cast<double>(s0.volume);
+                droneBus[0].left += static_cast<float>(static_cast<double>(spectral.left) * gain);
+                droneBus[0].right += static_cast<float>(static_cast<double>(spectral.right) * gain);
+            }
+        }
         // Each drone's chain processes only its own bus, then the buses sum.
         float left = 0, right = 0;
         for (unsigned d = 0; d < droneCapacity; ++d) {
@@ -1541,6 +1751,26 @@ private:
     // D/B setting then stays intact so prepare can size from it instead of
     // refusing it against unbuilt storage.
     bool storagePrepared = false;
+    std::unique_ptr<DroneSpectralFreeze> spectralFreeze;
+    DroneSpectralFreeze::SourceIdentity freezeSourceIdentity{};
+    std::uint64_t freezeFenceAppliedSerial = 0;
+    std::atomic<std::uint64_t> freezeFenceAppliedSerialPublished{0};
+    std::atomic<bool> spectralWorkerRequested{false};
+    std::atomic<bool> freezeActivePublished{false};
+    std::atomic<bool> freezePendingPublished{false};
+    std::atomic<bool> freezeFadingPublished{false};
+    std::atomic<bool> freezeMorphingPublished{false};
+    std::atomic<unsigned> freezeMorphRemainingPublished{0};
+    std::atomic<bool> freezeFailedPublished{false};
+    std::atomic<std::uint64_t> freezeInstallationsPublished{0};
+    std::atomic<std::uint64_t> freezeAdoptedFramePublished{0};
+    std::atomic<std::uint64_t> freezeRejectedTotal{0};
+    std::atomic<std::uint64_t> freezeFailedTotal{0};
+    SpscQueue<SpectralFreezeOutcome, 32> freezeOutcomes;
+    std::atomic<std::uint64_t> freezeOutcomeLostToken{0};
+    bool freezeAudible = false;
+    bool freezeWasActive = false;
+    bool freezeHadTransition = false;
     DroneTripleBuffer<Settings> snapshot;
 };
 } // namespace aion

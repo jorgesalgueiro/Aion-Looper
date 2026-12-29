@@ -32,6 +32,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -581,6 +582,32 @@ public:
         if (mono) *mono = clip.mono;
         return true;
     }
+    // Message-owner bounded spectral-freeze region copy. Immutable clip storage
+    // is safe to read here; the caller validates the exact adopted identity.
+    bool copyAdoptedRegion(unsigned track, std::uint64_t expectedClipId,
+                           std::uint64_t regionStart, std::uint32_t frames,
+                           std::vector<float>& left, std::vector<float>& right,
+                           bool& mono, double& clipRate) {
+        left.clear();
+        right.clear();
+        if (track >= capacity || !expectedClipId || !frames) return false;
+        const int slot = requestedSlot[track];
+        if (slot < 0) return false;
+        const auto& clip = clips[static_cast<std::size_t>(slot)];
+        if (!clip.occupied || clip.id != expectedClipId || regionStart > clip.frames
+            || static_cast<std::uint64_t>(clip.frames) - regionStart < frames) return false;
+        const auto start = static_cast<std::size_t>(regionStart);
+        const auto count = static_cast<std::size_t>(frames);
+        left.assign(clip.left.begin() + static_cast<std::ptrdiff_t>(start),
+                    clip.left.begin() + static_cast<std::ptrdiff_t>(start + count));
+        if (!clip.mono)
+            right.assign(clip.right.begin() + static_cast<std::ptrdiff_t>(start),
+                         clip.right.begin() + static_cast<std::ptrdiff_t>(start + count));
+        mono = clip.mono;
+        clipRate = clip.sampleRate;
+        return true;
+    }
+
     // Message-owner view of the current clip: the latest successfully published
     // load, independent of how many callbacks ago the audio owner adopted it.
     bool hasAdoptedClip(unsigned track) const noexcept {

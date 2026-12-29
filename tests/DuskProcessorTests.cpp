@@ -34,6 +34,15 @@ struct AionDroneProcessorTestAccess {
     static aion::DroneBank& droneBank(AionProcessor& processor) {
         return processor.engine.droneBank();
     }
+    static void setDroneFreezeManualWorkerForTest(AionProcessor& processor,bool manual) noexcept {
+        processor.droneFreezeManualWorkerForTest.store(manual,std::memory_order_release);
+    }
+    static bool serviceDroneFreezeWorkerOnceForTest(AionProcessor& processor) {
+        return processor.engine.droneBank().serviceSpectralFreezeWorkerOnce();
+    }
+    static void setDroneFreezeAfterPinHookForTest(AionProcessor& processor,std::function<void()> hook) {
+        processor.droneFreezeAfterPinHookForTest=std::move(hook);
+    }
 };
 // Native sampler foundation. Embedded here because the CMake target list is
 // protected; the development overlay compiles it as its own unit.
@@ -1446,6 +1455,757 @@ static void droneSoloProcessorTests(int block) {
 }
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
+static void droneFreezeDirectTests(int block) {
+    using namespace aion;
+    const double rate=48000.0;
+    std::vector<float> stereoLeft(DroneSpectralFreeze::frames),stereoRight(DroneSpectralFreeze::frames);
+    std::vector<float> monoLeft(DroneSpectralFreeze::frames);
+    for(std::size_t i=0;i<DroneSpectralFreeze::frames;++i){
+        const double t=static_cast<double>(i)/rate;
+        stereoLeft[i]=static_cast<float>(0.35*std::sin(2.0*3.141592653589793*t*220.0)
+            +0.18*std::sin(2.0*3.141592653589793*t*660.0));
+        stereoRight[i]=static_cast<float>(0.32*std::sin(2.0*3.141592653589793*t*330.0)
+            +0.12*std::sin(2.0*3.141592653589793*t*990.0));
+        monoLeft[i]=static_cast<float>(0.38*std::sin(2.0*3.141592653589793*t*275.0));
+    }
+    auto makeSettings=[&]{
+        DroneBank::Settings settings{};
+        DroneRenderSettings drone{};
+        drone.playing=false;drone.volume=0.8f;drone.pan=0;drone.muted=false;
+        configureDroneStage(drone.fx,'Q',true);
+        settings[0]=drone;
+        return settings;
+    };
+    DroneSpectralFreeze::SourceIdentity id{};
+    id.source=DroneSpectralFreeze::SourceKind::loop;id.track=0;id.revision=7;
+    id.clearEpoch=3;id.projectEpoch=5;id.sampleRate=rate;
+    auto settings=makeSettings();
+    settings.freeze.valid=true;settings.freeze.serial=1;settings.freeze.source=id;
+    auto bank=std::make_unique<DroneBank>();
+    bank->publish(settings);bank->prepare(rate);bank->beginBlock(0);
+    check(bank->pinSpectralFreeze(id,0,stereoLeft,stereoRight,DroneSpectralFreeze::CaptureControl{}),
+        "Spectral freeze DroneBank pin");
+    bank->beginBlock(0);
+    for(unsigned n=0;n<16;++n)if(!bank->serviceSpectralFreezeWorkerOnce())break;
+    bank->beginBlock(0);
+    check(bank->spectralFreezeActive(),"Spectral freeze DroneBank adopts prepared capture");
+    std::uint64_t frame=0;
+    double energy=0,dryDifference=0,side=0;
+    const auto beforeOperations=operations;
+    watching=true;
+    for(int b=0;b<48;++b){
+        bank->beginBlock(frame);
+        for(int n=0;n<block;++n,++frame){
+            DroneBank::Sample dry{};
+            const auto wet=bank->renderWithDry(frame,0,dry);
+            energy+=std::abs(static_cast<double>(wet.left))+std::abs(static_cast<double>(wet.right));
+            dryDifference+=std::abs(static_cast<double>(wet.left)-dry.left)
+                +std::abs(static_cast<double>(wet.right)-dry.right);
+            side+=std::abs(static_cast<double>(wet.left)-wet.right);
+        }
+    }
+    watching=false;
+    check(operations==beforeOperations,"Spectral freeze DroneBank callback zero allocation/free");
+    check(energy>1e-3,"Spectral freeze DroneBank audible through FX");
+    check(dryDifference>1e-4,"Spectral freeze DroneBank dry/wet FX separation");
+    check(side>1e-4,"Spectral freeze DroneBank preserves stereo image");
+    auto muted=settings;muted[0].muted=true;bank->publish(muted);bank->beginBlock(frame);
+    double mutedEnergy=0;
+    for(int b=0;b<4;++b){bank->beginBlock(frame);for(int n=0;n<block;++n,++frame){
+        const auto out=bank->render(frame);mutedEnergy+=std::abs(out.left)+std::abs(out.right);
+    }}
+    check(mutedEnergy==0.0,"Spectral freeze DroneBank mute gates the bus");
+    auto soloed=settings;soloed.soloId=1;bank->publish(soloed);bank->beginBlock(frame);
+    double soloEnergy=0;
+    for(int b=0;b<4;++b){bank->beginBlock(frame);for(int n=0;n<block;++n,++frame){
+        const auto out=bank->render(frame);soloEnergy+=std::abs(out.left)+std::abs(out.right);
+    }}
+    check(soloEnergy==0.0,"Spectral freeze DroneBank solo on another id gates the bus");
+    bank->publish(settings);bank->setLoopSolo(true);bank->beginBlock(frame);
+    double loopSoloEnergy=0;
+    for(int b=0;b<4;++b){bank->beginBlock(frame);for(int n=0;n<block;++n,++frame){
+        const auto out=bank->render(frame);loopSoloEnergy+=std::abs(out.left)+std::abs(out.right);
+    }}
+    check(loopSoloEnergy==0.0,"Spectral freeze DroneBank loop solo gates the bus");
+    bank->setLoopSolo(false);bank->beginBlock(frame);
+    double recoveredEnergy=0;
+    for(int b=0;b<8;++b){bank->beginBlock(frame);for(int n=0;n<block;++n,++frame){
+        const auto out=bank->render(frame);recoveredEnergy+=std::abs(out.left)+std::abs(out.right);
+    }}
+    check(recoveredEnergy>1e-4,"Spectral freeze DroneBank recovers after mute/solo");
+    // Mono source capture renders identically to both channels.
+    DroneSpectralFreeze::SourceIdentity monoId=id;monoId.revision=11;
+    auto mono=std::make_unique<DroneBank>();
+    auto monoSettings=makeSettings();
+    monoSettings.freeze.valid=true;monoSettings.freeze.serial=1;monoSettings.freeze.source=monoId;
+    mono->publish(monoSettings);mono->prepare(rate);mono->beginBlock(0);
+    check(mono->pinSpectralFreeze(monoId,0,monoLeft,{},DroneSpectralFreeze::CaptureControl{}),
+        "Spectral freeze DroneBank mono pin");
+    mono->beginBlock(0);
+    for(unsigned n=0;n<16;++n)if(!mono->serviceSpectralFreezeWorkerOnce())break;
+    mono->beginBlock(0);
+    double monoEnergy=0,monoSide=0;frame=0;
+    for(int b=0;b<24;++b){
+        mono->beginBlock(frame);
+        for(int n=0;n<block;++n,++frame){
+            const auto out=mono->render(frame);
+            monoEnergy+=std::abs(out.left)+std::abs(out.right);
+            monoSide+=std::abs(static_cast<double>(out.left)-out.right);
+        }
+    }
+    check(monoEnergy>1e-4,"Spectral freeze DroneBank mono capture is audible");
+    check(monoSide<1e-9,"Spectral freeze DroneBank mono capture stays centred");
+    {
+        auto outcomes=std::make_unique<DroneBank>();
+        outcomes->publish(settings);outcomes->prepare(rate);outcomes->beginBlock(0);
+        check(outcomes->pinSpectralFreeze(id,0,stereoLeft,stereoRight,
+                DroneSpectralFreeze::CaptureControl{},77),"Spectral freeze DroneBank token pin");
+        outcomes->beginBlock(1);
+        for(unsigned n=0;n<16;++n)if(!outcomes->serviceSpectralFreezeWorkerOnce())break;
+        outcomes->beginBlock(2);
+        DroneBank::SpectralFreezeOutcome outcome{};
+        check(outcomes->popSpectralFreezeOutcome(outcome)&&outcome.token==77
+            &&outcome.kind==DroneBank::SpectralFreezeOutcomeKind::installed,
+            "Spectral freeze DroneBank publishes exact installed token");
+        check(outcomes->pinSpectralFreeze(id,20,stereoLeft,stereoRight,
+                DroneSpectralFreeze::CaptureControl{},88),"Spectral freeze DroneBank stale token pin");
+        outcomes->beginBlock(3);
+        for(unsigned n=0;n<16;++n)if(!outcomes->serviceSpectralFreezeWorkerOnce())break;
+        check(outcomes->pinSpectralFreeze(id,40,stereoLeft,stereoRight,
+                DroneSpectralFreeze::CaptureControl{},99),"Spectral freeze DroneBank fresh token pin");
+        outcomes->beginBlock(4);
+        check(outcomes->popSpectralFreezeOutcome(outcome)&&outcome.token==88
+            &&outcome.kind==DroneBank::SpectralFreezeOutcomeKind::rejected,
+            "Spectral freeze DroneBank attributes stale rejection to its token");
+        for(unsigned n=0;n<16;++n)if(!outcomes->serviceSpectralFreezeWorkerOnce())break;
+        outcomes->beginBlock(5);
+        check(outcomes->popSpectralFreezeOutcome(outcome)&&outcome.token==99
+            &&outcome.kind==DroneBank::SpectralFreezeOutcomeKind::installed,
+            "Spectral freeze DroneBank attributes later install to its own token");
+    }
+}
+
+static void droneFreezeProcessorTests(int block) {
+    using namespace aion;
+    const double rate=8000.0;
+    const auto tempDir=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-freeze-"+juce::Uuid().toString());
+    check(tempDir.createDirectory().wasOk(),"drone freeze temp directory");
+    auto clearDirectory=[&]{tempDir.deleteRecursively();};
+    auto picker=std::make_shared<DroneExportPickerState>();
+    auto makeProcessor=[&](const char* tag){
+        return std::make_unique<AionProcessor>([picker](const juce::String& filename,
+                std::function<void(juce::File)> complete){
+            picker->choices.push_back({filename,std::move(complete)});
+        },AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            tempDir.getChildFile(tag));
+    };
+    auto p=makeProcessor("primary");
+    p->setPlayConfigDetails(2,2,rate,block);
+    p->prepareToPlay(rate,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&](){audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&](){return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    auto req=[&](juce::var r){
+        r.getDynamicObject()->setProperty("generation",s["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto command=[&](const juce::String& json){return req(juce::JSON::parse(json));};
+    auto blockEnergy=[&](int blocks){
+        double energy=0;
+        for(int b=0;b<blocks;++b){
+            pump();
+            for(int i=0;i<block;++i){
+                const double left=audio.getSample(0,i),right=audio.getSample(1,i);
+                energy+=std::abs(left)+std::abs(right);
+            }
+        }
+        return energy;
+    };
+    // Fixtures: one stereo loop (two distinct regions) and one mono sampler clip.
+    const std::size_t loopFrames=16384;
+    std::vector<float> loopLeft(loopFrames),loopRight(loopFrames);
+    for(std::size_t i=0;i<loopFrames;++i){
+        const double t=static_cast<double>(i)/rate;
+        const double hz=i<8192?220.0:330.0;
+        loopLeft[i]=static_cast<float>(0.42*std::sin(2.0*3.141592653589793*t*hz)
+            +0.15*std::sin(2.0*3.141592653589793*t*hz*2.0));
+        loopRight[i]=static_cast<float>(0.36*std::sin(2.0*3.141592653589793*t*hz*1.5)
+            +0.10*std::sin(2.0*3.141592653589793*t*hz*3.0));
+    }
+    const auto loopFile=tempDir.getChildFile("freeze-loop.wav");
+    const auto loopWav=encodeWav(loopLeft,loopRight,rate,2,WavEncoding::float32);
+    check(loopFile.replaceWithData(loopWav.data(),loopWav.size()),"freeze loop fixture written");
+    std::vector<float> samplerMono(DroneSpectralFreeze::frames+1024);
+    for(std::size_t i=0;i<samplerMono.size();++i)
+        samplerMono[i]=static_cast<float>(0.40*std::sin(2.0*3.141592653589793*(static_cast<double>(i)/rate)*220.0));
+    const auto samplerFile=tempDir.getChildFile("freeze-mono.wav");
+    const auto samplerWav=encodeWav(samplerMono,{},rate,1,WavEncoding::float32);
+    check(samplerFile.replaceWithData(samplerWav.data(),samplerWav.size()),"freeze sampler fixture written");
+    auto waitSnapshot=[&](const std::function<bool(const juce::var&)>& predicate,const char* why){
+        for(unsigned n=0;n<30000;++n){
+            pump();
+            const auto current=snap();
+            if(predicate(current))return current;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,why);
+        return juce::var{};
+    };
+    auto loadLoop=[&](unsigned track,const juce::File& file,std::uint32_t frames){
+        s=snap();
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","loadLoop");
+        object->setProperty("track",static_cast<int>(track));
+        object->setProperty("path",file.getFullPathName());
+        object->setProperty("clearEpoch",static_cast<double>(s["tracks"][track]["clearEpoch"]));
+        const auto reply=req(juce::var(object));
+        check(static_cast<bool>(reply["ok"]),reply["error"].toString().toRawUTF8());
+        waitSnapshot([&](const juce::var& current){
+            const auto& row=current["tracks"][track];
+            return row["state"].toString()=="stopped"
+                &&static_cast<juce::int64>(row["length"])==static_cast<juce::int64>(frames)
+                &&static_cast<juce::int64>(row["waveformId"])!=0;
+        },"freeze loop load commits");
+    };
+    auto loadSampler=[&](int id,const juce::File& file,unsigned frames){
+        auto* object=new juce::DynamicObject();
+        object->setProperty("operation","sampler");
+        object->setProperty("action","load");
+        object->setProperty("id",id);
+        object->setProperty("path",file.getFullPathName());
+        const auto reply=req(juce::var(object));
+        check(static_cast<bool>(reply["ok"]),reply["error"].toString().toRawUTF8());
+        waitSnapshot([&](const juce::var& current){
+            const auto& row=current["samplers"][id];
+            return static_cast<bool>(row["hasClip"])
+                &&static_cast<juce::int64>(row["clipFrames"])==static_cast<juce::int64>(frames);
+        },"freeze sampler load commits");
+        pump(); // adopt the clip into the audio bank before capture.
+        (void)snap();
+    };
+    auto setEqGain=[&](double gain){
+        juce::Array<juce::var> values;
+        for(const float value:eqDefaults())values.add(value);
+        values.set(2,juce::var(gain));
+        auto* edit=new juce::DynamicObject();
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");edit->setProperty("id",0);
+        edit->setProperty("order","Q");edit->setProperty("effect","equalizer");
+        edit->setProperty("enabled",true);edit->setProperty("values",juce::var(values));
+        return req(juce::var(edit));
+    };
+    auto waitFreeze=[&](bool wantActive,const char* why){
+        const auto snapshot=waitSnapshot([&](const juce::var& current){
+            const auto status=current["droneFreezeStatus"];
+            if(!status.isObject())return false;
+            if(status["error"].toString().isNotEmpty())return false;
+            return !static_cast<bool>(status["pending"])
+                &&!static_cast<bool>(status["fading"])
+                &&static_cast<bool>(status["active"])==wantActive;
+        },why);
+        return snapshot["droneFreezeStatus"];
+    };
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),"freeze sync off");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),"freeze master gain");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"volume","value":1})")["ok"]),"freeze drone volume");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"clear","id":0})")["ok"]),"freeze silences analog notes");
+    check(static_cast<bool>(setEqGain(18.0)["ok"]),"freeze chain EQ accepted");
+    loadLoop(0,loopFile,static_cast<std::uint32_t>(loopFrames));
+    loadSampler(0,samplerFile,static_cast<std::uint32_t>(samplerMono.size()));
+    // Loop capture start, master/FX routing, mute/solo/master gating.
+    auto reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"loop","sourceTrack":0,"regionStart":0,"originalPitch":true,"morphMs":0})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),"freeze loop start accepted");
+    auto state=waitFreeze(true,"freeze loop active");
+    check(state["error"].toString().isEmpty()&&static_cast<bool>(state["active"])
+        &&static_cast<bool>(state["modelActive"])&&!static_cast<bool>(state["pending"]),
+        "freeze loop becomes active");
+    auto current=snap();
+    check(static_cast<bool>(current["drones"][0]["freeze"]["active"])
+        &&current["drones"][0]["freeze"]["source"].toString()=="loop"
+        &&static_cast<int>(current["drones"][0]["freeze"]["sourceTrack"])==0,
+        "freeze loop model published");
+    check(blockEnergy(24)>1e-4,"freeze loop is audible on the master bus through EQ");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":0,"value":true})")["ok"]),"freeze drone mute on");
+    pump();
+    check(blockEnergy(4)==0.0,"freeze drone mute gates output");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":0,"value":false})")["ok"]),"freeze drone mute off");
+    check(blockEnergy(4)>1e-4,"freeze audible after unmute");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"solo","id":1,"value":true})")["ok"]),"freeze other drone solo");
+    pump();
+    check(blockEnergy(4)==0.0,"freeze other drone solo gates output");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"solo","id":1,"value":false})")["ok"]),"freeze other drone solo off");
+    check(blockEnergy(4)>1e-4,"freeze audible after solo cleared");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"masterGain","value":0})")["ok"]),"freeze master gain zero");
+    for(int n=0;n<8;++n)pump();
+    check(blockEnergy(3)==0.0,"freeze master gain gates output");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),"freeze master gain restore");
+    for(int n=0;n<8;++n)pump();
+    check(blockEnergy(4)>1e-4,"freeze audible after master restore");
+    // Morph to the adjacent region with bounded duration.
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"loop","sourceTrack":0,"regionStart":8192,"originalPitch":true,"morphMs":120})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),"freeze morph start accepted");
+    bool sawMorph=false;
+    for(unsigned n=0;n<30000;++n){
+        pump();
+        const auto observed=snap();
+        const auto status=observed["droneFreezeStatus"];
+        if(status["error"].toString().isNotEmpty())break;
+        if(static_cast<bool>(status["morphing"]))sawMorph=true;
+        if(!static_cast<bool>(status["pending"])&&static_cast<bool>(status["active"])
+            &&!static_cast<bool>(status["morphing"])
+            &&static_cast<int>(observed["drones"][0]["freeze"]["morphMs"])==120
+            &&static_cast<juce::int64>(observed["drones"][0]["freeze"]["regionStart"])==8192){
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(sawMorph,"freeze morph reports bounded morph phase");
+    auto morphed=snap();
+    check(static_cast<bool>(morphed["drones"][0]["freeze"]["active"])
+        &&static_cast<int>(morphed["drones"][0]["freeze"]["morphMs"])==120
+        &&static_cast<juce::int64>(morphed["drones"][0]["freeze"]["regionStart"])==8192,
+        "freeze morph model committed");
+    check(blockEnergy(8)>1e-4,"freeze morph settles audible");
+    // Mono sampler capture with explicit drone tuning mapping.
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0,"originalPitch":false,"scale":21,"midiNote":69,"morphMs":0})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),"freeze sampler start accepted");
+    state=waitFreeze(true,"freeze sampler active");
+    check(state["error"].toString().isEmpty(),"freeze sampler active error free");
+    current=snap();
+    check(current["drones"][0]["freeze"]["source"].toString()=="sampler"
+        &&!static_cast<bool>(current["drones"][0]["freeze"]["originalPitch"])
+        &&static_cast<int>(current["drones"][0]["freeze"]["scale"])==21
+        &&std::abs(static_cast<double>(current["drones"][0]["freeze"]["midiNote"])-69.0)<1e-9,
+        "freeze sampler tuning model published");
+    // Start from an empty chain so earlier stereo loop capture state cannot
+    // remain in the EQ memory while checking the mono capture itself.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"chainReset","id":0})")["ok"]),"freeze mono chain reset");
+    pump();pump();
+    {
+        double energy=0,side=0;
+        for(int b=0;b<24;++b){
+            pump();
+            for(int i=0;i<block;++i){
+                const double left=audio.getSample(0,i),right=audio.getSample(1,i);
+                energy+=std::abs(left)+std::abs(right);side+=std::abs(left-right);
+            }
+        }
+        check(energy>1e-4,"freeze mono sampler capture audible");
+        check(side<1e-9,"freeze mono sampler capture stays centred");
+    }
+    check(static_cast<bool>(setEqGain(18.0)["ok"]),"freeze EQ restored after mono check");
+    pump();pump();
+    // Invalid edits reject atomically and preserve the active capture.
+    const auto beforeRejects=snap();
+    const auto preserveActive=[&](const char* why){
+        const auto after=snap();
+        check(juce::JSON::toString(beforeRejects["drones"][0]["freeze"],false)
+            ==juce::JSON::toString(after["drones"][0]["freeze"],false)
+            &&static_cast<bool>(after["droneFreezeStatus"]["active"]),why);
+    };
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":1,"source":"sampler","sourceTrack":0,"regionStart":0})");
+    check(!static_cast<bool>(reply["ok"])&&juce::JSON::toString(snap()["drones"][0]["freeze"],false)
+        ==juce::JSON::toString(beforeRejects["drones"][0]["freeze"],false),"freeze rejects non-zero drone id");
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0,"originalPitch":false,"scale":38,"midiNote":69})");
+    check(!static_cast<bool>(reply["ok"]),"freeze rejects unknown scale");
+    preserveActive("freeze scale rejection preserves active sound");
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0,"morphMs":4001})");
+    check(!static_cast<bool>(reply["ok"]),"freeze rejects unbounded morph");
+    preserveActive("freeze morph rejection preserves active sound");
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":100000})");
+    check(!static_cast<bool>(reply["ok"]),"freeze rejects out-of-range region");
+    preserveActive("freeze region rejection preserves active sound");
+    // Source clear keeps the immutable capture playing but rejects new captures.
+    check(static_cast<bool>(command(R"({"operation":"sampler","action":"clear","id":0})")["ok"]),"freeze sampler clear accepted");
+    pump();pump();
+    current=snap();
+    check(static_cast<bool>(current["droneFreezeStatus"]["active"])
+        &&blockEnergy(4)>1e-4,"freeze immutable capture survives sampler clear");
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0})");
+    check(!static_cast<bool>(reply["ok"]),"freeze rejects cleared sampler source");
+    check(static_cast<bool>(snap()["droneFreezeStatus"]["active"])&&blockEnergy(4)>1e-4,
+        "cleared sampler source rejection preserves active sound");
+    // Pending loop capture invalidated by clear before completion preserves old sound.
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"loop","sourceTrack":0,"regionStart":0})");
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),"freeze pending loop capture accepted");
+    check(static_cast<bool>(command(R"({"operation":"loop","track":0,"action":"clear"})")["ok"]),"freeze loop clear during pending accepted");
+    bool sawRejection=false;
+    for(unsigned n=0;n<30000;++n){
+        pump();
+        const auto observed=snap();
+        const auto status=observed["droneFreezeStatus"];
+        if(status["error"].toString().isNotEmpty()){
+            sawRejection=true;
+            check(observed["drones"][0]["freeze"]["source"].toString()=="sampler"
+                &&static_cast<bool>(observed["droneFreezeStatus"]["active"]),
+                "stale loop pending preserves previous active sampler capture");
+            break;
+        }
+        if(!static_cast<bool>(status["pending"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(sawRejection,"stale loop pending capture rejected after source clear");
+    check(blockEnergy(4)>1e-4,"active capture still audible after stale pending rejection");
+    // Stop keeps selection; clear erases it; both stop audio. Empty the chain
+    // first so its existing filter-memory tail cannot mask the stopped source.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"chainReset","id":0})")["ok"]),"freeze stop chain reset");
+    pump();pump();
+    reply=command(R"({"operation":"drone","action":"freezeStop","id":0})");
+    check(static_cast<bool>(reply["ok"]),"freeze stop accepted");
+    state=waitFreeze(false,"freeze stop silences audio");
+    check(!static_cast<bool>(snap()["drones"][0]["freeze"]["active"]),"freeze stop deactivates model");
+    check(blockEnergy(3)==0.0,"freeze stop produces silence");
+    reply=command(R"({"operation":"drone","action":"freezeClear","id":0})");
+    check(static_cast<bool>(reply["ok"]),"freeze clear accepted");
+    current=snap();
+    check(!static_cast<bool>(current["drones"][0]["freeze"]["active"]),
+        "freeze clear resets model");
+    check(static_cast<bool>(setEqGain(18.0)["ok"]),"freeze EQ restored after clear");
+    pump();pump();
+    // State roundtrip: active sampler capture with tuning survives exact host restore.
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"loop","sourceTrack":0,"regionStart":0})");
+    check(!static_cast<bool>(reply["ok"]),"cleared loop source remains rejected");
+    // Restore a fresh sampler clip and start again for state/export evidence.
+    loadSampler(0,samplerFile,static_cast<std::uint32_t>(samplerMono.size()));
+    reply=command(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0,"originalPitch":false,"scale":21,"midiNote":69,"morphMs":0})");
+    check(static_cast<bool>(reply["ok"]),"freeze sampler restart accepted");
+    (void)waitFreeze(true,"freeze sampler restart active");
+    const auto activeModel=snap()["drones"][0]["freeze"];
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    check(saved.getSize()>0&&saved.getSize()<1024u*1024u,"freeze state fits host state bound");
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"freeze state XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="4"
+        &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").isValid()
+        &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").getProperty("version").toString()=="1",
+        "DroneState v4 carries Freeze v1 for DroneId 0");
+    auto restored=makeProcessor("restored");
+    restored->setPlayConfigDetails(2,2,rate,block);
+    restored->prepareToPlay(rate,block);
+    juce::AudioBuffer<float> restoredAudio(2,block);
+    juce::MidiBuffer restoredMidi;
+    auto pumpRestored=[&](){restoredAudio.clear();restored->processBlock(restoredAudio,restoredMidi);restoredMidi.clear();};
+    pumpRestored();
+    restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    juce::var restoredStatus;
+    for(unsigned n=0;n<30000;++n){
+        pumpRestored();
+        const auto observed=restored->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        const auto status=observed["droneFreezeStatus"];
+        if(status["error"].toString().isEmpty()&&!static_cast<bool>(status["pending"])
+            &&static_cast<bool>(status["active"])){
+            restoredStatus=status;
+            check(juce::JSON::toString(observed["drones"][0]["freeze"],false)
+                ==juce::JSON::toString(activeModel,false),"freeze model roundtrips exactly");
+            break;
+        }
+        if(status["error"].toString().isNotEmpty())break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(restoredStatus.isObject(),"restored active freeze becomes active");
+    {
+        double energy=0;
+        for(int b=0;b<16;++b){
+            pumpRestored();
+            for(int i=0;i<block;++i)
+                energy+=std::abs(restoredAudio.getSample(0,i))+std::abs(restoredAudio.getSample(1,i));
+        }
+        check(energy>1e-4,"restored active freeze is audible");
+    }
+    // Older DroneState v3 without Freeze stays backward compatible and silent.
+    {
+        auto older=tree.createCopy();
+        auto stateNode=older.getChildWithName("DroneState");
+        stateNode.setProperty("version",3,nullptr);
+        stateNode.getChild(0).removeChild(stateNode.getChild(0).getChildWithName("Freeze"),nullptr);
+        juce::MemoryBlock oldState;p->copyXmlToBinary(*older.createXml(),oldState);
+        auto legacy=makeProcessor("legacy");
+        legacy->setPlayConfigDetails(2,2,rate,block);
+        legacy->prepareToPlay(rate,block);
+        juce::AudioBuffer<float> legacyAudio(2,block);juce::MidiBuffer legacyMidi;
+        legacyAudio.clear();legacy->processBlock(legacyAudio,legacyMidi);legacyMidi.clear();
+        legacy->setStateInformation(oldState.getData(),static_cast<int>(oldState.getSize()));
+        legacyAudio.clear();legacy->processBlock(legacyAudio,legacyMidi);legacyMidi.clear();
+        const auto legacySnap=legacy->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        check(!static_cast<bool>(legacySnap["drones"][0]["freeze"]["active"]),
+            "older DroneState v3 keeps freeze inactive");
+    }
+    // Malformed v4 Freeze rejects atomically before mutating the live session.
+    {
+        auto bad=tree.createCopy();
+        auto freeze=bad.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze");
+        freeze.setProperty("left","not-base64!",nullptr);
+        juce::MemoryBlock badState;p->copyXmlToBinary(*bad.createXml(),badState);
+        const auto before=snap();
+        p->setStateInformation(badState.getData(),static_cast<int>(badState.getSize()));
+        pump();
+        check(juce::JSON::toString(before["drones"][0]["freeze"],false)
+            ==juce::JSON::toString(snap()["drones"][0]["freeze"],false),
+            "malformed Freeze state preserves active server model");
+        auto missing=tree.createCopy();
+        auto droneNode=missing.getChildWithName("DroneState").getChild(0);
+        droneNode.removeChild(droneNode.getChildWithName("Freeze"),nullptr);
+        juce::MemoryBlock missingState;p->copyXmlToBinary(*missing.createXml(),missingState);
+        p->setStateInformation(missingState.getData(),static_cast<int>(missingState.getSize()));
+        pump();
+        check(juce::JSON::toString(before["drones"][0]["freeze"],false)
+            ==juce::JSON::toString(snap()["drones"][0]["freeze"],false),
+            "DroneState v4 missing Freeze rejects atomically");
+    }
+    // Exact DRY/WET export oracle for active freeze through the existing EQ chain.
+    const auto dryWetFrames=static_cast<std::uint64_t>(std::llround(
+        (static_cast<double>(snap()["gridLength"])+3.0)*rate));
+    std::vector<float> expectedDryLeft(dryWetFrames),expectedDryRight(dryWetFrames);
+    std::vector<float> expectedWetLeft(dryWetFrames),expectedWetRight(dryWetFrames);
+    {
+        SpectralDrone reference;
+        SpectralPitchMap pitchMap{false,21,69.0};
+        check(reference.prepare(std::span<const float>(samplerMono.data(),DroneSpectralFreeze::frames),{},
+                rate,pitchMap),"freeze export reference prepare");
+        reference.gate(true);
+        Equalizer eq;
+        const auto eqValues=eqDefaults();
+        std::array<float,eqValues.size()> exportEqValues{};
+        for(std::size_t i=0;i<eqValues.size();++i)exportEqValues[i]=eqValues[i];
+        exportEqValues[2]=18.0f;
+        check(eq.prepare(rate,exportEqValues),"freeze export EQ oracle prepare");
+        for(std::uint64_t frame=0;frame<dryWetFrames;++frame){
+            const auto spectral=reference.next();
+            const float dryL=spectral.left,dryR=spectral.right;
+            float wetL=dryL,wetR=dryR;
+            eq.process(&wetL,&wetR,&wetL,&wetR,1);
+            expectedDryLeft[frame]=dryL;expectedDryRight[frame]=dryR;
+            expectedWetLeft[frame]=wetL;expectedWetRight[frame]=wetR;
+        }
+    }
+    const auto expectedDry=encodeWav(expectedDryLeft,expectedDryRight,rate,2,WavEncoding::pcm16);
+    const auto expectedWet=encodeWav(expectedWetLeft,expectedWetRight,rate,2,WavEncoding::pcm16);
+    const auto beforeExport=snap();
+    auto* exportObject=new juce::DynamicObject();
+    exportObject->setProperty("operation","drone");exportObject->setProperty("action","export");
+    exportObject->setProperty("id",0);exportObject->setProperty("filename","Freeze_Export.wav");
+    exportObject->setProperty("generation",beforeExport["generation"]);
+    exportObject->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+    check(static_cast<bool>(p->request({juce::var(exportObject)})["ok"]),"freeze export admitted");
+    DroneExportPickerState::Choice choice;
+    for(unsigned n=0;n<30000;++n){
+        pump();(void)snap();
+        if(!picker->choices.empty()){
+            choice=std::move(picker->choices.front());picker->choices.erase(picker->choices.begin());break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(choice.filename=="Freeze_Export.wav","freeze export chooser filename");
+    const auto wetDestination=tempDir.getChildFile("Freeze_Export.wav");
+    const auto dryDestination=tempDir.getChildFile("Freeze_Export.dry.wav");
+    choice.complete(wetDestination);
+    juce::var exportDone;
+    for(unsigned n=0;n<30000;++n){
+        pump();
+        exportDone=snap();
+        if(!static_cast<bool>(exportDone["exportBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(exportDone["exportStatus"].toString()=="WAV saved","freeze export saved");
+    check(readDroneExportFile(dryDestination)==expectedDry,"freeze export dry WAV exact PCM");
+    check(readDroneExportFile(wetDestination)==expectedWet,"freeze export wet WAV exact post-EQ PCM");
+    check(readDroneExportFile(dryDestination)!=readDroneExportFile(wetDestination),
+        "freeze export dry differs from wet through EQ");
+    // Stop/clear leave exact silence in export pipeline state and rate changes fence stale captures.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"freezeStop","id":0})")["ok"]),"freeze stop before rate fence");
+    (void)waitFreeze(false,"freeze stop before rate change");
+    p->prepareToPlay(rate*2.0,block);
+    pump();
+    const auto rateChanged=snap();
+    check(!static_cast<bool>(rateChanged["droneFreezeStatus"]["active"])
+        &&!static_cast<bool>(rateChanged["droneFreezeStatus"]["pending"]),
+        "rate change retires active freeze and pending capture");
+    // Deterministic pending handoff: superseded and stop/start captures settle
+    // through a manual worker without rejecting or starving the newer capture.
+    const std::size_t silentSize=DroneSpectralFreeze::frames+1024;
+    std::vector<float> silentSamples(silentSize,0.0f);
+    const auto silentFile=tempDir.getChildFile("freeze-silence.wav");
+    const auto silentWav=encodeWav(silentSamples,{},rate,1,WavEncoding::float32);
+    check(silentFile.replaceWithData(silentWav.data(),silentWav.size()),
+        "freeze silent sampler fixture written");
+    auto runHandoff=[&](const char* tag,int mode){
+        auto h=makeProcessor(tag);
+        h->setPlayConfigDetails(2,2,rate,block);
+        h->prepareToPlay(rate,block);
+        juce::AudioBuffer<float> hAudio(2,block);
+        juce::MidiBuffer hMidi;
+        auto pumpH=[&]{hAudio.clear();h->processBlock(hAudio,hMidi);hMidi.clear();};
+        auto snapH=[&]{return h->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+        auto commandH=[&](const char* json){
+            auto state=snapH();
+            auto request=juce::JSON::parse(json);
+            request.getDynamicObject()->setProperty("generation",state["generation"]);
+            request.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return h->request({request});
+        };
+        auto energyH=[&](int blocks){
+            double energy=0;
+            for(int b=0;b<blocks;++b){
+                pumpH();
+                for(int i=0;i<block;++i)
+                    energy+=std::abs(hAudio.getSample(0,i))+std::abs(hAudio.getSample(1,i));
+            }
+            return energy;
+        };
+        auto loadSamplerH=[&](int id,const juce::File& file,unsigned frames){
+            const auto state=snapH();
+            auto* object=new juce::DynamicObject();
+            object->setProperty("operation","sampler");
+            object->setProperty("action","load");
+            object->setProperty("id",id);
+            object->setProperty("path",file.getFullPathName());
+            object->setProperty("generation",state["generation"]);
+            object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            const auto reply=h->request({juce::var(object)});
+            check(static_cast<bool>(reply["ok"]),"freeze handoff sampler load accepted");
+            for(unsigned n=0;n<30000;++n){
+                pumpH();
+                const auto current=snapH();
+                const auto& row=current["samplers"][id];
+                if(static_cast<bool>(row["hasClip"])
+                    &&static_cast<juce::int64>(row["clipFrames"])==static_cast<juce::int64>(frames))break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            pumpH();(void)snapH();
+        };
+        pumpH();
+        check(static_cast<bool>(commandH(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+            "freeze handoff master gain");
+        check(static_cast<bool>(commandH(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+            "freeze handoff sync off");
+        check(static_cast<bool>(commandH(R"({"operation":"drone","action":"param","id":0,"key":"volume","value":1})")["ok"]),
+            "freeze handoff drone volume");
+        check(static_cast<bool>(commandH(R"({"operation":"drone","action":"clear","id":0})")["ok"]),
+            "freeze handoff drone clear");
+        loadSamplerH(0,samplerFile,static_cast<unsigned>(samplerMono.size()));
+        if(mode==3)loadSamplerH(1,silentFile,static_cast<unsigned>(silentSize));
+        AionDroneProcessorTestAccess::setDroneFreezeManualWorkerForTest(*h,true);
+        auto commitB=[&](){
+            const auto reply=commandH(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":512,"originalPitch":false,"scale":21,"midiNote":69,"morphMs":0})");
+            check(static_cast<bool>(reply["ok"])&&static_cast<bool>(reply["queued"]),
+                "freeze handoff capture B accepted");
+            pumpH();
+            (void)snapH();
+            pumpH();
+            check(AionDroneProcessorTestAccess::serviceDroneFreezeWorkerOnceForTest(*h),
+                "freeze handoff capture B worker step");
+            pumpH();
+            const auto committed=snapH();
+            const auto status=committed["droneFreezeStatus"];
+            check(status["error"].toString().isEmpty()
+                &&static_cast<bool>(status["active"])
+                &&static_cast<bool>(committed["drones"][0]["freeze"]["active"])
+                &&committed["drones"][0]["freeze"]["source"].toString()=="sampler"
+                &&static_cast<juce::int64>(committed["drones"][0]["freeze"]["regionStart"])==512
+                &&static_cast<int>(committed["drones"][0]["freeze"]["scale"])==21
+                &&std::abs(static_cast<double>(committed["drones"][0]["freeze"]["midiNote"])-69.0)<1e-9,
+                "freeze handoff capture B commits model/state without stale error");
+            check(energyH(8)>1e-4,"freeze handoff capture B remains audible");
+            return committed;
+        };
+        if(mode==0||mode==1){
+            const auto replyA=commandH(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":0,"originalPitch":true,"scale":0,"midiNote":60,"morphMs":0})");
+            check(static_cast<bool>(replyA["ok"])&&static_cast<bool>(replyA["queued"]),
+                "freeze handoff capture A accepted");
+            pumpH();
+            (void)snapH();
+            pumpH();
+            if(mode==1){
+                const auto stop=commandH(R"({"operation":"drone","action":"freezeStop","id":0})");
+                check(static_cast<bool>(stop["ok"]),"freeze handoff stop during pending A accepted");
+                pumpH();
+            }
+            const auto replyB=commandH(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":512,"originalPitch":false,"scale":21,"midiNote":69,"morphMs":0})");
+            check(static_cast<bool>(replyB["ok"])&&static_cast<bool>(replyB["queued"]),
+                "freeze handoff superseding capture B accepted");
+            pumpH();
+            (void)snapH();
+            pumpH();
+            check(AionDroneProcessorTestAccess::serviceDroneFreezeWorkerOnceForTest(*h),
+                "freeze handoff superseded A settles after B baseline");
+            pumpH();
+            const auto mid=snapH();
+            const auto midStatus=mid["droneFreezeStatus"];
+            check(midStatus["error"].toString().isEmpty()
+                &&static_cast<bool>(midStatus["pending"]),
+                "freeze handoff stale A outcome cannot reject pending B");
+            check(AionDroneProcessorTestAccess::serviceDroneFreezeWorkerOnceForTest(*h),
+                "freeze handoff pending B worker prepares");
+            pumpH();
+            const auto committed=snapH();
+            const auto status=committed["droneFreezeStatus"];
+            check(status["error"].toString().isEmpty()
+                &&static_cast<bool>(status["active"])
+                &&static_cast<bool>(committed["drones"][0]["freeze"]["active"])
+                &&false==static_cast<bool>(committed["drones"][0]["freeze"]["originalPitch"])
+                &&static_cast<int>(committed["drones"][0]["freeze"]["scale"])==21
+                &&std::abs(static_cast<double>(committed["drones"][0]["freeze"]["midiNote"])-69.0)<1e-9
+                &&static_cast<juce::int64>(committed["drones"][0]["freeze"]["regionStart"])==512,
+                "freeze handoff pending B commits its own model/state");
+            check(energyH(8)>1e-4,"freeze handoff pending B remains audible");
+        }else if(mode==2){
+            bool hookRan=false;
+            AionDroneProcessorTestAccess::setDroneFreezeAfterPinHookForTest(*h,[&]{
+                hookRan=true;
+                pumpH();
+                check(AionDroneProcessorTestAccess::serviceDroneFreezeWorkerOnceForTest(*h),
+                    "freeze handoff immediate worker completion");
+                pumpH();
+            });
+            const auto replyB=commandH(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":0,"regionStart":512,"originalPitch":false,"scale":21,"midiNote":69,"morphMs":0})");
+            check(static_cast<bool>(replyB["ok"])&&static_cast<bool>(replyB["queued"]),
+                "freeze handoff immediate capture B accepted");
+            pumpH();
+            const auto pinned=snapH();
+            check(hookRan,"freeze handoff immediate worker/audio hook ran at pin");
+            const auto status=pinned["droneFreezeStatus"];
+            check(status["error"].toString().isEmpty()
+                &&!static_cast<bool>(status["pending"])
+                &&static_cast<bool>(status["active"])
+                &&static_cast<bool>(pinned["drones"][0]["freeze"]["active"])
+                &&static_cast<juce::int64>(pinned["drones"][0]["freeze"]["regionStart"])==512,
+                "freeze handoff immediate installation commits in the pin handoff");
+            check(energyH(8)>1e-4,"freeze handoff immediate capture remains audible");
+        }else{
+            const auto before=commitB();
+            const auto beforeModel=juce::JSON::toString(before["drones"][0]["freeze"],false);
+            const auto replyC=commandH(R"({"operation":"drone","action":"freezeStart","id":0,"source":"sampler","sourceTrack":1,"regionStart":0,"originalPitch":true,"scale":0,"midiNote":60,"morphMs":0})");
+            check(static_cast<bool>(replyC["ok"])&&static_cast<bool>(replyC["queued"]),
+                "freeze handoff silent capture admitted");
+            pumpH();
+            (void)snapH();
+            pumpH();
+            check(AionDroneProcessorTestAccess::serviceDroneFreezeWorkerOnceForTest(*h),
+                "freeze handoff silent capture worker step");
+            pumpH();
+            const auto failed=snapH();
+            const auto status=failed["droneFreezeStatus"];
+            check(status["error"].toString().contains("Freeze preparation failed")
+                &&static_cast<bool>(status["active"])
+                &&static_cast<bool>(failed["drones"][0]["freeze"]["active"])
+                &&juce::JSON::toString(failed["drones"][0]["freeze"],false)==beforeModel,
+                "freeze handoff silent failure preserves previous active model atomically");
+            check(energyH(8)>1e-4,"freeze handoff silent failure preserves previous sound");
+        }
+    };
+    runHandoff("handoff-supersede",0);
+    runHandoff("handoff-stopstart",1);
+    runHandoff("handoff-immediate",2);
+    runHandoff("handoff-silent",3);
+    clearDirectory();
+}
+
 static int droneProcessorTests(int block) {
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-drone-recovery-"+juce::Uuid().toString());
@@ -1756,7 +2516,7 @@ static int droneProcessorTests(int block) {
     check(static_cast<int>(snap()["droneCount"])==10,"Older state without drone bank loads the default inventory");
     check(chainOrder(0).isEmpty(),"Older state without a chain loads exact bypass");
     auto malformed=tree.createCopy();
-    malformed.getChildWithName("DroneState").setProperty("version",4,nullptr);
+    malformed.getChildWithName("DroneState").setProperty("version",5,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
     const auto beforeReject=snap();
     p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
@@ -1854,6 +2614,8 @@ static int droneProcessorTests(int block) {
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
     droneReverbRestoreTests(block);
+    droneFreezeDirectTests(block);
+    droneFreezeProcessorTests(block);
     // Shared chain-preset recall through the production drone command path:
     // factory names, stable user IDs, revision fences, unsupported positions,
     // saved-state persistence and unchanged order-only audio.
@@ -2693,11 +3455,11 @@ static int droneProcessorTests(int block) {
         auto fullTree=juce::ValueTree::fromXml(*fullXml);
         check(fullTree.isValid(),"User preset state tree valid");
         const auto storedDroneState=fullTree.getChildWithName("DroneState");
-        check(storedDroneState.getProperty("version").toString()=="3"
+        check(storedDroneState.getProperty("version").toString()=="4"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").isValid()
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getProperty("nextPresetId").toString()=="34"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getNumChildren()==31,
-              "DroneState v3 stores bounded user synth preset library with next ID anchor");
+              "DroneState v4 stores bounded user synth preset library with next ID anchor");
         p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
         check(juce::JSON::toString(fullDrones,false)==juce::JSON::toString(snap()["drones"],false),
               "User preset session drones survive host reload exactly");
@@ -2739,6 +3501,11 @@ static int droneProcessorTests(int block) {
         // Older v2 DroneState without library loads empty library and exact drones.
         auto olderStateTree=fullTree.createCopy();
         olderStateTree.getChildWithName("DroneState").removeChild(olderStateTree.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary"),nullptr);
+        for(int childIndex=0;childIndex<olderStateTree.getChildWithName("DroneState").getNumChildren();++childIndex){
+            auto droneNode=olderStateTree.getChildWithName("DroneState").getChild(childIndex);
+            if(droneNode.hasType("Drone"))
+                droneNode.removeChild(droneNode.getChildWithName("Freeze"),nullptr);
+        }
         olderStateTree.getChildWithName("DroneState").setProperty("version",2,nullptr);
         juce::MemoryBlock olderStateBlock;p->copyXmlToBinary(*olderStateTree.createXml(),olderStateBlock);
         p->setStateInformation(olderStateBlock.getData(),static_cast<int>(olderStateBlock.getSize()));pump();

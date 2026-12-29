@@ -285,6 +285,23 @@ public:
     bool requestExport(std::uint32_t track,std::uint64_t waveformId,bool floatPcm=false,
                        WavEncoding encoding=WavEncoding::pcm16) noexcept;
     bool popExport(WavExport&) noexcept;
+    // Bounded immutable spectral-freeze region capture. Audio validates the
+    // exact clip/clear identity and pins one clip lease; the worker copies the
+    // requested stereo frames off audio and releases that lease.
+    enum class FreezeRegionStatus : std::uint8_t {
+        none=0,accepted,stale,empty,busy,outOfMemory,cancelled,invalid };
+    struct FreezeRegionResult {
+        std::uint32_t requestId=0,generation=0,track=0,frames=0;
+        std::uint64_t waveformId=0,clearEpoch=0,regionStart=0;
+        std::uint8_t sourceChannels=2;
+        FreezeRegionStatus status=FreezeRegionStatus::none;
+        std::vector<float> left,right;
+    };
+    bool requestFreezeRegion(std::uint32_t requestId,std::uint32_t generation,
+                             std::uint32_t track,std::uint64_t waveformId,
+                             std::uint64_t clearEpoch,std::uint64_t regionStart,
+                             std::uint32_t frames) noexcept;
+    bool popFreezeRegion(FreezeRegionResult&) noexcept;
     // D2b20 bounded WAV adoption. The message-owned preparation worker decodes
     // and allocates the complete immutable clip; audio admits only while the
     // target's pinned clear epoch and admitted generation/rate are current and
@@ -902,6 +919,16 @@ private:
     void publishProjectSnapshotRejection(ProjectSnapshotRequest*,ProjectSnapshotStatus) noexcept;
     void reclaimProjectSnapshotDisposals() noexcept;
     void releaseProjectSnapshotCapture() noexcept;
+    struct FreezeRegionRequest {
+        std::uint32_t requestId=0,generation=0,track=0,frames=0;
+        std::uint64_t waveformId=0,clearEpoch=0,regionStart=0;
+    };
+    FreezeRegionRequest freezeRegionRequest{};
+    FreezeRegionResult freezeRegionResult{};
+    std::atomic<unsigned> freezeRegionState{0}; // 0 idle, 1 requested, 2 worker, 3 result, 4 filling
+    Clip* freezeRegionClaim=nullptr;
+    void serviceFreezeRegionRequest() noexcept;
+    void serviceFreezeRegionWorker() noexcept;
     struct ProjectOpenRequest {
         std::uint32_t requestId=0,generation=0,totalBlocks=0;
         double sampleRate=0;

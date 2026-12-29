@@ -2077,6 +2077,10 @@ AionProcessor::~AionProcessor(){
     cancelAfxChooser(); // Retire the token/path and close any native dialog.
     afxChooser.reset();
     preparedGeneration.store(0,std::memory_order_release);
+    droneFreezeWorkerStopping.store(true,std::memory_order_release);
+    droneFreezeWorker.removeAllJobs(true,-1);
+    droneFreezeWorkerQueued.store(false,std::memory_order_release);
+    droneFreezePending.reset();
     engine.cancelDelayEdit();
     cancelProjectSaveChooser();
     if(projectSaveJob)projectSaveJob->cancel.store(true,std::memory_order_release);
@@ -2280,6 +2284,18 @@ void AionProcessor::runDroneExportJob(std::shared_ptr<DroneExportJob> job,
         aion::DroneBank::Settings isolated{};
         source.playing=true;source.stopEpoch=0;source.editEpoch=0;
         isolated[track]=source;
+        aion::DroneSpectralFreeze::SourceIdentity exportFreezeIdentity{};
+        if(track==0&&job->freeze){
+            exportFreezeIdentity.source=aion::DroneSpectralFreeze::SourceKind::loop;
+            exportFreezeIdentity.track=0;
+            exportFreezeIdentity.revision=1;
+            exportFreezeIdentity.clearEpoch=0;
+            exportFreezeIdentity.projectEpoch=1;
+            exportFreezeIdentity.sampleRate=rate;
+            isolated.freeze.valid=true;
+            isolated.freeze.serial=1;
+            isolated.freeze.source=exportFreezeIdentity;
+        }
         auto& pending=bank->messageSettings();
         pending=isolated;
         bank->publishMessageSettings();
@@ -2289,7 +2305,25 @@ void AionProcessor::runDroneExportJob(std::shared_ptr<DroneExportJob> job,
             job->state.store(2,std::memory_order_release);return;
         }
         bank->setClock(bpm,0,false,0);
-        bank->beginBlock();
+        bank->beginBlock(0); // apply the isolated source fence before any pin
+        if(track==0&&job->freeze&&isolated.freeze.valid){
+            std::span<const float> left(job->freezeLeft.data(),job->freezeLeft.size());
+            std::span<const float> right;
+            if(!job->freezeRight.empty())
+                right=std::span<const float>(job->freezeRight.data(),job->freezeRight.size());
+            if(!bank->pinSpectralFreeze(exportFreezeIdentity,0,left,right,job->freezeControl)){
+                job->error="drone freeze capture could not be queued";
+                job->state.store(2,std::memory_order_release);return;
+            }
+            bank->beginBlock(0); // poll the pin into a queued worker slot
+            for(unsigned n=0;n<16;++n)
+                if(!bank->serviceSpectralFreezeWorkerOnce())break;
+            bank->beginBlock(0); // adopt the prepared capture
+            if(!bank->spectralFreezeActive()){
+                job->error="drone freeze capture could not be prepared";
+                job->state.store(2,std::memory_order_release);return;
+            }
+        }
         for(std::uint64_t frame=0;frame<job->frames;++frame){
             if(cancel&&(frame&1023u)==0&&cancel->load(std::memory_order_acquire)){
                 job->state.store(3,std::memory_order_release);return;
@@ -6881,7 +6915,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         const auto samplerChainRevision=samplerSession.chainRevision;
         discardDroneFxReplacements();
         reconcileRestoredDroneEffects(staged.drone);
-        droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
+        droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);afterDroneSessionRestoreLocked();
         // Install the immutable PCM before publishing the restored model. A
         // failed install leaves the previous sampler session intact.
         juce::String samplerError;
@@ -8007,7 +8041,15 @@ void AionProcessor::timerCallback(){
     serviceProjectInspect();
     serviceProjectOpen();
     serviceProjectOpenBarrierReceipts();
-    {if(droneFxServicePending.load(std::memory_order_acquire)){std::lock_guard guard(midiSettingsMutex);serviceDroneFxReplacements();}}
+    {std::lock_guard guard(midiSettingsMutex);
+     if(droneFxServicePending.load(std::memory_order_acquire))serviceDroneFxReplacements();
+     if(droneSession.freeze.active||droneFreezePending||droneFreezeRestoreAwaitingPrepare
+         ||engine.droneBank().spectralFreezeActive()||engine.droneBank().spectralFreezePending()
+         ||engine.droneBank().spectralFreezeWorkerServiceRequested()){
+         aion::EngineView view{};
+         for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+         serviceDroneFreezeLocked();
+     }}
     serviceWavExport();
 }
 void AionProcessor::invalidateDeviceClock() noexcept {
@@ -8028,6 +8070,9 @@ void AionProcessor::releaseResources(){
 }
 void AionProcessor::prepareToPlay(double rate, int) {
     preparedGeneration.store(0,std::memory_order_release);
+    droneFreezeWorkerStopping.store(true,std::memory_order_release);
+    droneFreezeWorker.removeAllJobs(true,-1);
+    droneFreezeWorkerQueued.store(false,std::memory_order_release);
     // Prepare may run on a host/device thread. Retire chooser tokens atomically
     // and hand all save/take cleanup to the message owner timer; touching
     // message-owned vectors/temporary files here would race an active save.
@@ -8093,6 +8138,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // live replacement is retired with it instead of committing into the new
      // generation. Deferred restore work belongs to the old ring/graph generation too.
      discardDroneFxReplacements();
+     prepareDroneFreezeForPrepareLocked(rate);
      (void)engine.configureMixer(mixerSettings);
      // A reconfigure retires preparation/admission with the old generation. An
      // open chooser stays message-owned and its completion will fail the
@@ -8123,6 +8169,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
     deviceClockEpoch=deviceClockOwner?deviceClockOwner->advance():0;
     activeDeviceClockEpoch.store(deviceClockEpoch,std::memory_order_release);
     preparedGeneration.store(engine.generation(),std::memory_order_release);
+    droneFreezeWorkerStopping.store(false,std::memory_order_release);
     // JUCE permits scheduling this existing Timer from a host prepare thread.
     // Only its message callback touches owners; no timer scheduling in processBlock.
     startTimer(25);
@@ -8458,7 +8505,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             const auto samplerChainRevision=samplerSession.chainRevision;
             discardDroneFxReplacements();
             reconcileRestoredDroneEffects(restoredDrones);
-            droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);publishDroneSettings();
+            droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);assignDroneParamRevisions(droneSession,droneParamRevision);afterDroneSessionRestoreLocked();
             samplerSession=restoredSamplers;samplerPickerRestoreEpoch.fetch_add(1,std::memory_order_release);requestSamplerRetireLocked();publishSamplerControls();restoreSamplerFx(samplerChainRevision);
             engine.stopTracker();
             const auto nextTrackerEpoch=trackerSession.contentEpoch+1;
@@ -8548,7 +8595,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
-    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList"||action=="export";
+    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"||action=="userPresetList"||action=="export"||action=="freezeStatus";
     if(operation=="sampler")return action=="get"||action=="status";
     if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status"||action=="save";
     if(operation=="mixer")return action=="presets";
@@ -8686,6 +8733,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     aion::WaveformEvent waveform{};
     while(engine.popWaveform(waveform))waveformCache[waveform.track]=waveform;
     aion::LiveInputEvent live{};while(engine.popLiveInput(live))latestLiveInput=live;
+    {std::lock_guard freezeGuard(midiSettingsMutex);serviceDroneFreezeLocked();}
     if (operation == "hello" || operation == "snapshot") {
         result->setProperty("ok", true); result->setProperty("stage", "native-loop-preview");
         result->setProperty("legacyAudioEnabled", false);
@@ -11107,7 +11155,493 @@ void AionProcessor::publishDroneSettings() {
     for(unsigned id=0;id<aion::droneCapacity;++id)
         if(id<droneSession.count)settings[id]=droneSession.drones[id].render;
     settings.soloId=droneSession.soloId;
+    settings.freeze.valid=droneFreezeFenceValid;
+    settings.freeze.detached=droneFreezeFenceDetached;
+    settings.freeze.serial=droneFreezeFenceSerial;
+    settings.freeze.source=droneFreezeFenceIdentity;
     engine.publishDroneSettings(settings);
+}
+
+bool AionProcessor::computeDroneFreezeSourceIdentity(unsigned kind,unsigned track,
+    aion::DroneSpectralFreeze::SourceIdentity& out) {
+    if(engine.generation()==0||preparedGeneration.load(std::memory_order_acquire)!=engine.generation())return false;
+    const double rate=engine.sampleRate();
+    if(!std::isfinite(rate)||rate<8000.0||rate>192000.0)return false;
+    out=aion::DroneSpectralFreeze::SourceIdentity{};
+    out.source=kind==1?aion::DroneSpectralFreeze::SourceKind::sampler
+                     :aion::DroneSpectralFreeze::SourceKind::loop;
+    out.track=track;
+    out.projectEpoch=droneFreezeProjectEpoch;
+    out.sampleRate=rate;
+    if(kind==0){
+        if(track>=aion::LoopBank::trackCount)return false;
+        if(latest.generation!=engine.generation()||std::abs(latest.sampleRate-rate)>1e-6)return false;
+        out.revision=latest.tracks[track].waveformId;
+        out.clearEpoch=latest.tracks[track].clearEpoch;
+        return true;
+    }
+    if(kind==1){
+        if(track>=aion::samplerCapacity)return false;
+        out.revision=engine.samplerBank().adoptedClipId(track);
+        out.clearEpoch=0;
+        return true;
+    }
+    return false;
+}
+
+void AionProcessor::cancelDroneFreezePendingLocked() {
+    droneFreezePending.reset();
+}
+
+void AionProcessor::refreshDroneFreezeFenceLocked() {
+    if(droneFreezeRestoreAwaitingPrepare)return;
+    if(!droneFreezePending&&!droneSession.freeze.active)return;
+    if(droneFreezePending){
+        if(droneFreezePending->restore)return;
+        aion::DroneSpectralFreeze::SourceIdentity actual;
+        if(computeDroneFreezeSourceIdentity(droneFreezePending->desired.sourceKind,
+                droneFreezePending->desired.sourceTrack,actual)){
+            if(!(actual==droneFreezePending->identity)){
+                droneFreezeError="Freeze source changed; capture rejected";
+                droneFreezePending.reset();
+            }else return;
+        }else return;
+    }
+    unsigned kind=droneSession.freeze.sourceKind,track=droneSession.freeze.sourceTrack;
+    if(kind>1||(kind==0&&track>=aion::LoopBank::trackCount)
+        ||(kind==1&&track>=aion::samplerCapacity)){kind=0;track=0;}
+    aion::DroneSpectralFreeze::SourceIdentity identity;
+    if(!computeDroneFreezeSourceIdentity(kind,track,identity))return;
+    if(!droneFreezeFenceValid||!(droneFreezeFenceIdentity==identity)){
+        droneFreezeFenceIdentity=identity;
+        droneFreezeFenceValid=true;
+        droneFreezeFenceDetached=false;
+        ++droneFreezeFenceSerial;
+        if(!droneFreezeFenceSerial)++droneFreezeFenceSerial;
+        publishDroneSettings();
+    }
+}
+
+void AionProcessor::kickDroneFreezeWorker() {
+    if(droneFreezeWorkerStopping.load(std::memory_order_acquire))return;
+    if(droneFreezeManualWorkerForTest.load(std::memory_order_acquire))return;
+    if(droneFreezeWorkerQueued.exchange(true,std::memory_order_acq_rel))return;
+    try {
+        droneFreezeWorker.addJob([this]{runDroneFreezeWorkerJob();});
+    }catch(...){
+        droneFreezeWorkerQueued.store(false,std::memory_order_release);
+    }
+}
+
+void AionProcessor::runDroneFreezeWorkerJob() {
+    for(;;){
+        engine.droneBank().takeSpectralFreezeWorkerService();
+        for(unsigned n=0;n<32;++n)
+            if(!engine.droneBank().serviceSpectralFreezeWorkerOnce())break;
+        if(!engine.droneBank().spectralFreezeWorkerServiceRequested())break;
+    }
+    droneFreezeWorkerQueued.store(false,std::memory_order_release);
+}
+
+void AionProcessor::scheduleDroneFreezeRestoreLocked() {
+    auto& model=droneSession.freeze;
+    if(!model.active){
+        droneFreezeRestoreAwaitingPrepare=false;
+        return;
+    }
+    const bool validPcm=model.left.size()==aion::DroneSpectralFreeze::frames
+        &&(model.mono?model.right.empty():model.right.size()==aion::DroneSpectralFreeze::frames);
+    const bool validPitch=aion::validSpectralPitchMap(aion::SpectralPitchMap{
+        model.originalPitch,model.scale,model.midiNote});
+    const bool validSource=(model.sourceKind==0&&model.sourceTrack<aion::LoopBank::trackCount)
+        ||(model.sourceKind==1&&model.sourceTrack<aion::samplerCapacity);
+    const double rate=engine.sampleRate();
+    if(!validPcm||!validPitch||!validSource||!std::isfinite(rate)
+        ||rate<8000.0||rate>192000.0||model.morphMs>4000){
+        model.active=false;
+        droneFreezeError="Restored freeze capture is not supported by this audio configuration";
+        droneFreezeRestoreAwaitingPrepare=false;
+        return;
+    }
+    auto pending=std::make_unique<PendingDroneFreeze>();
+    pending->restore=true;
+    pending->identity.source=model.sourceKind==1?aion::DroneSpectralFreeze::SourceKind::sampler
+        :aion::DroneSpectralFreeze::SourceKind::loop;
+    pending->identity.track=model.sourceTrack;
+    pending->identity.revision=model.sourceRevision;
+    pending->identity.clearEpoch=model.sourceClearEpoch;
+    pending->identity.projectEpoch=droneFreezeProjectEpoch;
+    pending->identity.sampleRate=rate;
+    pending->control.pitch.originalPitch=model.originalPitch;
+    pending->control.pitch.scale=model.scale;
+    pending->control.pitch.midiNote=model.midiNote;
+    pending->control.morphMs=model.morphMs;
+    pending->desired=model;
+    droneFreezeFenceIdentity=pending->identity;
+    droneFreezeFenceValid=true;
+    droneFreezeFenceDetached=true;
+    ++droneFreezeFenceSerial;
+    if(!droneFreezeFenceSerial)++droneFreezeFenceSerial;
+    pending->fenceSerial=droneFreezeFenceSerial;
+    droneFreezePending=std::move(pending);
+    droneFreezeRestoreAwaitingPrepare=false;
+    droneFreezeError.clear();
+    publishDroneSettings();
+    if(!isTimerRunning())startTimer(25);
+}
+
+void AionProcessor::afterDroneSessionRestoreLocked() {
+    droneFreezePending.reset();
+    droneFreezeError.clear();
+    droneFreezeRestoreAwaitingPrepare=false;
+    ++droneFreezeProjectEpoch;
+    if(!droneFreezeProjectEpoch)++droneFreezeProjectEpoch;
+    engine.droneBank().requestSpectralFreezeClear();
+    droneFreezeFenceValid=false;
+    droneFreezeFenceDetached=false;
+    droneFreezeFenceIdentity={};
+    auto& model=droneSession.freeze;
+    const bool validPcm=model.left.size()==aion::DroneSpectralFreeze::frames
+        &&(model.mono?model.right.empty():model.right.size()==aion::DroneSpectralFreeze::frames);
+    const bool validSource=(model.sourceKind==0&&model.sourceTrack<aion::LoopBank::trackCount)
+        ||(model.sourceKind==1&&model.sourceTrack<aion::samplerCapacity);
+    const bool validPitch=aion::validSpectralPitchMap(aion::SpectralPitchMap{
+        model.originalPitch,model.scale,model.midiNote});
+    if(model.active&&(!validPcm||!validSource||!validPitch
+        ||!std::isfinite(model.captureRate)||model.captureRate<8000.0||model.captureRate>192000.0
+        ||model.morphMs>4000))model.active=false;
+    if(model.active){
+        const bool prepared=engine.generation()!=0
+            &&preparedGeneration.load(std::memory_order_acquire)==engine.generation();
+        if(prepared&&std::abs(engine.sampleRate()-model.captureRate)<=1e-6){
+            scheduleDroneFreezeRestoreLocked();
+        }else{
+            droneFreezeRestoreAwaitingPrepare=true;
+            publishDroneSettings();
+        }
+    }else{
+        publishDroneSettings();
+    }
+    if((droneFreezePending||model.active)&&!isTimerRunning())startTimer(25);
+}
+
+void AionProcessor::prepareDroneFreezeForPrepareLocked(double sampleRate) {
+    if(droneFreezePending){
+        if(droneFreezePending->restore){
+            droneSession.freeze=std::move(droneFreezePending->desired);
+            droneFreezeRestoreAwaitingPrepare=true;
+        }
+        droneFreezePending.reset();
+    }
+    ++droneFreezeProjectEpoch;
+    if(!droneFreezeProjectEpoch)++droneFreezeProjectEpoch;
+    droneFreezeFenceValid=false;
+    droneFreezeFenceDetached=false;
+    droneFreezeFenceIdentity={};
+    auto& model=droneSession.freeze;
+    const bool wasRestore=droneFreezeRestoreAwaitingPrepare;
+    droneFreezeRestoreAwaitingPrepare=false;
+    if(model.active){
+        const bool validPcm=model.left.size()==aion::DroneSpectralFreeze::frames
+            &&(model.mono?model.right.empty():model.right.size()==aion::DroneSpectralFreeze::frames);
+        const bool rateMatches=std::isfinite(model.captureRate)
+            &&std::abs(model.captureRate-sampleRate)<=1e-6;
+        if(wasRestore&&validPcm&&rateMatches){
+            scheduleDroneFreezeRestoreLocked();
+        }else{
+            model.active=false;
+            droneFreezeError=wasRestore&&!rateMatches
+                ?"Freeze restore stopped: sample rate changed"
+                :"Freeze stopped: audio configuration changed";
+            if(!rateMatches){model.left.clear();model.right.clear();model.mono=false;}
+        }
+    }
+    refreshDroneFreezeFenceLocked();
+    publishDroneSettings();
+    if((droneFreezePending||model.active)&&!isTimerRunning())startTimer(25);
+}
+
+bool AionProcessor::startDroneFreezeLocked(const juce::var& request,juce::DynamicObject& result) {
+    const auto reject=[&](const char* message){result.setProperty("error",message);return false;};
+    if(engine.generation()==0||preparedGeneration.load(std::memory_order_acquire)!=engine.generation())
+        return reject("Audio is not ready for spectral freeze");
+    const auto sourceValue=request.getProperty("source",{});
+    if(!sourceValue.isString())return reject("Expected freeze source 'loop' or 'sampler'");
+    const auto sourceText=sourceValue.toString();
+    unsigned kind=0;
+    if(sourceText=="loop")kind=0;
+    else if(sourceText=="sampler")kind=1;
+    else return reject("Expected freeze source 'loop' or 'sampler'");
+    double trackNumber=0;
+    if(!droneInteger(request.getProperty("sourceTrack",{}),trackNumber)||trackNumber<0
+        ||(kind==0?trackNumber>=aion::LoopBank::trackCount:trackNumber>=aion::samplerCapacity))
+        return reject("Freeze source track is outside the inventory");
+    const auto sourceTrack=static_cast<unsigned>(trackNumber);
+    double regionNumber=0;
+    if(!droneInteger(request.getProperty("regionStart",0),regionNumber)||regionNumber<0
+        ||regionNumber>static_cast<double>(0xffffffffu-aion::DroneSpectralFreeze::frames))
+        return reject("Invalid freeze region start");
+    const auto regionStart=static_cast<std::uint64_t>(regionNumber);
+    bool originalPitch=true;
+    const auto originalValue=request.getProperty("originalPitch",{});
+    if(!originalValue.isVoid()&&!droneBoolean(originalValue,originalPitch))
+        return reject("Expected originalPitch boolean");
+    unsigned scale=0;
+    const auto scaleValue=request.getProperty("scale",{});
+    if(!scaleValue.isVoid()){
+        double n=0;
+        if(!droneInteger(scaleValue,n)||n<0||n>=static_cast<double>(aion::droneScaleTableCount))
+            return reject("Freeze scale is outside the tuning table");
+        scale=static_cast<unsigned>(n);
+    }
+    double midiNote=60.0;
+    const auto midiValue=request.getProperty("midiNote",{});
+    if(!midiValue.isVoid()&&(!droneNumber(midiValue,midiNote)||midiNote<0.0||midiNote>127.0))
+        return reject("Invalid freeze midiNote");
+    double morphNumber=0;
+    if(!droneInteger(request.getProperty("morphMs",0),morphNumber)||morphNumber<0||morphNumber>4000)
+        return reject("Invalid freeze morph duration");
+    const auto morphMs=static_cast<unsigned>(morphNumber);
+    aion::DroneSpectralFreeze::CaptureControl control{};
+    control.pitch.originalPitch=originalPitch;
+    control.pitch.scale=scale;
+    control.pitch.midiNote=midiNote;
+    control.morphMs=morphMs;
+    if(!aion::validSpectralPitchMap(control.pitch))return reject("Invalid freeze pitch map");
+    aion::DroneSpectralFreeze::SourceIdentity identity;
+    if(!computeDroneFreezeSourceIdentity(kind,sourceTrack,identity))
+        return reject("Audio state is not ready for spectral freeze");
+    if(!identity.revision)return reject("Freeze source is empty");
+    DroneFreezeModel desired{};
+    desired.active=true;
+    desired.originalPitch=originalPitch;
+    desired.scale=scale;
+    desired.midiNote=midiNote;
+    desired.morphMs=morphMs;
+    desired.sourceKind=kind;
+    desired.sourceTrack=sourceTrack;
+    desired.regionStart=regionStart;
+    desired.sourceRevision=identity.revision;
+    desired.sourceClearEpoch=identity.clearEpoch;
+    desired.captureRate=identity.sampleRate;
+    bool loopCapture=false;
+    if(kind==0){
+        const auto& view=latest.tracks[sourceTrack];
+        if(view.waveformId==0)return reject("Freeze source loop is empty");
+        if(view.state!=aion::LoopState::stopped&&view.state!=aion::LoopState::playing
+            &&view.state!=aion::LoopState::stopping)
+            return reject("Freeze source loop is busy");
+        if(view.length==0||static_cast<std::uint64_t>(view.length)
+            <regionStart+aion::DroneSpectralFreeze::frames)
+            return reject("Freeze region is outside the source loop");
+        loopCapture=true;
+    }else{
+        auto& bank=engine.samplerBank();
+        const auto adopted=bank.adoptedClipId(sourceTrack);
+        if(!adopted)return reject("Freeze source sampler has no adopted clip");
+        std::uint32_t frames=0;
+        double clipRate=0;
+        std::uint64_t infoClipId=0;
+        if(!bank.adoptedClipInfo(sourceTrack,frames,clipRate,infoClipId)
+            ||infoClipId!=adopted
+            ||static_cast<std::uint64_t>(frames)<regionStart+aion::DroneSpectralFreeze::frames)
+            return reject("Freeze region is outside the source sampler clip");
+        if(std::abs(clipRate-identity.sampleRate)>1e-6)
+            return reject("Freeze source sampler rate does not match audio");
+        bool mono=false;
+        std::vector<float> left,right;
+        if(!bank.copyAdoptedRegion(sourceTrack,identity.revision,regionStart,
+                aion::DroneSpectralFreeze::frames,left,right,mono,clipRate)
+            ||std::abs(clipRate-identity.sampleRate)>1e-6)
+            return reject("Freeze source sampler region could not be copied");
+        desired.mono=mono;
+        desired.left=std::move(left);
+        desired.right=std::move(right);
+        if(desired.left.size()!=aion::DroneSpectralFreeze::frames
+            ||(!desired.mono&&desired.right.size()!=aion::DroneSpectralFreeze::frames))
+            return reject("Invalid freeze capture size");
+    }
+    auto pending=std::make_unique<PendingDroneFreeze>();
+    pending->identity=identity;
+    pending->control=control;
+    pending->desired=std::move(desired);
+    if(loopCapture){
+        const auto requestId=++droneFreezeRequestCounter;
+        if(!requestId||requestId>static_cast<std::uint64_t>(0xffffffffu))
+            return reject("Freeze capture request IDs are exhausted");
+        if(!engine.requestLoopFreezeRegion(static_cast<std::uint32_t>(requestId),sourceTrack,
+                identity.revision,identity.clearEpoch,regionStart,aion::DroneSpectralFreeze::frames))
+            return reject("A loop freeze capture is already in progress");
+        pending->waitingLoopResult=true;
+        pending->loopRequestId=static_cast<std::uint32_t>(requestId);
+    }
+    droneFreezeFenceIdentity=identity;
+    droneFreezeFenceValid=true;
+    droneFreezeFenceDetached=false;
+    ++droneFreezeFenceSerial;
+    if(!droneFreezeFenceSerial)++droneFreezeFenceSerial;
+    pending->fenceSerial=droneFreezeFenceSerial;
+    droneFreezePending=std::move(pending);
+    droneFreezeError.clear();
+    publishDroneSettings();
+    if(!isTimerRunning())startTimer(25);
+    result.setProperty("queued",true);
+    result.setProperty("pending",true);
+    result.setProperty("source",sourceText);
+    result.setProperty("sourceTrack",static_cast<int>(sourceTrack));
+    result.setProperty("regionStart",static_cast<juce::int64>(regionStart));
+    result.setProperty("originalPitch",originalPitch);
+    result.setProperty("scale",static_cast<int>(scale));
+    result.setProperty("midiNote",midiNote);
+    result.setProperty("morphMs",static_cast<int>(morphMs));
+    return true;
+}
+
+bool AionProcessor::stopDroneFreezeLocked(juce::DynamicObject& result,bool clearModel) {
+    engine.droneBank().requestSpectralFreezeClear();
+    droneFreezePending.reset();
+    droneFreezeRestoreAwaitingPrepare=false;
+    droneFreezeError.clear();
+    droneFreezeFenceDetached=false;
+    if(clearModel){
+        droneSession.freeze=DroneFreezeModel{};
+        droneFreezeFenceValid=false;
+        droneFreezeFenceIdentity={};
+        refreshDroneFreezeFenceLocked();
+        publishDroneSettings();
+    }else{
+        droneSession.freeze.active=false;
+    }
+    result.setProperty("active",false);
+    result.setProperty("pending",false);
+    if(!isTimerRunning())startTimer(25);
+    return true;
+}
+
+void AionProcessor::serviceDroneFreezeLocked() {
+    auto& bank=engine.droneBank();
+    // Terminal outcomes are matched strictly to the pending pin token. Earlier
+    // captures that were superseded, stopped, cleared or failed can keep
+    // settling asynchronously without disturbing the current pending capture.
+    const auto drainOutcomes=[&]{
+        aion::DroneBank::SpectralFreezeOutcome outcome{};
+        while(bank.popSpectralFreezeOutcome(outcome)){
+            if(!droneFreezePending||droneFreezePending->fenceSerial!=outcome.token)continue;
+            auto& pending=*droneFreezePending;
+            if(outcome.kind==aion::DroneBank::SpectralFreezeOutcomeKind::installed){
+                droneSession.freeze=std::move(pending.desired);
+                droneSession.freeze.active=true;
+                droneFreezeError.clear();
+                droneFreezePending.reset();
+            }else{
+                droneFreezeError=outcome.kind==aion::DroneBank::SpectralFreezeOutcomeKind::failed
+                    ?"Freeze preparation failed (silent or unsupported capture)"
+                    :"Freeze capture was rejected (stale source or full queue)";
+                if(pending.restore)droneSession.freeze.active=false;
+                droneFreezePending.reset();
+            }
+        }
+    };
+    aion::LoopBank::FreezeRegionResult loopResult;
+    while(engine.popLoopFreezeRegion(loopResult)){
+        if(droneFreezePending&&droneFreezePending->waitingLoopResult
+            &&droneFreezePending->loopRequestId==loopResult.requestId){
+            auto& pending=*droneFreezePending;
+            pending.waitingLoopResult=false;
+            if(loopResult.status!=aion::LoopBank::FreezeRegionStatus::accepted){
+                switch(loopResult.status){
+                    case aion::LoopBank::FreezeRegionStatus::stale:
+                        droneFreezeError="Freeze loop source changed; capture rejected";break;
+                    case aion::LoopBank::FreezeRegionStatus::empty:
+                        droneFreezeError="Freeze loop source is empty";break;
+                    case aion::LoopBank::FreezeRegionStatus::busy:
+                        droneFreezeError="Freeze loop source is busy";break;
+                    case aion::LoopBank::FreezeRegionStatus::outOfMemory:
+                        droneFreezeError="Freeze loop capture ran out of memory";break;
+                    case aion::LoopBank::FreezeRegionStatus::cancelled:
+                        droneFreezeError="Freeze loop capture was cancelled";break;
+                    default:
+                        droneFreezeError="Freeze loop region is invalid";break;
+                }
+                droneFreezePending.reset();
+            }else if(loopResult.generation!=engine.generation()
+                ||loopResult.track!=pending.desired.sourceTrack
+                ||loopResult.waveformId!=pending.identity.revision
+                ||loopResult.clearEpoch!=pending.identity.clearEpoch
+                ||loopResult.frames!=aion::DroneSpectralFreeze::frames
+                ||loopResult.left.size()!=aion::DroneSpectralFreeze::frames
+                ||(loopResult.sourceChannels>1
+                    &&loopResult.right.size()!=aion::DroneSpectralFreeze::frames)){
+                droneFreezeError="Freeze loop capture changed before completion";
+                droneFreezePending.reset();
+            }else{
+                pending.desired.left=std::move(loopResult.left);
+                pending.desired.mono=loopResult.sourceChannels<=1;
+                if(pending.desired.mono)pending.desired.right.clear();
+                else pending.desired.right=std::move(loopResult.right);
+            }
+        }
+    }
+    drainOutcomes();
+    refreshDroneFreezeFenceLocked();
+    if(droneFreezePending){
+        auto& pending=*droneFreezePending;
+        if(!pending.pinQueued){
+            const bool dataReady=pending.desired.left.size()==aion::DroneSpectralFreeze::frames
+                &&(pending.desired.mono?pending.desired.right.empty()
+                    :pending.desired.right.size()==aion::DroneSpectralFreeze::frames);
+            if(!pending.waitingLoopResult&&dataReady
+                &&bank.spectralFreezeFenceApplied()==pending.fenceSerial){
+                const std::span<const float> left(pending.desired.left.data(),pending.desired.left.size());
+                std::span<const float> right;
+                if(!pending.desired.mono)
+                    right=std::span<const float>(pending.desired.right.data(),pending.desired.right.size());
+                if(!bank.pinSpectralFreeze(pending.identity,pending.desired.regionStart,
+                        left,right,pending.control,pending.fenceSerial)){
+                    droneFreezeError="Freeze capture could not be queued";
+                    if(pending.restore)droneSession.freeze.active=false;
+                    droneFreezePending.reset();
+                }else{
+                    pending.pinQueued=true;
+                    if(droneFreezeAfterPinHookForTest){
+                        auto hook=std::move(droneFreezeAfterPinHookForTest);
+                        droneFreezeAfterPinHookForTest=nullptr;
+                        hook();
+                    }
+                    drainOutcomes();
+                }
+            }
+        }
+    }
+    if(droneFreezePending
+        &&bank.spectralFreezeOutcomeLostToken()==droneFreezePending->fenceSerial){
+        droneFreezeError="Freeze capture outcome was lost";
+        if(droneFreezePending->restore)droneSession.freeze.active=false;
+        droneFreezePending.reset();
+    }
+    if(bank.spectralFreezeWorkerServiceRequested())kickDroneFreezeWorker();
+    if((droneFreezePending||droneSession.freeze.active||bank.spectralFreezeActive()
+        ||bank.spectralFreezePending()||bank.spectralFreezeFading())&&!isTimerRunning())
+        startTimer(25);
+}
+
+void AionProcessor::droneFreezeStatusValue(juce::DynamicObject& result) {
+    auto& bank=engine.droneBank();
+    result.setProperty("modelActive",droneSession.freeze.active);
+    result.setProperty("active",bank.spectralFreezeActive());
+    result.setProperty("pending",droneFreezePending!=nullptr||bank.spectralFreezePending());
+    result.setProperty("fading",bank.spectralFreezeFading());
+    result.setProperty("morphing",bank.spectralFreezeMorphing());
+    result.setProperty("morphRemaining",static_cast<int>(bank.spectralFreezeMorphRemaining()));
+    result.setProperty("failed",bank.spectralFreezeFailed());
+    result.setProperty("installations",static_cast<juce::int64>(bank.spectralFreezeInstallations()));
+    result.setProperty("adoptedFrame",static_cast<juce::int64>(bank.spectralFreezeAdoptedFrame()));
+    result.setProperty("rejected",static_cast<juce::int64>(bank.spectralFreezeRejectedTotal()));
+    result.setProperty("failedCount",static_cast<juce::int64>(bank.spectralFreezeFailedTotal()));
+    result.setProperty("fenceSerial",static_cast<juce::int64>(droneFreezeFenceSerial));
+    result.setProperty("fenceApplied",static_cast<juce::int64>(bank.spectralFreezeFenceApplied()));
+    result.setProperty("error",droneFreezeError);
+    result.setProperty("closed",false);
 }
 
 void AionProcessor::serviceDroneFxReplacements() {
@@ -11217,6 +11751,7 @@ void AionProcessor::discardDroneFxReplacements() {
 void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
     serviceDroneFxReplacements();
+    serviceDroneFreezeLocked();
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
     result.setProperty("droneSoloId",droneSession.soloId);
     result.setProperty("dronePresets",droneFactoryPresetCatalogValue());
@@ -11257,6 +11792,20 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("reverbPending",pendingDroneFx[id].active&&pendingDroneFx[id].waitingReverb);
         entry->setProperty("midiEnabled",model.midiEnabled);
         entry->setProperty("solo",droneSession.soloId==static_cast<int>(id));
+        if(id==0){
+            auto* freeze=new juce::DynamicObject();
+            const auto& f=droneSession.freeze;
+            freeze->setProperty("active",f.active);
+            freeze->setProperty("originalPitch",f.originalPitch);
+            freeze->setProperty("scale",static_cast<int>(f.scale));
+            freeze->setProperty("midiNote",f.midiNote);
+            freeze->setProperty("morphMs",static_cast<int>(f.morphMs));
+            freeze->setProperty("source",f.sourceKind==1?"sampler":"loop");
+            freeze->setProperty("sourceTrack",static_cast<int>(f.sourceTrack));
+            freeze->setProperty("regionStart",static_cast<juce::int64>(f.regionStart));
+            freeze->setProperty("mono",f.mono);
+            entry->setProperty("freeze",juce::var(freeze));
+        }
         auto* params=new juce::DynamicObject();
         for(unsigned p=0;p<aion::droneParamCount;++p)
             params->setProperty(droneParamNames[p],droneParamValue(settings,p));
@@ -11270,11 +11819,25 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     }
     result.setProperty("drones",list);
     result.setProperty("droneParamRevisions",paramRevisions);
+    {
+        auto* status=new juce::DynamicObject();
+        droneFreezeStatusValue(*status);
+        result.setProperty("droneFreezeStatus",juce::var(status));
+    }
 }
 
 bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& result) {
     const auto action=request.getProperty("action","get").toString();
     if(action=="get"||action=="status"){droneSnapshot(result);return true;}
+    if(action=="freezeStatus"){
+        std::lock_guard guard(midiSettingsMutex);
+        serviceDroneFxReplacements();
+        serviceDroneFreezeLocked();
+        auto* status=new juce::DynamicObject();
+        droneFreezeStatusValue(*status);
+        result.setProperty("droneFreezeStatus",juce::var(status));
+        return true;
+    }
     const auto validateCommandFence=[&]()->bool {
         const auto generation=request.getProperty("generation",{});
         if(!(generation.isInt()||generation.isInt64())
@@ -11338,6 +11901,18 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         auto job=std::make_shared<DroneExportJob>();
         job->frames=static_cast<std::uint64_t>(std::llround(frameCount));
         job->sampleRate=latest.sampleRate;job->generation=engine.generation();job->droneId=exportId;
+        if(id==0&&droneSession.freeze.active
+            &&droneSession.freeze.left.size()==aion::DroneSpectralFreeze::frames
+            &&(droneSession.freeze.mono?droneSession.freeze.right.empty()
+                :droneSession.freeze.right.size()==aion::DroneSpectralFreeze::frames)){
+            job->freeze=true;
+            job->freezeControl.pitch.originalPitch=droneSession.freeze.originalPitch;
+            job->freezeControl.pitch.scale=droneSession.freeze.scale;
+            job->freezeControl.pitch.midiNote=droneSession.freeze.midiNote;
+            job->freezeControl.morphMs=droneSession.freeze.morphMs;
+            job->freezeLeft=droneSession.freeze.left;
+            job->freezeRight=droneSession.freeze.right;
+        }
         const auto source=droneSession.drones[id].render;
         auto cancel=std::make_shared<std::atomic<bool>>(false);
         ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;
@@ -11412,10 +11987,20 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         // Clear All is the FX authority: drop unfinished D/B replacements first so
         // a late adoption cannot republish cleared chain settings.
         if(action=="clearAll"){discardDroneFxReplacements();droneSession.soloId=-1;}
+        engine.droneBank().requestSpectralFreezeClear();
+        droneFreezePending.reset();
+        droneFreezeRestoreAwaitingPrepare=false;
+        droneFreezeError.clear();
+        if(action=="clearAll"){
+            droneSession.freeze=DroneFreezeModel{};
+            droneFreezeFenceValid=false;
+            droneFreezeFenceIdentity={};
+        }else droneSession.freeze.active=false;
         for(unsigned i=0;i<droneSession.count;++i){
             if(action=="stopAll"){droneSession.drones[i].render.playing=false;++droneSession.drones[i].render.stopEpoch;}
             else aion::droneClear(droneSession.drones[i].render,++droneSession.editEpoch);
         }
+        if(action=="clearAll")refreshDroneFreezeFenceLocked();
         publishDroneSettings();return true;
     }
     if(requestedId<0||requestedId>=static_cast<int>(droneSession.count)){
@@ -11424,6 +12009,12 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     const auto id=static_cast<unsigned>(requestedId);
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
+    if(action=="freezeStart"||action=="freezeStop"||action=="freezeClear"){
+        if(!validateCommandFence())return false;
+        if(id!=0){result.setProperty("error","Spectral freeze is available on DroneId 0 only");return false;}
+        if(action=="freezeStart")return startDroneFreezeLocked(request,result);
+        return stopDroneFreezeLocked(result,action=="freezeClear");
+    }
     if((action=="synthPreset"||action=="synthPresetClear"||action=="userPresetSave"||action=="userPresetApply"||action=="solo")
         &&!validateCommandFence())return false;
     if(action=="solo"){
@@ -12604,10 +13195,105 @@ bool AionProcessor::readTracker(const juce::ValueTree& state,TrackerSession& res
     restored=std::move(next);
     return true;
 }
+void AionProcessor::saveDroneFreeze(juce::ValueTree& drone,const DroneFreezeModel& model) {
+    juce::ValueTree freeze("Freeze");
+    freeze.setProperty("version",1,nullptr);
+    freeze.setProperty("active",model.active,nullptr);
+    freeze.setProperty("originalPitch",model.originalPitch,nullptr);
+    freeze.setProperty("scale",static_cast<int>(model.scale),nullptr);
+    freeze.setProperty("midiNote",model.midiNote,nullptr);
+    freeze.setProperty("morphMs",static_cast<int>(model.morphMs),nullptr);
+    freeze.setProperty("source",model.sourceKind==1?"sampler":"loop",nullptr);
+    freeze.setProperty("sourceTrack",static_cast<int>(model.sourceTrack),nullptr);
+    freeze.setProperty("regionStart",static_cast<juce::int64>(model.regionStart),nullptr);
+    freeze.setProperty("sourceRevision",static_cast<juce::int64>(model.sourceRevision),nullptr);
+    freeze.setProperty("sourceClearEpoch",static_cast<juce::int64>(model.sourceClearEpoch),nullptr);
+    freeze.setProperty("captureRate",model.captureRate,nullptr);
+    freeze.setProperty("mono",model.mono,nullptr);
+    const auto encode=[](const std::vector<float>& values)->juce::String{
+        if(values.empty())return {};
+        const std::span<const std::uint8_t> bytes(
+            reinterpret_cast<const std::uint8_t*>(values.data()),values.size()*sizeof(float));
+        const auto text=aion::encodeHostedStateBase64(bytes);
+        return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
+    };
+    if(model.left.size()==aion::DroneSpectralFreeze::frames){
+        freeze.setProperty("left",encode(model.left),nullptr);
+        if(!model.mono&&model.right.size()==aion::DroneSpectralFreeze::frames)
+            freeze.setProperty("right",encode(model.right),nullptr);
+    }
+    drone.appendChild(freeze,nullptr);
+}
+
+bool AionProcessor::readDroneFreeze(const juce::ValueTree& freeze,DroneFreezeModel& out) {
+    if(!freeze.hasType("Freeze"))return false;
+    double number=0;
+    if(!droneInteger(freeze.getProperty("version"),number)||number!=1)return false;
+    DroneFreezeModel next;
+    bool flag=false;
+    if(!droneBoolean(freeze.getProperty("active"),flag))return false;
+    next.active=flag;
+    if(!droneBoolean(freeze.getProperty("originalPitch"),flag))return false;
+    next.originalPitch=flag;
+    if(!droneInteger(freeze.getProperty("scale"),number)||number<0
+        ||number>=static_cast<double>(aion::droneScaleTableCount))return false;
+    next.scale=static_cast<unsigned>(number);
+    if(!droneNumber(freeze.getProperty("midiNote"),number)||number<0.0||number>127.0)return false;
+    next.midiNote=number;
+    if(!droneInteger(freeze.getProperty("morphMs"),number)||number<0||number>4000)return false;
+    next.morphMs=static_cast<unsigned>(number);
+    const auto sourceValue=freeze.getProperty("source");
+    if(!sourceValue.isString())return false;
+    if(sourceValue.toString()=="loop")next.sourceKind=0;
+    else if(sourceValue.toString()=="sampler")next.sourceKind=1;
+    else return false;
+    if(!droneInteger(freeze.getProperty("sourceTrack"),number)||number<0
+        ||(next.sourceKind==0?number>=aion::LoopBank::trackCount:number>=aion::samplerCapacity))
+        return false;
+    next.sourceTrack=static_cast<unsigned>(number);
+    if(!droneInteger(freeze.getProperty("regionStart"),number)||number<0
+        ||number>static_cast<double>(0xffffffffu-aion::DroneSpectralFreeze::frames))return false;
+    next.regionStart=static_cast<std::uint64_t>(number);
+    if(!droneInteger(freeze.getProperty("sourceRevision"),number)||number<0)return false;
+    next.sourceRevision=static_cast<std::uint64_t>(number);
+    if(!droneInteger(freeze.getProperty("sourceClearEpoch"),number)||number<0)return false;
+    next.sourceClearEpoch=static_cast<std::uint64_t>(number);
+    if(!droneNumber(freeze.getProperty("captureRate"),number)||number<8000.0||number>192000.0)
+        return false;
+    next.captureRate=number;
+    if(!droneBoolean(freeze.getProperty("mono"),flag))return false;
+    next.mono=flag;
+    const auto decodePcm=[&](const juce::var& value,std::vector<float>& target)->bool{
+        if(value.isVoid())return false;
+        const auto text=value.toString();
+        if(text.isEmpty())return false;
+        std::vector<std::uint8_t> bytes;
+        if(!aion::decodeHostedStateBase64(text.toStdString(),bytes,
+                aion::DroneSpectralFreeze::frames*sizeof(float)))return false;
+        if(bytes.size()!=aion::DroneSpectralFreeze::frames*sizeof(float))return false;
+        target.resize(aion::DroneSpectralFreeze::frames);
+        std::memcpy(target.data(),bytes.data(),bytes.size());
+        for(const float sample:target)
+            if(!std::isfinite(sample)||std::abs(sample)>16.0f)return false;
+        return true;
+    };
+    const auto leftValue=freeze.getProperty("left");
+    const auto rightValue=freeze.getProperty("right");
+    if(!leftValue.isVoid()){
+        if(!decodePcm(leftValue,next.left))return false;
+        if(!next.mono){
+            if(rightValue.isVoid()||!decodePcm(rightValue,next.right))return false;
+        }else if(!rightValue.isVoid()&&rightValue.toString().isNotEmpty())return false;
+    }else if(!rightValue.isVoid()&&rightValue.toString().isNotEmpty())return false;
+    if(next.active&&next.left.size()!=aion::DroneSpectralFreeze::frames)return false;
+    out=std::move(next);
+    return true;
+}
+
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
-    root.setProperty("version",3,nullptr);
+    root.setProperty("version",4,nullptr);
     root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
     root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
     for(unsigned id=0;id<droneSession.count;++id){
@@ -12630,6 +13316,7 @@ void AionProcessor::saveDrones(juce::ValueTree& state) {
         drone.setProperty("fxParams",model.fxParams.isVoid()?juce::String():juce::JSON::toString(model.fxParams,false),nullptr);
         drone.setProperty("activePresets",model.activePresets.isVoid()?juce::String():juce::JSON::toString(model.activePresets,false),nullptr);
         droneSaveChain(drone,model.render.fx);
+        if(id==0)saveDroneFreeze(drone,droneSession.freeze);
         root.appendChild(drone,nullptr);
     }
     root.appendChild(makeDroneSynthPresetLibraryTree(droneSession.synthPresets),nullptr);
@@ -12644,7 +13331,8 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     restored=DroneSession{};
     if(!root.isValid())return true; // Older state has no native drone bank.
     double version=0;
-    if(!droneInteger(root.getProperty("version"),version)||(version!=1&&version!=2&&version!=3))return false;
+    if(!droneInteger(root.getProperty("version"),version)
+        ||(version!=1&&version!=2&&version!=3&&version!=4))return false;
     double countNumber=0;
     if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
     const int count=static_cast<int>(countNumber);
@@ -12711,13 +13399,24 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
             if(parsed.isVoid())return false;
             if(juce::String(key)=="fxParams")model.fxParams=parsed;else model.activePresets=parsed;
         }
-        // Version 2 adds the native chain. Older version 1 entries simply keep
-        // the default (empty, bypass) chain; any present Chain must be exact.
+        // Version 2 adds the native chain; version 4 adds DroneId 0's bounded
+        // spectral freeze model. Older entries keep the default inactive freeze.
         const auto chain=drone.getChildWithName("Chain");
-        if(chain.isValid()){
-            if(drone.getNumChildren()!=1)return false;
-            if(!droneReadChain(chain,settings.fx))return false;
-        }else if(drone.getNumChildren()!=0)return false;
+        if(version<4){
+            if(chain.isValid()){
+                if(drone.getNumChildren()!=1)return false;
+                if(!droneReadChain(chain,settings.fx))return false;
+            }else if(drone.getNumChildren()!=0)return false;
+        }else{
+            if(!chain.isValid()||!droneReadChain(chain,settings.fx))return false;
+            const auto freezeNode=drone.getChildWithName("Freeze");
+            if(id==0){
+                if(!freezeNode.isValid()||drone.getNumChildren()!=2)return false;
+                if(!readDroneFreeze(freezeNode,next.freeze))return false;
+            }else{
+                if(freezeNode.isValid()||drone.getNumChildren()!=1)return false;
+            }
+        }
     }
     for(int id=0;id<count;++id)if(!seen[static_cast<unsigned>(id)])return false;
     restored=next;

@@ -989,6 +989,25 @@ def main(argv=None):
     drone_user_apply.add_argument('preset_id', type=int)
     drone_user_delete = drone_commands.add_parser('user-preset-delete', help='Delete a saved user drone synth preset')
     drone_user_delete.add_argument('preset_id', type=int)
+    drone_freeze = drone_commands.add_parser('freeze', help='Spectral freeze on DroneId 0: bounded loop/sampler capture start, stop, clear or status')
+    freeze_commands = drone_freeze.add_subparsers(dest='freeze_action', required=True)
+    freeze_start = freeze_commands.add_parser('start', help='Capture an immutable loop or sampler region and sustain it through DroneId 0')
+    freeze_start.add_argument('id', type=int)
+    freeze_start.add_argument('--source', choices=('loop', 'sampler'), required=True)
+    freeze_start.add_argument('--source-track', type=int, required=True)
+    freeze_start.add_argument('--region-start', type=int, default=0)
+    freeze_start.add_argument('--original-pitch', action='store_true', default=None)
+    freeze_start.add_argument('--scale', type=int, default=None)
+    freeze_start.add_argument('--midi-note', type=float, default=None)
+    freeze_start.add_argument('--morph-ms', type=int, default=0)
+    for freeze_name, freeze_help in (('stop', 'Stop spectral freeze playback but keep its selection'),
+                                     ('clear', 'Stop and clear spectral freeze selection and capture'),
+                                     ('status', 'Report spectral freeze model and audio status')):
+        freeze_entry = freeze_commands.add_parser(freeze_name, help=freeze_help)
+        if freeze_name != 'status':
+            freeze_entry.add_argument('id', type=int)
+        else:
+            freeze_entry.add_argument('id', nargs='?', type=int, default=0)
     input_audio = commands.add_parser('input', help='InputId 0 strip, input FX chain and input FX preset library')
     input_commands = input_audio.add_subparsers(dest='input_action', required=True)
     def input_parser(name, help_text, input_id=True):
@@ -1488,7 +1507,8 @@ def main(argv=None):
                           'dronePresets': status.get('dronePresets', []),
                           'droneUserPresets': status.get('droneUserPresets', []),
                           'droneUserPresetRevision': status.get('droneUserPresetRevision'),
-                          'droneParamRevisions': status.get('droneParamRevisions', [])}
+                          'droneParamRevisions': status.get('droneParamRevisions', []),
+                          'droneFreezeStatus': status.get('droneFreezeStatus', {})}
                 if args.id is not None:
                     if args.id < 0 or args.id >= len(result['drones']):
                         return {'ok': False, 'error': 'Drone id outside the current inventory'}
@@ -1514,6 +1534,45 @@ def main(argv=None):
                            'expiresAt': int(time.time() * 1000) + 4000}
                 if args.state is not None:
                     request['value'] = args.state == 'on'
+            elif args.drone_action == 'freeze':
+                drones = status.get('drones') or []
+                freeze_action = args.freeze_action
+                if freeze_action == 'status':
+                    result = {'ok': True, 'command': 'drone freeze status',
+                              'generation': status.get('generation'),
+                              'droneFreezeStatus': status.get('droneFreezeStatus', {})}
+                    if 0 <= args.id < len(drones):
+                        result['freeze'] = drones[args.id].get('freeze', {})
+                    else:
+                        return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                    return result
+                if args.id != 0:
+                    return {'ok': False, 'error': 'Spectral freeze is available on DroneId 0 only'}
+                if args.id < 0 or args.id >= len(drones):
+                    return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                request = {'operation': 'drone', 'id': args.id,
+                           'generation': status['generation'],
+                           'expiresAt': int(time.time() * 1000) + 4000}
+                if freeze_action == 'start':
+                    request.update(action='freezeStart', source=args.source,
+                                   sourceTrack=args.source_track,
+                                   regionStart=args.region_start,
+                                   morphMs=args.morph_ms)
+                    if (args.original_pitch is not None or args.scale is not None
+                            or args.midi_note is not None):
+                        original = args.original_pitch if args.original_pitch is not None \
+                            else (args.scale is None and args.midi_note is None)
+                        request['originalPitch'] = bool(original)
+                        if args.scale is not None:
+                            request['scale'] = args.scale
+                        if args.midi_note is not None:
+                            request['midiNote'] = args.midi_note
+                elif freeze_action == 'stop':
+                    request['action'] = 'freezeStop'
+                elif freeze_action == 'clear':
+                    request['action'] = 'freezeClear'
+                else:
+                    raise ValueError('Unknown freeze action')
             elif args.drone_action == 'user-preset-delete':
                 library_revision = status.get('droneUserPresetRevision')
                 if (not isinstance(library_revision, int) or isinstance(library_revision, bool)
@@ -2205,6 +2264,24 @@ def main(argv=None):
             time.sleep(.01)
         return dict(reply, ok=False, queued=False, exported=False,
                     error='REAPER export outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'drone' and getattr(args, 'drone_action', None) == 'freeze' \
+            and getattr(args, 'freeze_action', None) in ('start', 'stop', 'clear') and reply.get('ok'):
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if observed.get('ok') and observed.get('generation') == request.get('generation'):
+                state = observed.get('droneFreezeStatus') or {}
+                if not state.get('pending'):
+                    if state.get('error'):
+                        return dict(reply, ok=False, applied=False,
+                                    error=state.get('error'), droneFreezeStatus=state)
+                    if args.freeze_action == 'start':
+                        if state.get('active'):
+                            return dict(reply, queued=False, applied=True, droneFreezeStatus=state)
+                    elif not state.get('active'):
+                        return dict(reply, queued=False, applied=True, droneFreezeStatus=state)
+            time.sleep(.01)
+        return dict(reply, ok=False, error='Freeze outcome is unconfirmed; inspect status before retrying')
     if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'no_change':
         # Already the accepted registry: no audio transaction is required and the
         # requested publication is the current state.

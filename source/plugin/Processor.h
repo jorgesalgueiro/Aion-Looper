@@ -728,12 +728,71 @@ private:
         std::uint64_t frames=0;
         std::uint32_t generation=0;
         int droneId=-1;
+        bool freeze=false;
+        aion::DroneSpectralFreeze::CaptureControl freezeControl{};
+        std::vector<float> freezeLeft,freezeRight;
     };
     juce::ThreadPool droneExportWriter{1};
     std::shared_ptr<DroneExportJob> droneExportJob;
     std::shared_ptr<std::atomic<bool>> droneExportCancel;
     bool droneExportPreparing=false;
     juce::String exportDryPath,exportWetPath;
+    // Spectral freeze integration for DroneId 0: message-owned model/fence and
+    // one bounded pending handoff; audio renders it through the regular bus.
+    struct DroneFreezeModel {
+        bool active=false;
+        bool originalPitch=true;
+        unsigned scale=0;
+        double midiNote=60.0;
+        unsigned morphMs=0;
+        unsigned sourceKind=0; // 0 loop, 1 sampler
+        unsigned sourceTrack=0;
+        std::uint64_t regionStart=0;
+        std::uint64_t sourceRevision=0, sourceClearEpoch=0;
+        double captureRate=48000.0;
+        bool mono=false;
+        std::vector<float> left, right;
+        bool operator==(const DroneFreezeModel&) const = default;
+    };
+    struct PendingDroneFreeze {
+        bool restore=false;
+        bool waitingLoopResult=false;
+        bool pinQueued=false;
+        std::uint32_t loopRequestId=0;
+        std::uint64_t fenceSerial=0; // Also the exact pin outcome token.
+        aion::DroneSpectralFreeze::SourceIdentity identity{};
+        aion::DroneSpectralFreeze::CaptureControl control{};
+        DroneFreezeModel desired{};
+    };
+    std::unique_ptr<PendingDroneFreeze> droneFreezePending;
+    std::uint64_t droneFreezeFenceSerial=0;
+    std::uint64_t droneFreezeProjectEpoch=1;
+    bool droneFreezeFenceValid=false;
+    bool droneFreezeFenceDetached=false;
+    aion::DroneSpectralFreeze::SourceIdentity droneFreezeFenceIdentity{};
+    std::uint64_t droneFreezeRequestCounter=0;
+    juce::String droneFreezeError;
+    bool droneFreezeRestoreAwaitingPrepare=false;
+    juce::ThreadPool droneFreezeWorker{1};
+    std::atomic<bool> droneFreezeWorkerQueued{false};
+    std::atomic<bool> droneFreezeWorkerStopping{false};
+    std::atomic<bool> droneFreezeManualWorkerForTest{false};
+    std::function<void()> droneFreezeAfterPinHookForTest;
+    void serviceDroneFreezeLocked();
+    void refreshDroneFreezeFenceLocked();
+    bool computeDroneFreezeSourceIdentity(unsigned,unsigned,
+        aion::DroneSpectralFreeze::SourceIdentity&);
+    void kickDroneFreezeWorker();
+    void runDroneFreezeWorkerJob();
+    void cancelDroneFreezePendingLocked();
+    void scheduleDroneFreezeRestoreLocked();
+    void afterDroneSessionRestoreLocked();
+    void prepareDroneFreezeForPrepareLocked(double sampleRate);
+    bool startDroneFreezeLocked(const juce::var&,juce::DynamicObject&);
+    bool stopDroneFreezeLocked(juce::DynamicObject&,bool clearModel);
+    void droneFreezeStatusValue(juce::DynamicObject&);
+    static void saveDroneFreeze(juce::ValueTree&,const DroneFreezeModel&);
+    static bool readDroneFreeze(const juce::ValueTree&,DroneFreezeModel&);
     void serviceWavExport();
     void runDroneExportJob(std::shared_ptr<DroneExportJob>,aion::DroneRenderSettings,
                            unsigned,double,double,std::shared_ptr<std::atomic<bool>>);
@@ -1643,6 +1702,7 @@ public:
     };
     struct DroneSession {
         std::array<DroneModel,aion::droneCapacity> drones{};
+        DroneFreezeModel freeze{};
         unsigned count=aion::droneDefaultCount;
         // Transient exclusive drone solo id (reference DroneSynth.soloInstanceId);
         // -1 clears. Never saved: project/host restoration and page reload clear it.

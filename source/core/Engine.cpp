@@ -281,7 +281,27 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     const auto metroClock=loops.syncView();
     metronome.configure(static_cast<float>(metroClock.settings.bpm),static_cast<float>(metroClock.origin/preparedRate),metroClock.settings.numerator);
     drones->setClock(metroClock.settings.bpm,metroClock.origin,metroClock.settings.mode!=SyncMode::off,metroClock.loopSeconds*preparedRate);
-    drones->beginBlock();
+    {
+        const auto fence=drones->latestFreezeFenceForAudio();
+        if(fence.valid&&!fence.detached&&fence.serial){
+            auto actual=fence.source;
+            if(fence.source.source==DroneSpectralFreeze::SourceKind::loop
+                &&fence.source.track<LoopBank::trackCount){
+                const auto view=loops.trackView(fence.source.track);
+                actual.revision=view.waveformId;
+                actual.clearEpoch=view.clearEpoch;
+                actual.sampleRate=preparedRate;
+                drones->applyActualFreezeSource(actual,fence.serial);
+            }else if(fence.source.source==DroneSpectralFreeze::SourceKind::sampler
+                &&fence.source.track<samplerCapacity){
+                actual.revision=samplers->adoptedClipId(fence.source.track);
+                actual.clearEpoch=0;
+                actual.sampleRate=preparedRate;
+                drones->applyActualFreezeSource(actual,fence.serial);
+            }
+        }
+    }
+    drones->beginBlock(frame);
     samplers->setClock(metroClock.settings.bpm);
     samplers->beginBlock();
     int loopApplied = 0;
