@@ -2277,9 +2277,9 @@ def main(argv=None):
                                     error=state.get('error'), droneFreezeStatus=state)
                     if args.freeze_action == 'start':
                         if state.get('active'):
-                            return dict(reply, queued=False, applied=True, droneFreezeStatus=state)
+                            return dict(reply, queued=False, pending=False, applied=True, droneFreezeStatus=state)
                     elif not state.get('active'):
-                        return dict(reply, queued=False, applied=True, droneFreezeStatus=state)
+                        return dict(reply, queued=False, pending=False, applied=True, droneFreezeStatus=state)
             time.sleep(.01)
         return dict(reply, ok=False, error='Freeze outcome is unconfirmed; inspect status before retrying')
     if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'no_change':

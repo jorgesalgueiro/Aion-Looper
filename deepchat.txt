@@ -1,8 +1,8 @@
-TASK TYPE: verification
-FEATURE IDENTITY: external CLI spectral freeze start/stop/clear/status workflow is not exercised end-to-end against the running Standalone.
-VERIFICATION BASIS: new-correctness-gap - tools/aion.py freeze start/stop/clear request building and wait loop are only syntax-parsed by validation; tests/DuskCliTests.py is unmapped and asserts only freeze status, while the native request path passed core/Processor tests.
-ACTIVE ASSIGNMENT: Run the external CLI freeze workflow against an isolated owned Standalone instance at 64 and 128 samples: status, loop and sampler start (including --original-pitch and --scale/--midi-note parsing), stop, clear, invalid id/source rejection and pending-to-active wait outcomes. Retain exact command/output logs and confirm loop/sampler PCM and saved state stay unchanged. Do not edit native DSP, UI or protected files; report any CLI defect for bounded repair.
+TASK TYPE: implementation
+FEATURE IDENTITY: Owner-approved dedicated user manual page opened from a header ? button with return navigation.
+ACTIVE ASSIGNMENT: Implement the manual-page slice of the 27 December owner preview feedback item 5: move the existing three-language user manual out of the main performance scroll into its own page opened by a header ? button with return navigation, preserving the existing manual text, language tabs, hotkey list IDs and all performance controls. Do not change DSP, saved state, CLI semantics or unrelated layout; leave the native verbose-diagnostics work for a separate focused slice.
 ACCEPTANCE CHECKLIST:
-- Owned Standalone CLI runs at 64 and 128 complete status/start/stop/clear with exact JSON receipts and no timeout.
-- Loop and sampler captures become active, stop/clear settle inactive, and invalid id/source requests reject without mutating source PCM or project state.
-- Existing core/processor freeze token evidence and the unmapped external CLI test status are recorded honestly; no UI or protected-file changes.
+- Header ? opens the dedicated manual page and return navigation restores the prior performance view with loop/drone/sampler state and active audio intact.
+- EN/ES/PT manual content, language tabs and hotkey lists remain present and accurate; no unrelated control/layout or saved-ID changes.
+- Actual WebView2 pointer/keyboard tests at 64/128 plus existing native UI smoke/mouse-workflow regressions cover open, language tabs and return; no audio-callback work is added.
+- Fresh independent UI/state review and guarded commit/push after deterministic validation.

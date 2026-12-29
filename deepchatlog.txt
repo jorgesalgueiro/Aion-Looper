@@ -22605,3 +22605,56 @@ OUTCOME: DroneId 0 freeze pin outcomes now carry exact monotonic fence tokens th
 CHANGED: source/core/DroneSpectralFreeze.h, source/core/DroneBank.h, source/plugin/Processor.{h,cpp}, tests/DroneSpectralFreezeTests.cpp, tests/DuskProcessorTests.cpp.
 REPRODUCER/EVIDENCE: build/windows/Release/aion_core_tests.exe --drone -> build/agent-automation/dev-logs/core-drone-fix-20261229T192050637681Z-aad1f8d1.log (pass); build/windows/Release/aion_dusk_processor_tests.exe --drone 64 -> ...processor-drone-fix-64b-20261229T192225526265Z-8548941e.log (pass); --drone 128 -> ...processor-drone-fix-128-20261229T192240368413Z-f6ea255d.log (pass). Added exact token, supersede, stop/start, immediate-install and silent-failure preservation coverage at 64/128.
 REMAINING: deterministic coordinator build/syntax/checks plus isolated Linux gate, Windows/Linux 64/128 validation and fresh independent audio/state/concurrency review. No package/push. Protected/owner files and UI untouched. Source checkpoint: HEAD 3ddeb30 + this candidate.
+TASK TYPE: verification
+FEATURE IDENTITY: external CLI spectral freeze start/stop/clear/status workflow is not exercised end-to-end against the running Standalone.
+VERIFICATION BASIS: new-correctness-gap - tools/aion.py freeze start/stop/clear request building and wait loop are only syntax-parsed by validation; tests/DuskCliTests.py is unmapped and asserts only freeze status, while the native request path passed core/Processor tests.
+ACTIVE ASSIGNMENT: Run the external CLI freeze workflow against an isolated owned Standalone instance at 64 and 128 samples: status, loop and sampler start (including --original-pitch and --scale/--midi-note parsing), stop, clear, invalid id/source rejection and pending-to-active wait outcomes. Retain exact command/output logs and confirm loop/sampler PCM and saved state stay unchanged. Do not edit native DSP, UI or protected files; report any CLI defect for bounded repair.
+ACCEPTANCE CHECKLIST:
+- Owned Standalone CLI runs at 64 and 128 complete status/start/stop/clear with exact JSON receipts and no timeout.
+- Loop and sampler captures become active, stop/clear settle inactive, and invalid id/source requests reject without mutating source PCM or project state.
+- Existing core/processor freeze token evidence and the unmapped external CLI test status are recorded honestly; no UI or protected-file changes.TASK TYPE: verification
+FEATURE IDENTITY: external CLI spectral freeze start/stop/clear/status workflow.
+STATUS: completed candidate verification; supervisor audit remains.
+SOURCE CHECKPOINT: ed9b4b84245179b8e2c61667fe79c5ac9aea9589. No product source/test/UI/protected edits; evidence only under build/agent-automation/freeze-cli-verification-20261229-final/.
+OUTCOME: PASS at 64 and 128 on isolated owned aion_mouse_host.exe (production Processor + real LocalCommandServer, synthetic 48k callback at requested block; not shipped hardware-device Standalone EXE). Per block 20 exact external tools/aion.py calls, no timeout, clean host exit 0.
+EVIDENCE: verification-report.json, evidence.md, artifacts/{64,128}/block-summary.json, logs/{64,128}/commands.jsonl plus per-call exact stdout/stderr JSON, artifacts/{64,128}/*.aionp.
+VERIFIED: status; loop --original-pitch; sampler --scale 21 --midi-note 69; stop; clear; invalid id/status/source/source-track/scale/midiNote/region rejections preserving active model/state; pending-to-active wait outputs; baseline/final/active project state.bin, audio/loop-00.wav and audio/sampler-00.wav hashes identical (state 4d0fb36a..., loop 5e1bb8d3..., sampler cb8bf644...); fixture hashes unchanged.
+CLI DEFECT (reported, not repaired): tools/aion.py:2278-2282 successful freeze start receipt keeps top-level pending:true from admission reply while applied:true/queued:false and nested droneFreezeStatus active:true/pending:false; bounded repair to overwrite pending:false or separate admission fields plus mapped external-CLI test.
+EXISTING EVIDENCE: pre-existing PASS logs core-drone-fix-20261229T192050637681Z-aad1f8d1.log, processor-drone-fix-64b-20261229T192225526265Z-8548941e.log, processor-drone-fix-128-20261229T192240368413Z-f6ea255d.log (not rerun here); tests/DuskCliTests.py unmapped in config.json and asserts only freeze status; not modified.
+REMAINING: supervisor deterministic validation and fresh independent audit. No listening/device/OS-dialog claims.
+TASK TYPE: implementation
+FEATURE IDENTITY: external CLI spectral freeze start/stop/clear receipts report consistent settled state and are covered by mapped external-CLI regression.
+ACTIVE ASSIGNMENT: Fix tools/aion.py freeze wait-loop success return (lines 2267-2284, start branch 2278-2282) so a completed start receipt sets top-level pending:false and matches queued:false, applied:true and nested droneFreezeStatus active:true/pending:false instead of retaining pending:true from the native admission reply; preserve wait/error semantics and stop/clear behavior. Extend tests/DuskCliTests.py or add a focused external-CLI test covering freeze status/start/stop/clear and register it in build/agent-automation/config.json so validation maps it. Smallest reproducer is retained evidence build/agent-automation/freeze-cli-verification-20261229-final/logs/{64,128}/012_11_freeze_start_loop_original_pitch.json (also 028_27_freeze_start_sampler_scale_midi.json and 033_32_freeze_start_loop_for_clear.json).
+ACCEPTANCE CHECKLIST:
+- External CLI freeze start at 64 and 128 exits 0 with applied:true, queued:false, top-level pending:false and nested droneFreezeStatus active:true/pending:false; stop/clear and invalid-request rejections remain correct.
+- A mapped focused external-CLI regression exercises freeze status/start/stop/clear and asserts the settled receipt fields; existing Dusk/freeze status assertions remain passing.
+- Saved state/loop/sampler PCM remain unchanged and existing core/processor spectral-freeze token evidence remains compatible; no UI or protected-file changes.
+- Coordinator validation and fresh independent audit pass for the repair, with hardware-free test-host limits recorded honestly.AUTHOR: DeepSeek V4.1 Flash 1214 (implementation worker, 2026-12-29)
+SOURCE CHECKPOINT: ed9b4b84245179b8e2c61667fe79c5ac9aea9589 + working tree changes (no commit/push)
+TASK TYPE: implementation
+FEATURE IDENTITY: external CLI spectral freeze start/stop/clear receipts report consistent settled state and are covered by mapped external-CLI regression.
+OUTCOME: tools/aion.py freeze wait-loop success returns now set top-level pending:false alongside queued:false/applied:true while preserving admission metadata, nested droneFreezeStatus, wait/error and stop/clear behavior. Added tests/FreezeCliTests.py (6 tests) covering status, loop/sampler start settled receipt fields, stop/clear, native/argparse rejections and failed-start error outcome via the real CLI subprocess against an isolated fake mailbox. Registered new "freeze-cli" profile in build/agent-automation/config.json for tests/FreezeCliTests.py and tools/aion.py.
+CHANGED FILES: tools/aion.py, tests/FreezeCliTests.py (new), build/agent-automation/config.json (validation profile). Protected files untouched.
+LOCAL EVIDENCE:
+- build/agent-automation/dev-logs/freeze-cli-fix-20261229T204326197826Z-ae130e2b.log (FreezeCliTests 6/6 PASS)
+- build/agent-automation/dev-logs/cli-discovery-freeze-20261229T204334280268Z-a87a7f9f.log (CliDiscoveryTests 15/15 PASS)
+- build/agent-automation/dev-logs/freeze-cli-native64-128b-20261229T204415950433Z-ab61538c.log (retained workflow re-run PASS at 64/128)
+- build/agent-automation/freeze-cli-repair-verification-20261229-2/logs/{64,128}/012_11_freeze_start_loop_original_pitch.json, 026_25_freeze_stop_loop.json, 028_27_freeze_start_sampler_scale_midi.json, 034_33_freeze_clear_active.json: exit 0, applied:true, queued:false, top-level pending:false; nested status active:true/pending:false for starts; invalid 016 exits 1 unchanged.
+- Host was owned hardware-free aion_mouse_host.exe (production processor/CLI at 64/128), not physical device or shipped Standalone; no hardware/listening claim. First attempt failed only from relative evidence path in retained verification script: build/agent-automation/dev-logs/freeze-cli-native64-128-20261229T204347298054Z-8966c94a.log.
+REMAINING: deterministic coordinator validation (mapped freeze-cli profile and existing CLI/whitespace profiles) and fresh independent audit before guarded commit/push.
+TASK TYPE: implementation
+FEATURE IDENTITY: Windows-stable external CLI spectral-freeze regression harness reporting settled pending:false receipts.
+ACTIVE ASSIGNMENT: Repair tests/FreezeCliTests.py so FakeMailbox deterministically publishes response.json on Windows despite concurrent CLI polling, preserving all freeze start/stop/clear/status/error assertions and the tools/aion.py pending:false behavior. Use a bounded retry for transient PermissionError/sharing failures on response.json replacement (or equivalent serialization) and record persistent server-thread failures in self.error instead of letting the thread die silently; clean up temporary reply files. Do not weaken tests or alter product CLI semantics beyond the existing pending:false change.
+ACCEPTANCE CHECKLIST:
+- Repeated fresh runs of tests/FreezeCliTests.py (at least 20 consecutive iterations) pass on Windows with zero PermissionError/WinError 5 or unconsumed-reply failures.
+- A negative mutation that omits top-level pending:false or skips the settled wait still fails the new tests.
+- Retained coordinator validation passes freeze-cli-regressions plus existing CLI/whitespace profiles with fresh exact-input evidence.
+- Diff remains focused on tests/FreezeCliTests.py and tools/aion.py with protected owner/private paths unchanged; fresh independent audit before guarded commit/push.Candidate handoff — 29 Dec 2026
+
+Source checkpoint: ed9b4b8 + working tree.
+Outcome: Repaired FakeMailbox in tests/FreezeCliTests.py so Windows request reads use scandir metadata gating (no open/stat handle races CLI request.json replacement), response.json publish retries transient PermissionError/WinError 5/32/33 for 1s, persistent server-thread exceptions store in self.error, and temporary reply files always unlink. tools/aion.py retains only the existing pending:false hunk. No assertions weakened.
+Changed files: tests/FreezeCliTests.py.
+Evidence:
+- 20 consecutive fresh suite runs passed: build/agent-automation/runs/freeze-cli-dev-20261229/freeze-20x-c-20261229T210020475833Z-4c3b1366.log
+- Negative mutations (omit pending:false; skip settled wait) both detected: build/agent-automation/runs/freeze-cli-dev-20261229/freeze-negative-20261229T210153181172Z-9d1e79bd.log
+Remaining: coordinator deterministic freeze-cli-regressions/CLI/whitespace validation, fresh independent audit and guarded commit/push. Listening/device/OS-dialog checks not applicable.
