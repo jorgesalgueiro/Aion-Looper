@@ -762,6 +762,12 @@ void queuedWindowTests(){
     std::cout<<"PASS: conditional queued raw-window acceptance, full-width queue/clip validation, duplicate/saturation/cancellation/replacement/prepare guards, exact paired stereo PCM at tracks 0/19 and 64/128; no message graph birth inferred\n";
 }
 }
+void meterQueuedStopCallbackClockTests(){stopCallbackClockTests();}
+void meterQueuedDueDeliveryTests(){queuedDueDeliveryTests();}
+void meterQueuedCallbackClockTests(){queuedCallbackClockTests();}
+void meterQueuedGraphTransactionTests(){queuedGraphTransactionTests();}
+void meterQueuedWindowTransactionTests(){queuedWindowTransactionTests();}
+void meterQueuedWindowTests(){queuedWindowTests();}
 // STOP inside the grid's 30ms minimum lead schedules the following grid.
 // Compare against an otherwise identical source stopped just after its start:
 // both must emit exactly the same PCM, even though only one starts as stopping.
@@ -2648,24 +2654,7 @@ void queuedCleanupSourceTests(){
     check(allocations.load()==0,"Cleanup retirement uses no callback new/delete");
     std::cout<<"PASS: retained cleanup cuts replacement source PCM, pending/future callback retirement, fresh callback survival, raw-reset identity, FIFO overflow and prepare guards at tracks 0/19, 64/128; no callback new/delete\n";
 }
-void meterQueuedTests(){
-    queuedReplacementSpeedTests();
-    queuedOverlapCapacityTests();
-    queuedChainCapacityTests();
-    queuedTripleCapacityTests();
-    queuedHistoryTests();postbirthHistoryTests();stoppingMergeTests();queuedMergeDestinationTests();queuedMergeSourceTests();postbirthMultiplyTests();queuedMultiplyInputTests();prebirthMultiplyTests();prebirthNormTests();queuedNormTests();staleNormTests();stoppingNormTests();stoppingHistoryTests();stoppingMultiplyTests();queuedStopMultiplyTests();pendingRetriggerTests();queuedStopHistoryTests();normPendingTests();
-    queuedEarlySpeedTests();
-    queuedEarlyRestartTests();
-    queuedEarlyControlTests();
-    queuedCleanupSourceTests();
-    queuedLateSourceTests();
-    queuedScheduledSourceTests();
-    stopCallbackClockTests();
-    queuedDueDeliveryTests();
-    queuedCallbackClockTests();
-    queuedGraphTransactionTests();
-    queuedWindowTransactionTests();
-    queuedWindowTests();
+void meterQueuedLateStopTests(){
     using namespace aion;
     for(unsigned block:{64u,128u})for(unsigned id:{0u,19u})for(bool attached:{false,true})for(auto action:{LoopAction::stopImmediate,LoopAction::stop}){
         Fixture f(block,MeterEventScope::acceptedPlayback);LoopMeterLifecycle owner(*f.engine,id);
@@ -2717,6 +2706,9 @@ void meterQueuedTests(){
     std::cout<<"PASS: post-grid pending STOP NOW, graphless teardown and attached 25ms replacement, exact identities and no orphan cancellation at tracks 0/19, 64/128\n";
     std::cout<<"PASS: post-grid pending normal STOP after sync off, graphless/attached cleanup and no orphan cancellation at tracks 0/19, 64/128\n";
     std::cout<<"PASS: generic graph start rejects pending queue before/after grid without mutation or raw reset at tracks 0/19, 64/128\n";
+}
+void meterQueuedReceiptLifecycleTests(){
+    using namespace aion;
     auto stream=std::make_unique<MeterGraphEvents>();stream->reset(3);
     stream->publish(MeterGraphEventKind::queuedPlay,19,0,42,7,9007199254740993ull,0,0xffffffffffffffffull);
     MeterGraphEvent wide;check(stream->pop(wide,3)&&wide.queueId==0xffffffffffffffffull&&wide.bufferId==9007199254740993ull&&wide.frame==42,"Queued identity remains full-width in the actual bounded stream");
@@ -2776,6 +2768,27 @@ void meterQueuedTests(){
     }
     check(allocations.load()==0,"Queued intent/cancel callbacks have zero tracked new/delete");
     std::cout<<"PASS: actual queued PLAY/cancel/STOP receipts, independent full-width identities, no analyser birth, retained versus replaced cleanup, detached boundary rejection, clear/prepare/loss and stale guards at tracks 0/19, 64/128; exact paired stereo PCM and zero tracked callback new/delete\n";
+}
+void meterQueuedTests(){
+    queuedReplacementSpeedTests();
+    queuedOverlapCapacityTests();
+    queuedChainCapacityTests();
+    queuedTripleCapacityTests();
+    queuedHistoryTests();postbirthHistoryTests();stoppingMergeTests();queuedMergeDestinationTests();queuedMergeSourceTests();postbirthMultiplyTests();queuedMultiplyInputTests();prebirthMultiplyTests();prebirthNormTests();queuedNormTests();staleNormTests();stoppingNormTests();stoppingHistoryTests();stoppingMultiplyTests();queuedStopMultiplyTests();pendingRetriggerTests();queuedStopHistoryTests();normPendingTests();
+    queuedEarlySpeedTests();
+    queuedEarlyRestartTests();
+    queuedEarlyControlTests();
+    queuedCleanupSourceTests();
+    queuedLateSourceTests();
+    queuedScheduledSourceTests();
+    meterQueuedStopCallbackClockTests();
+    meterQueuedDueDeliveryTests();
+    meterQueuedCallbackClockTests();
+    meterQueuedGraphTransactionTests();
+    meterQueuedWindowTransactionTests();
+    meterQueuedWindowTests();
+    meterQueuedLateStopTests();
+    meterQueuedReceiptLifecycleTests();
 }
 void meterBufferTests(){
     using namespace aion;

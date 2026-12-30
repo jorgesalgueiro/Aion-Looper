@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <new>
@@ -77,6 +78,23 @@ void mergeTests();
 void queuedMergeSourceTests();
 void queuedMergeDestinationTests();
 void stoppingMergeTests();
+void queuedReplacementSpeedTests(bool overlapOnly=false);
+void queuedOverlapCapacityTests();
+void queuedChainCapacityTests();
+void queuedTripleCapacityTests();
+void queuedEarlySpeedTests();
+void queuedEarlyControlTests();
+void queuedCleanupSourceTests();
+void queuedLateSourceTests();
+void queuedScheduledSourceTests();
+void meterQueuedStopCallbackClockTests();
+void meterQueuedDueDeliveryTests();
+void meterQueuedCallbackClockTests();
+void meterQueuedGraphTransactionTests();
+void meterQueuedWindowTransactionTests();
+void meterQueuedWindowTests();
+void meterQueuedLateStopTests();
+void meterQueuedReceiptLifecycleTests();
 void midiTests();
 void waveformTests();
 void liveInputTests();
@@ -1560,6 +1578,287 @@ static void trackerTests() {
     trackerEnginePcmTests();
     std::cout << "PASS: native tracker bounded song/snapshot, sample-accurate ON/OFF/MUT/UNM, sync rows, row wrap, LOP reset, stop/pause cancellation, in-flight stop fence, retained row/playlist cursors, .trk load validation and Engine stereo PCM\n";
 }
+static void realtimeEngineTests() {
+    aion::SpscQueue<unsigned, 8> q; unsigned value=0;
+    for(unsigned i=0;i<7;++i) check(q.push(i),"queue capacity");
+    check(!q.push(99),"overflow must reject");
+    for(unsigned i=0;i<7;++i) {check(q.pop(value)&&value==i,"FIFO");} check(!q.pop(value),"underflow");
+    aion::SpscQueue<unsigned,1024> threaded;
+    std::thread producer([&]{for(unsigned i=0;i<100000;++i)while(!threaded.push(i))std::this_thread::yield();});
+    for(unsigned i=0;i<100000;++i){while(!threaded.pop(value))std::this_thread::yield();check(value==i,"concurrent FIFO");} producer.join();
+    // Large engine state (each ~190 KB) belongs on the heap: this frame runs
+    // below the per-fixture views in the MIDI suite, and Windows' default
+    // thread stack is 1 MB. This changes no assertion or audio behavior.
+    auto a=std::make_unique<aion::Engine>(),b=std::make_unique<aion::Engine>();
+    a->prepare(48000, 8192); b->prepare(48000, 8192);
+    check(a->enqueue({32,1.0f})&&b->enqueue({32,1.0f}),"timestamped gain");
+    check(!a->enqueue({0,std::numeric_limits<float>::quiet_NaN()}),"reject nonfinite control");
+    std::vector<float> x(2048,0.5f), y=x;
+    float* ax[]={x.data()}; float* by[]={y.data()};
+    watch=true;
+    for(int offset=0;offset<2048;offset+=64){float* block[]={ax[0]+offset};a->process(block,1,64);}
+    for(int offset=0;offset<2048;offset+=128){float* block[]={by[0]+offset};b->process(block,1,128);}
+    watch=false;
+    check(allocations==0,"callback allocation/free"); check(x==y,"64/128 block invariance");
+    check(x[31]==0.0f&&x[32]>0.0f,"sample accurate command boundary");
+    check(std::abs(x.back()-0.5f)<1e-5f,"smoothing reaches target"); check(a->clock()==2048,"sample clock");
+    x[0]=std::numeric_limits<float>::infinity(); a->process(ax,1,1);check(x[0]==0.0f,"nonfinite audio");
+}
+static void queuedReplacementSpeedDefaultTests(){queuedReplacementSpeedTests();}
+static void queuedMultiplyInputDefaultTests(){queuedMultiplyInputTests();}
+// The original no-argument invocation is the authoritative inventory and
+// ordering. Named suites partition every entry exactly once; both the legacy
+// invocation and every suite run through this single table. The former single
+// meterQueuedTests() call is expanded at its original position into the exact
+// contiguous sub-invocations that meterQueuedTests() itself still runs for the
+// --meter-queued mode.
+struct CoreInventoryStep { const char* id; void (*run)(); };
+static const CoreInventoryStep coreInventory[] = {
+    {"device-callback-scope", deviceCallbackScopeTests},
+    {"host-transport", hostTransportTests},
+    {"callback-audible-time", callbackAudibleTimeTests},
+    {"realtime-engine", realtimeEngineTests},
+    {"loop", loopTests},
+    {"reverse", reverseTests},
+    {"history", historyTests},
+    {"multiply", multiplyTests},
+    {"sync", syncTests},
+    {"metronome", metronomeTests},
+    {"meter", meterTests},
+    {"meter-strip", loopStripMeterTests},
+    {"meter-window", meterWindowTests},
+    {"meter-transfer", meterTransferTests},
+    {"meter-source", meterSourceTests},
+    {"meter-graph", meterGraphTests},
+    {"meter-buffer", meterBufferTests},
+    {"meter-playback", meterPlaybackTests},
+    {"meter-stop", meterStopTests},
+    {"meter-panic", meterPanicTests},
+    {"meter-queued-replacement-speed", queuedReplacementSpeedDefaultTests},
+    {"meter-queued-overlap-capacity", queuedOverlapCapacityTests},
+    {"meter-queued-chain-capacity", queuedChainCapacityTests},
+    {"meter-queued-triple-capacity", queuedTripleCapacityTests},
+    {"meter-queued-history", queuedHistoryTests},
+    {"meter-queued-postbirth-history", postbirthHistoryTests},
+    {"meter-queued-stopping-merge", stoppingMergeTests},
+    {"meter-queued-merge-destination", queuedMergeDestinationTests},
+    {"meter-queued-merge-source", queuedMergeSourceTests},
+    {"meter-queued-postbirth-multiply", postbirthMultiplyTests},
+    {"meter-queued-input-multiply", queuedMultiplyInputDefaultTests},
+    {"meter-queued-prebirth-multiply", prebirthMultiplyTests},
+    {"meter-queued-prebirth-norm", prebirthNormTests},
+    {"meter-queued-norm", queuedNormTests},
+    {"meter-queued-stale-norm", staleNormTests},
+    {"meter-queued-stopping-norm", stoppingNormTests},
+    {"meter-queued-stopping-history", stoppingHistoryTests},
+    {"meter-queued-stopping-multiply", stoppingMultiplyTests},
+    {"meter-queued-stop-multiply", queuedStopMultiplyTests},
+    {"meter-queued-pending-retrigger", pendingRetriggerTests},
+    {"meter-queued-stop-history", queuedStopHistoryTests},
+    {"meter-queued-norm-pending", normPendingTests},
+    {"meter-queued-early-speed", queuedEarlySpeedTests},
+    {"meter-queued-early-restart", queuedEarlyRestartTests},
+    {"meter-queued-early-control", queuedEarlyControlTests},
+    {"meter-queued-cleanup-source", queuedCleanupSourceTests},
+    {"meter-queued-late-source", queuedLateSourceTests},
+    {"meter-queued-scheduled-source", queuedScheduledSourceTests},
+    {"meter-queued-stop-callback-clock", meterQueuedStopCallbackClockTests},
+    {"meter-queued-due-delivery", meterQueuedDueDeliveryTests},
+    {"meter-queued-callback-clock", meterQueuedCallbackClockTests},
+    {"meter-queued-graph-transaction", meterQueuedGraphTransactionTests},
+    {"meter-queued-window-transaction", meterQueuedWindowTransactionTests},
+    {"meter-queued-window", meterQueuedWindowTests},
+    {"meter-queued-late-stop", meterQueuedLateStopTests},
+    {"meter-queued-receipt-lifecycle", meterQueuedReceiptLifecycleTests},
+    {"playback-clock", playbackClockTests},
+    {"callback-clock", callbackClockTests},
+    {"output-latency", outputLatencyTests},
+    {"count-in", countInTests},
+    {"start-phase", startPhaseTests},
+    {"stutter", stutterTests},
+    {"export", exportTests},
+    {"wav-load", wavLoadTests},
+    {"load-core", loadCoreTests},
+    {"project-snapshot", projectSnapshotTests},
+    {"project-open", projectOpenTests},
+    {"merge", mergeTests},
+    {"midi", midiTests},
+    {"waveform", waveformTests},
+    {"live-input", liveInputTests},
+    {"drone", droneTests},
+    {"drone-solo", droneSoloTests},
+    {"sampler", samplerTests},
+    {"tracker", trackerTests},
+};
+static constexpr std::size_t coreInventoryCount=sizeof(coreInventory)/sizeof(coreInventory[0]);
+struct CoreSuiteDefinition { const char* name; std::initializer_list<const char*> steps; };
+static const CoreSuiteDefinition coreSuites[] = {
+    {"suite_01", {
+        "metronome",
+        "meter-source",
+        "meter-queued-postbirth-multiply",
+        "meter-queued-stale-norm",
+        "merge",
+        "live-input",
+    }},
+    {"suite_02", {
+        "meter-graph",
+        "meter-buffer",
+        "meter-queued-replacement-speed",
+        "meter-queued-triple-capacity",
+        "meter-queued-cleanup-source",
+        "meter-queued-scheduled-source",
+        "callback-clock",
+        "wav-load",
+    }},
+    {"suite_03", {
+        "callback-audible-time",
+        "realtime-engine",
+        "loop",
+        "history",
+        "meter",
+        "meter-queued-history",
+        "meter-queued-stopping-history",
+        "meter-queued-pending-retrigger",
+        "meter-queued-window-transaction",
+        "meter-queued-receipt-lifecycle",
+        "playback-clock",
+    }},
+    {"suite_04", {
+        "device-callback-scope",
+        "meter-window",
+        "meter-transfer",
+        "meter-queued-postbirth-history",
+        "meter-queued-merge-source",
+        "meter-queued-prebirth-multiply",
+        "meter-queued-early-control",
+        "meter-queued-due-delivery",
+        "start-phase",
+        "project-open",
+    }},
+    {"suite_05", {
+        "reverse",
+        "multiply",
+        "meter-stop",
+        "meter-queued-input-multiply",
+        "meter-queued-prebirth-norm",
+        "meter-queued-norm",
+        "meter-queued-early-speed",
+        "meter-queued-callback-clock",
+        "export",
+        "project-snapshot",
+    }},
+    {"suite_06", {
+        "sync",
+        "meter-playback",
+        "meter-panic",
+        "meter-queued-overlap-capacity",
+        "meter-queued-stopping-norm",
+        "meter-queued-stopping-multiply",
+        "meter-queued-stop-multiply",
+        "meter-queued-norm-pending",
+        "count-in",
+        "stutter",
+    }},
+    {"suite_07", {
+        "host-transport",
+        "meter-strip",
+        "meter-queued-chain-capacity",
+        "meter-queued-stopping-merge",
+        "meter-queued-merge-destination",
+        "meter-queued-stop-history",
+        "meter-queued-stop-callback-clock",
+        "meter-queued-window",
+        "load-core",
+        "drone-solo",
+    }},
+    {"suite_08", {
+        "meter-queued-early-restart",
+        "meter-queued-late-source",
+        "meter-queued-graph-transaction",
+        "meter-queued-late-stop",
+        "output-latency",
+        "midi",
+        "waveform",
+        "drone",
+        "sampler",
+        "tracker",
+    }},
+};
+static constexpr std::size_t coreSuiteCount=sizeof(coreSuites)/sizeof(coreSuites[0]);
+static bool coreSuiteError(const char* message,std::string_view detail={}) {
+    std::cerr<<"Core suite coverage error: "<<message;
+    if(!detail.empty()) std::cerr<<" ("<<detail<<")";
+    std::cerr<<'\n';
+    return false;
+}
+static const CoreInventoryStep* findCoreStep(std::string_view id) {
+    for(const auto& step:coreInventory) if(std::string_view(step.id)==id) return &step;
+    return nullptr;
+}
+static const CoreSuiteDefinition* findCoreSuite(std::string_view name) {
+    for(const auto& suite:coreSuites) if(std::string_view(suite.name)==name) return &suite;
+    return nullptr;
+}
+static bool verifyCoreSuites() {
+    if(coreInventoryCount==0) return coreSuiteError("original inventory is empty");
+    std::size_t selected[coreInventoryCount]{};
+    for(std::size_t i=0;i<coreInventoryCount;++i) {
+        if(!coreInventory[i].id||!*coreInventory[i].id) return coreSuiteError("inventory step has an empty id");
+        if(!coreInventory[i].run) return coreSuiteError("inventory step has no runner",coreInventory[i].id);
+        for(std::size_t j=0;j<i;++j) if(std::string_view(coreInventory[i].id)==coreInventory[j].id)
+            return coreSuiteError("duplicate inventory step id",coreInventory[i].id);
+    }
+    if(coreSuiteCount==0) return coreSuiteError("no named suites are defined");
+    for(std::size_t s=0;s<coreSuiteCount;++s) {
+        const auto& suite=coreSuites[s];
+        if(!suite.name||!*suite.name) return coreSuiteError("suite has an empty name");
+        for(std::size_t p=0;p<s;++p) if(std::string_view(coreSuites[p].name)==suite.name)
+            return coreSuiteError("duplicate suite name",suite.name);
+        if(suite.steps.size()==0) return coreSuiteError("suite is empty",suite.name);
+        for(const char* id:suite.steps) {
+            if(!id||!*id) return coreSuiteError("suite contains an empty step id",suite.name);
+            bool found=false;
+            for(std::size_t i=0;i<coreInventoryCount;++i) if(std::string_view(coreInventory[i].id)==id) {
+                ++selected[i]; found=true; break;
+            }
+            if(!found) return coreSuiteError("unknown step in a named suite",id);
+        }
+    }
+    for(std::size_t i=0;i<coreInventoryCount;++i) {
+        if(selected[i]==0) return coreSuiteError("inventory step is missing from all suites",coreInventory[i].id);
+        if(selected[i]!=1) return coreSuiteError("inventory step has wrong multiplicity across suites",coreInventory[i].id);
+    }
+    return true;
+}
+static bool verifyExpectedSuites(int argc,char** argv) {
+    if(!verifyCoreSuites()) return false;
+    if(argc==2) return true;
+    const std::size_t expected=static_cast<std::size_t>(argc-2);
+    if(expected!=coreSuiteCount) return coreSuiteError("registered suite count does not match the runner");
+    bool seen[coreSuiteCount]{};
+    for(int a=2;a<argc;++a) {
+        const auto* suite=findCoreSuite(argv[a]);
+        if(!suite) return coreSuiteError("unknown registered suite",argv[a]);
+        const std::size_t index=static_cast<std::size_t>(suite-coreSuites);
+        if(seen[index]) return coreSuiteError("duplicate registered suite",argv[a]);
+        seen[index]=true;
+    }
+    for(std::size_t s=0;s<coreSuiteCount;++s) if(!seen[s])
+        return coreSuiteError("suite is not registered",coreSuites[s].name);
+    return true;
+}
+static void resetCoreStepState() {
+    watch=false;
+    failWorkerAllocation.store(false);
+    holdWorkerAllocation.store(false);
+    heldWorkerAllocations.store(0);
+}
+static void runCoreInventoryStep(const CoreInventoryStep& step) {
+    resetCoreStepState();
+    step.run();
+    resetCoreStepState();
+}
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();droneSoloTests();return 0;}
@@ -1601,68 +1900,30 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--project-snapshot"){projectSnapshotTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();droneTests();droneSoloTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--tracker"){trackerTests();return 0;}
-    deviceCallbackScopeTests();
-    hostTransportTests();
-    callbackAudibleTimeTests();
-    aion::SpscQueue<unsigned, 8> q; unsigned value=0;
-    for(unsigned i=0;i<7;++i) check(q.push(i),"queue capacity");
-    check(!q.push(99),"overflow must reject");
-    for(unsigned i=0;i<7;++i) {check(q.pop(value)&&value==i,"FIFO");} check(!q.pop(value),"underflow");
-    aion::SpscQueue<unsigned,1024> threaded;
-    std::thread producer([&]{for(unsigned i=0;i<100000;++i)while(!threaded.push(i))std::this_thread::yield();});
-    for(unsigned i=0;i<100000;++i){while(!threaded.pop(value))std::this_thread::yield();check(value==i,"concurrent FIFO");} producer.join();
-    // Large engine state (each ~190 KB) belongs on the heap: this frame runs
-    // below the per-fixture views in the MIDI suite, and Windows' default
-    // thread stack is 1 MB. This changes no assertion or audio behavior.
-    auto a=std::make_unique<aion::Engine>(),b=std::make_unique<aion::Engine>();
-    a->prepare(48000, 8192); b->prepare(48000, 8192);
-    check(a->enqueue({32,1.0f})&&b->enqueue({32,1.0f}),"timestamped gain");
-    check(!a->enqueue({0,std::numeric_limits<float>::quiet_NaN()}),"reject nonfinite control");
-    std::vector<float> x(2048,0.5f), y=x;
-    float* ax[]={x.data()}; float* by[]={y.data()};
-    watch=true;
-    for(int offset=0;offset<2048;offset+=64){float* block[]={ax[0]+offset};a->process(block,1,64);}
-    for(int offset=0;offset<2048;offset+=128){float* block[]={by[0]+offset};b->process(block,1,128);}
-    watch=false;
-    check(allocations==0,"callback allocation/free"); check(x==y,"64/128 block invariance");
-    check(x[31]==0.0f&&x[32]>0.0f,"sample accurate command boundary");
-    check(std::abs(x.back()-0.5f)<1e-5f,"smoothing reaches target"); check(a->clock()==2048,"sample clock");
-    x[0]=std::numeric_limits<float>::infinity(); a->process(ax,1,1);check(x[0]==0.0f,"nonfinite audio");
-    loopTests();
-    reverseTests();
-    historyTests();
-    multiplyTests();
-    syncTests();
-    metronomeTests();
-    meterTests();
-    loopStripMeterTests();
-    meterWindowTests();
-    meterTransferTests();
-    meterSourceTests();
-    meterGraphTests();
-    meterBufferTests();
-    meterPlaybackTests();
-    meterStopTests();
-    meterPanicTests();
-    meterQueuedTests();
-    playbackClockTests();
-    callbackClockTests();
-    outputLatencyTests();
-    countInTests();
-    startPhaseTests();
-    stutterTests();
-    exportTests();
-    wavLoadTests();
-    loadCoreTests();
-    projectSnapshotTests();
-    projectOpenTests();
-    mergeTests();
-    midiTests();
-    waveformTests();
-    liveInputTests();
-    droneTests();
-    droneSoloTests();
-    samplerTests();
-    trackerTests();
+    if(argc>=2&&std::string_view(argv[1])=="--verify-suites") {
+        return verifyExpectedSuites(argc,argv)?0:1;
+    }
+    if(argc>=2&&std::string_view(argv[1])=="--list-suites") {
+        if(argc!=2) {std::cerr<<"Core suite error: --list-suites takes no arguments\n";return 2;}
+        if(!verifyCoreSuites()) return 1;
+        for(const auto& suite:coreSuites) std::cout<<suite.name<<'\n';
+        return 0;
+    }
+    if(argc>=2&&std::string_view(argv[1])=="--suite") {
+        if(argc!=3) {std::cerr<<"Core suite error: --suite requires exactly one suite name\n";return 2;}
+        if(!verifyCoreSuites()) return 1;
+        const auto* suite=findCoreSuite(argv[2]);
+        if(!suite) {std::cerr<<"Core suite error: unknown suite selection ("<<argv[2]<<")\n";return 2;}
+        for(const char* id:suite->steps) {
+            const auto* step=findCoreStep(id);
+            if(!step) return 2;
+            runCoreInventoryStep(*step);
+        }
+        std::cout<<"PASS: core suite "<<suite->name<<" ("<<suite->steps.size()<<" steps)\n";
+        return 0;
+    }
+    if(argc!=1) {std::cerr<<"Core suite error: unknown selection ("<<argv[1]<<")\n";return 2;}
+    if(!verifyCoreSuites()) return 1;
+    for(const auto& step:coreInventory) runCoreInventoryStep(step);
     std::cout<<"PASS: queue bounds/concurrency, sample timing, smoothing, 64/128 invariance, no callback new/delete, finite output\n";
 }

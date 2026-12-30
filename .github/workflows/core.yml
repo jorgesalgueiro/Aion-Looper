@@ -37,11 +37,11 @@ jobs:
       - name: Verify pinned reference bytes
         run: python3 tools/verify_reference.py --expect-commit "$ASCII_REFERENCE_SHA"
       - name: Configure optimized core build
-        run: cmake --preset ci -DAION_NODE_EXECUTABLE="$(command -v node)"
+        run: cmake --preset ci -DAION_NODE_EXECUTABLE="$(command -v node)" -DCMAKE_PROJECT_INCLUDE="$PWD/cmake/CoreRealtimeSuites.cmake"
       - name: Build core contracts
         run: cmake --build --preset ci --parallel 2
       - name: Run core contracts
-        run: ctest --preset ci --parallel 2
+        run: ctest --preset ci --parallel 2 -E '^core_realtime_contract$'
       - name: Summarize failed tests
         if: failure()
         run: |

@@ -1,10 +1,10 @@
-From Echo for owner, 29 December 2026. Source checkpoint: use the accepted manual-page commit after guarded push (parent line 381e5f7).
-TASK TYPE: implementation
-FEATURE IDENTITY: Split core_realtime_contract into independent timed suites to fix recurring GitHub Actions timeouts
-ACTIVE ASSIGNMENT: Repair GitHub core runs 52557792400 and 52519694184 (test 165 timed out at 1500s, later passed in ~1090s). Implement the split in tests/CoreTests.cpp and CI registration. Keep this assignment until independently accepted. No protected files including CMakeLists.txt. Read build/agent-automation/queued-realtime-split-20261229.txt.
+From Echo, 29 December 2026 UTC. Source checkpoint: exact accepted split commit after guarded push. Owner requires CI verification before the Windows and Linux preview.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - core.yml timed out in GitHub runs 52557792400, 52519694184 and 52621962376
+FEATURE IDENTITY: Verify split GitHub core suite execution and transfer the frozen checkpoint to Echo for standalone previews
+ACTIVE ASSIGNMENT: Verify GitHub Actions for the actual reviewed and pushed split on main, then transfer to the dedicated release workflow in build/agent-automation/preview-after-split-20261229.txt. Use read-only GitHub access. Do not package, publish or change product files. No handoff-only commit between the green run and release. Keep retained CI evidence in this run folder.
 ACCEPTANCE CHECKLIST:
-- Inventory the original no-argument runner against the accepted baseline, including inline checks, repeated invocations, ordering dependencies, fixtures, allocation tracking and all 64/128, audio, state, timing and concurrency assertions. Preserve the full legacy invocation and all existing named modes.
-- Create balanced, independently runnable named suites with clean setup and teardown. Check coverage automatically against the original inventory, including nonempty suites and exact multiplicity. Fail on missing or unknown selections. Do not equate already registered focused cases with full coverage.
-- Register via an unprotected CI CTest include or equivalent. Replace only the aggregate CI invocation with every shard, keep every other CI test and retain failure propagation, logs, artifacts and individual timings. No skipped checks, increased limits, retries, reduced workloads or relaxed assertions. Keep local normal builds working.
-- Verify actual CI preset discovery and execution on a clean committed-equivalent Linux snapshot. Compare inventories, demonstrate failure propagation and record per-suite elapsed times with ample margin below 1500s. Keep existing Windows/Linux validation, single local heavy job/compiler and RAM limits.
-- Require fresh independent review of coverage, isolation, real-time invariants and CI wiring, then guarded push. Check the resulting GitHub core run before declaring the timeout resolved. Repair any failures and resume pending app features after acceptance.
+- Require HEAD, accepted split commit and remote main to agree. Check core.yml by full SHA and push event. Wait for completion locally without repeated model calls. A missing, cancelled, skipped or pending job is not a pass.
+- Fetch completed job logs. Compare executed suites to reviewed inventory including every meter-queued group, inline tail and unrelated checks. Verify no timeout, test omission, failure, reduced assertions or raised limits. Retain the URL, SHA, complete results and slowest timings.
+- Report real failures with logs for focused repair, new independent review and guarded push before rechecking the replacement SHA. Preserve privacy, protected files and all validation gates.
+- On success supply evidence for fresh independent verification. Ordinary workers cannot publish. Transfer to Echo for the authorized release role before any new commit. No approval of unseen packages.
