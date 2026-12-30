@@ -698,6 +698,32 @@ the same command works for every stable drone ID; DroneId 0 is the validated
 production percussion playback target. Listening and physical-device checks are
 separate.
 
+### Native drone evolving-texture model
+
+The bounded evolving-texture synthesis model is selectable beside the existing
+models through the same shared `drone` request and CLI:
+
+```sh
+python tools/aion.py drone param 0 model texture
+python tools/aion.py drone param 0 textureMorph 0.35
+python tools/aion.py drone param 0 textureMotion 0.60
+python tools/aion.py drone param 0 textureGrain 0.45
+```
+
+`model` also accepts `graintable`/`grain`/`wavetable` or `4`. Four fixed-size
+wavetables and three overlapping Hann grains run from construction-time storage
+with a slow morph sweep and grain windows that evolve independently of note
+pitch, while the pitched layer still follows the shared drone scale/tuning
+table. The appended bounded controls are `textureMorph` (0..1, 0.35),
+`textureMotion` (0..1, 0.30) and `textureGrain` (0..1, 0.45). They reuse the
+existing notes/gates/velocities, tuning, volume/pan/mute, solo, ADSR, drive and
+dry/wet export or stem buses; they are inert for analog and percussion models and
+do not change existing presets.
+
+`DroneState` v6 persists the appended texture parameters while v1-v5 states and
+projects load the neutral analog defaults; malformed or out-of-range values
+reject atomically. No visible controls or layout changed.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

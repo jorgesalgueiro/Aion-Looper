@@ -54,7 +54,7 @@ inline constexpr double dronePi = 3.14159265358979323846;
 enum class DroneWave : std::uint8_t { sine = 0, triangle = 1, sawtooth = 2, square = 3, pulse = 4 };
 // Dedicated native percussion models. Zero is the preserved analog voice bank,
 // so older state and every existing preset keep their analog sound unchanged.
-enum class DroneSynthModel : std::uint8_t { analog = 0, kick = 1, snare = 2, metallic = 3 };
+enum class DroneSynthModel : std::uint8_t { analog = 0, kick = 1, snare = 2, metallic = 3, texture = 4 };
 enum class DroneFilterType : std::uint8_t { lowpass = 0, highpass = 1, bandpass = 2, notch = 3 };
 enum class DroneNoiseType : std::uint8_t { white = 0, pink = 1, brown = 2 };
 enum class DroneRhythm : unsigned { harmonic = 0, dissonant = 1, random = 2, euclidean4 = 3, techno = 4, chaos = 5, fill = 6 };
@@ -68,9 +68,12 @@ enum class DroneParam : std::uint16_t {
     filterType, muted,
     // Appended percussion model controls. Existing indices, names, presets and
     // saved states keep their exact meanings; older states default to analog.
-    model, strike, pitchAmount, pitchDecay, ampDecay, tone, brightness, variation, modal
+    model, strike, pitchAmount, pitchDecay, ampDecay, tone, brightness, variation, modal,
+    // Appended evolving-texture model controls. They are inert outside the
+    // texture model so older models, presets and saved states stay unchanged.
+    textureMorph, textureMotion, textureGrain
 };
-inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::modal) + 1;
+inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::textureGrain) + 1;
 
 // Per-drone effect chain. It reuses the loop effect settings/kernels, but owns
 // its own bounded state so a drone chain can never touch a loop track's FX.
@@ -131,6 +134,10 @@ struct DroneRenderSettings {
     float brightness = 0.55f;   // Velocity-to-brightness sensitivity, 0..1.
     float variation = 0.25f;    // Deterministic per-hit variation, 0..1.
     float modal = 0.55f;        // Modal body / inharmonic metallic spread, 0..1.
+    // Evolving-texture model controls (inert outside model==texture).
+    float textureMorph = 0.35f;  // Base wavetable morph position, 0..1.
+    float textureMotion = 0.30f; // Morph sweep rate independent of pitch, 0..1.
+    float textureGrain = 0.45f;  // Grain window/timbre size, 0..1.
     bool muted = false, playing = false;
     // Message-owned hard-stop generation for STOP ALL/panic. A change forces an
     // immediate stop that bypasses the synchronized stop boundary.
@@ -571,6 +578,172 @@ struct DroneAdsr {
     bool active() const noexcept { return stage != idle; }
 };
 
+// Construction-time wavetable bank for the evolving-texture model. It is
+// immutable after DroneBank construction, shared read-only by audio voices and
+// never allocated or rebuilt from prepare/callbacks.
+struct DroneTextureTables {
+    static constexpr unsigned tableSize = 2048;
+    static constexpr unsigned waveCount = 4;
+    static constexpr unsigned harmonicCount = 8;
+    std::array<std::array<float, tableSize>, waveCount> waves{};
+    DroneTextureTables() noexcept {
+        for (unsigned wave = 0; wave < waveCount; ++wave) {
+            std::array<double, harmonicCount> amplitudes{}, phases{};
+            for (unsigned h = 0; h < harmonicCount; ++h) {
+                const double n = static_cast<double>(h + 1);
+                if (wave == 0) {
+                    amplitudes[h] = 1.0 / std::pow(n, 1.35);
+                    phases[h] = 0.0;
+                } else if (wave == 1) {
+                    amplitudes[h] = (h % 2 == 0 ? 1.0 : 0.35) / std::pow(n, 1.05);
+                    phases[h] = 0.0;
+                } else if (wave == 2) {
+                    amplitudes[h] = (h % 3 == 2 ? 0.95 : 0.45) / std::pow(n, 0.85);
+                    phases[h] = 0.25 * dronePi * static_cast<double>(((h + 1) * (h + 2)) % 4);
+                } else {
+                    amplitudes[h] = (0.40 + 0.55 * std::cos(1.7 * static_cast<double>(h))) / std::pow(n, 0.75);
+                    phases[h] = 0.37 * static_cast<double>(h * h);
+                }
+            }
+            std::array<double, tableSize> raw{};
+            double peak = 0.0;
+            for (unsigned i = 0; i < tableSize; ++i) {
+                const double position = 2.0 * dronePi * static_cast<double>(i) / tableSize;
+                double sum = 0.0;
+                for (unsigned h = 0; h < harmonicCount; ++h)
+                    sum += amplitudes[h] * std::sin(position * static_cast<double>(h + 1) + phases[h]);
+                raw[i] = sum;
+                peak = std::max(peak, std::abs(sum));
+            }
+            const double scale = peak > 0.0 ? 0.85 / peak : 0.0;
+            for (unsigned i = 0; i < tableSize; ++i)
+                waves[wave][i] = static_cast<float>(raw[i] * scale);
+        }
+    }
+};
+
+// Bounded evolving-texture voice. Construction-free fixed storage: three
+// overlapping Hann grains and a pitched morphing wavetable oscillator share one
+// read-only table bank. The morph sweep and grain windows evolve independently
+// of note pitch while the pitched layer still follows the shared drone tuning.
+// All work per sample is fixed and deterministic (bounded LCG, no allocation).
+struct DroneTextureVoice {
+    static constexpr unsigned grainCount = 3;
+    bool enabled = false, done = false;
+    const DroneTextureTables* tables = nullptr;
+    double sampleRate = 48000.0;
+    double morphBase = 0.35, morphPhase = 0.0, morphRate = 0.0;
+    double grainRate = 0.0, grainMix = 0.0;
+    double mainPhase = 0.0;
+    std::array<double, grainCount> grainPhase{};
+    std::array<double, grainCount> grainReadPhase{};
+    std::array<double, grainCount> grainMorphOffset{};
+    std::array<double, grainCount> grainRatio{};
+    double drive = 0.0, filterState = 0.0, filterCoeff = 1.0;
+    std::uint32_t rng = 0x1234567u;
+    DroneAdsr amp{};
+
+    static double clampValue(double value, double low, double high) noexcept {
+        return value < low ? low : (value > high ? high : value);
+    }
+    double nextRandom01() noexcept {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<double>(rng >> 8) * (1.0 / 16777216.0);
+    }
+    static double tableSample(const DroneTextureTables& bank, double morph, double phase) noexcept {
+        const double clamped = clampValue(morph, 0.0, 1.0);
+        const double wavePosition = clamped * static_cast<double>(DroneTextureTables::waveCount - 1);
+        const unsigned wave0 = std::min(static_cast<unsigned>(std::floor(wavePosition)),
+                                        DroneTextureTables::waveCount - 1);
+        const unsigned wave1 = std::min(wave0 + 1, DroneTextureTables::waveCount - 1);
+        const double waveFraction = wavePosition - static_cast<double>(wave0);
+        const double pos = (phase - std::floor(phase)) * static_cast<double>(DroneTextureTables::tableSize);
+        const unsigned index0 = static_cast<unsigned>(std::floor(pos)) & (DroneTextureTables::tableSize - 1);
+        const unsigned index1 = (index0 + 1) & (DroneTextureTables::tableSize - 1);
+        const double fraction = pos - std::floor(pos);
+        const auto& a = bank.waves[wave0];
+        const auto& b = bank.waves[wave1];
+        const double sampleA = a[index0] + (a[index1] - a[index0]) * fraction;
+        const double sampleB = b[index0] + (b[index1] - b[index0]) * fraction;
+        return sampleA + (sampleB - sampleA) * waveFraction;
+    }
+    void configure(const DroneTextureTables* bank, const DroneRenderSettings& settings,
+                   double rate, double velocity, std::uint64_t seed) noexcept {
+        *this = DroneTextureVoice{};
+        if (!bank) return;
+        enabled = true;
+        tables = bank;
+        sampleRate = rate > 0 ? rate : 48000.0;
+        morphBase = clampValue(settings.textureMorph, 0.0, 1.0);
+        const double motion = clampValue(settings.textureMotion, 0.0, 1.0);
+        // The morph sweep runs at 0.03..1.13 Hz, independent of note pitch.
+        morphRate = (0.03 + 1.1 * motion) / sampleRate;
+        const double grainSeconds = 0.020 + 0.160 * clampValue(settings.textureGrain, 0.0, 1.0);
+        grainRate = 1.0 / (grainSeconds * sampleRate);
+        const double tone = clampValue(settings.tone, 0.0, 1.0);
+        const double brightness = clampValue(settings.brightness, 0.0, 1.0);
+        drive = clampValue(settings.drive, 0.0, 100.0) / 100.0;
+        const double vel = clampValue(velocity, 0.0, 1.0);
+        const double cutoff = clampValue(320.0 * std::pow(36.0, tone)
+            * (0.55 + 0.75 * vel) * (0.60 + 0.80 * brightness),
+            80.0, sampleRate * 0.45);
+        filterCoeff = 1.0 - std::exp(-2.0 * dronePi * cutoff / sampleRate);
+        grainMix = 0.34 + 0.18 * brightness;
+        rng = static_cast<std::uint32_t>(seed ^ (seed >> 32)) | 1u;
+        static constexpr double offsets[grainCount] = {0.16, -0.14, 0.06};
+        static constexpr double ratios[grainCount] = {1.0, 1.003, 0.997};
+        for (unsigned g = 0; g < grainCount; ++g) {
+            grainPhase[g] = static_cast<double>(g) / static_cast<double>(grainCount);
+            grainReadPhase[g] = nextRandom01();
+            grainMorphOffset[g] = offsets[g] + (nextRandom01() - 0.5) * 0.08;
+            grainRatio[g] = ratios[g];
+        }
+        amp.configure(settings.attack, settings.decay, settings.sustain, settings.release, sampleRate);
+        amp.noteOn();
+    }
+    void noteOff() noexcept {
+        if (enabled && !done) amp.noteOff();
+    }
+    void release(double rate) noexcept {
+        if (!enabled || done) return;
+        amp.noteOff();
+        amp.releaseStep = std::max(amp.releaseStep, 1.0 / (0.015 * (rate > 0 ? rate : 48000.0)));
+    }
+    bool active() const noexcept { return enabled && !done && amp.stage != DroneAdsr::idle; }
+    double next(double frequency) noexcept {
+        if (!enabled || done || !tables) return 0.0;
+        // Keep every table harmonic below Nyquist even for extreme tuning.
+        const double pitched = clampValue(frequency, 1.0, sampleRate / 24.0);
+        morphPhase += morphRate;
+        if (morphPhase >= 1.0) morphPhase -= std::floor(morphPhase);
+        const double sweep = 0.5 - 0.5 * std::cos(2.0 * dronePi * morphPhase);
+        const double morph = clampValue(morphBase + (sweep - 0.5) * 0.7, 0.0, 1.0);
+        mainPhase += pitched / sampleRate;
+        mainPhase -= std::floor(mainPhase);
+        const double main = tableSample(*tables, morph, mainPhase);
+        double grains = 0.0;
+        for (unsigned g = 0; g < grainCount; ++g) {
+            grainPhase[g] += grainRate;
+            if (grainPhase[g] >= 1.0) {
+                grainPhase[g] -= std::floor(grainPhase[g]);
+                grainReadPhase[g] = nextRandom01();
+            }
+            grainReadPhase[g] += pitched * grainRatio[g] / sampleRate;
+            grainReadPhase[g] -= std::floor(grainReadPhase[g]);
+            const double window = 0.5 - 0.5 * std::cos(2.0 * dronePi * grainPhase[g]);
+            grains += tableSample(*tables, morph + grainMorphOffset[g], grainReadPhase[g]) * window;
+        }
+        const double mixed = main * 0.62 + grains * grainMix;
+        filterState += filterCoeff * (mixed - filterState);
+        double shaped = filterState;
+        if (drive > 0.0)
+            shaped = std::tanh(shaped * (1.0 + 3.0 * drive)) / (1.0 + 0.9 * drive);
+        const double envelope = static_cast<double>(amp.tick());
+        if (amp.stage == DroneAdsr::idle) done = true;
+        return shaped * envelope;
+    }
+};
+
 // Two cascaded TPT state-variable filters (24 dB/oct) with bounded saturation.
 struct DroneFilter {
     double ic1a = 0, ic2a = 0, ic1b = 0, ic2b = 0;
@@ -606,10 +779,12 @@ struct DroneFilter {
 struct DroneVoice {
     bool active = false;
     bool percussionModel = false;
+    bool textureModel = false;
     unsigned track = 0;
     std::uint64_t serial = 0, releaseFrame = 0;
-    // Construction-time heap bank: keeps DroneBank's stack footprint unchanged.
+    // Construction-time heap banks: keep DroneBank's stack footprint unchanged.
     DronePercussionVoice* percussion = nullptr;
+    DroneTextureVoice* texture = nullptr;
     double frequency = 440, targetFrequency = 440, glideCoefficient = 0;
     double increment1 = 0, increment2 = 0, incrementSub = 0, incrementUni = 0;
     double phase1 = 0, phase2 = 0, phaseSub = 0, phaseUni = 0;
@@ -667,7 +842,12 @@ public:
     struct PercussionVoiceBank {
         std::array<DronePercussionVoice, droneVoiceCapacity> voices{};
     };
-    DroneBank() : percussionVoices(std::make_unique<PercussionVoiceBank>()),
+    struct TextureVoiceBank {
+        std::array<DroneTextureVoice, droneVoiceCapacity> voices{};
+    };
+    DroneBank() : textureTables(std::make_unique<DroneTextureTables>()),
+                  textureVoices(std::make_unique<TextureVoiceBank>()),
+                  percussionVoices(std::make_unique<PercussionVoiceBank>()),
                   spectralFreeze(std::make_unique<DroneSpectralFreeze>()) {
         (void)spectralFreeze->prepareStopped(defaultFreezeSource(48000.0));
     }
@@ -705,6 +885,7 @@ public:
         storagePrepared = false;
         voices.fill({});
         if (percussionVoices) for (auto& voice : percussionVoices->voices) voice = DronePercussionVoice{};
+        if (textureVoices) for (auto& voice : textureVoices->voices) voice = DroneTextureVoice{};
         fadingSteals = false;
         fadeFrames = static_cast<unsigned>(std::clamp(rate * 0.002, 1.0, 2048.0));
         tracks.fill({});
@@ -1227,7 +1408,9 @@ private:
                 // Panic must also retire long, already-releasing pads without a hard cut.
                 for (auto& voice : voices) {
                     if (!voice.active || voice.track != d) continue;
-                    if (voice.percussionModel && voice.percussion) {
+                    if (voice.textureModel && voice.texture) {
+                        voice.texture->release(rate);
+                    } else if (voice.percussionModel && voice.percussion) {
                         voice.percussion->release(rate);
                     } else {
                         voice.amp.noteOff();
@@ -1841,14 +2024,24 @@ private:
         voice->active = true;
         voice->track = track;
         voice->serial = ++serialCounter;
-        voice->percussionModel = settings.model != static_cast<std::uint8_t>(DroneSynthModel::analog);
+        voice->percussionModel = settings.model == static_cast<std::uint8_t>(DroneSynthModel::kick)
+            || settings.model == static_cast<std::uint8_t>(DroneSynthModel::snare)
+            || settings.model == static_cast<std::uint8_t>(DroneSynthModel::metallic);
+        voice->textureModel = settings.model == static_cast<std::uint8_t>(DroneSynthModel::texture);
         if (voice->percussionModel && percussionVoices) {
             const auto index = static_cast<std::size_t>(voice - voices.data());
             voice->percussion = index < percussionVoices->voices.size()
                 ? &percussionVoices->voices[index] : nullptr;
         }
-        if (voice->percussionModel && !voice->percussion) {
+        if (voice->textureModel && textureVoices) {
+            const auto index = static_cast<std::size_t>(voice - voices.data());
+            voice->texture = index < textureVoices->voices.size()
+                ? &textureVoices->voices[index] : nullptr;
+        }
+        if ((voice->percussionModel && !voice->percussion)
+            || (voice->textureModel && !voice->texture)) {
             voice->percussionModel = false;
+            voice->textureModel = false;
             voice->active = false;
             return;
         }
@@ -1865,7 +2058,7 @@ private:
         }
         lastFrequency[track] = voice->targetFrequency;
         voice->releaseFrame = currentFrame + static_cast<std::uint64_t>(std::max(1.0, durationSeconds * sr));
-        if (!voice->percussionModel) {
+        if (!voice->percussionModel && !voice->textureModel) {
             voice->amp.configure(settings.attack, settings.decay, settings.sustain, settings.release, sr);
             voice->amp.noteOn();
             voice->pitchEnvelope = settings.punch;
@@ -1879,18 +2072,32 @@ private:
         voice->detune2 = randomDetune();
         voice->detune3 = 8.0 + static_cast<double>(settings.unison) * 14.0;
         const double panJitter = randomPan();
+        const bool struckModel = voice->percussionModel || voice->textureModel;
         const double pan = std::clamp(static_cast<double>(settings.pan)
-            + (voice->percussionModel ? panJitter * static_cast<double>(settings.variation) : panJitter),
+            + (struckModel ? panJitter * static_cast<double>(settings.variation) : panJitter),
             -1.0, 1.0);
         const double angle = (pan + 1.0) * dronePi / 4.0;
         voice->leftGain = std::cos(angle);
         voice->rightGain = std::sin(angle);
-        if (voice->percussionModel && pan == 0.0) {
+        if (struckModel && pan == 0.0) {
             // Exact centre mono compatibility is independent of libm trig rounding.
             voice->leftGain = voice->rightGain = std::sqrt(0.5);
+        } else if (voice->textureModel && pan <= -1.0) {
+            voice->leftGain = 1.0; voice->rightGain = 0.0;
+        } else if (voice->textureModel && pan >= 1.0) {
+            voice->leftGain = 0.0; voice->rightGain = 1.0;
         }
         const unsigned overlap = activeVoices(track);
         voice->amplitude = 0.20 * accent / std::sqrt(static_cast<double>(std::max(1u, overlap)));
+        if (voice->textureModel && textureTables) {
+            const std::uint64_t fixedSeed = 0x2d358dccaa6c78a5ull
+                ^ (static_cast<std::uint64_t>(track + 1) * 0x9e3779b97f4a7c15ull);
+            const std::uint64_t seed = settings.variation > 0.0f
+                ? (fixedSeed ^ (voice->serial * 0xbf58476d1ce4e5b9ull)) : fixedSeed;
+            voice->texture->configure(textureTables.get(), settings, sr,
+                std::clamp(velocity, 0.0, 1.0), seed);
+            voice->amplitude = 0.22 * accent / std::sqrt(static_cast<double>(std::max(1u, overlap)));
+        }
         if (voice->percussionModel) {
             const std::uint64_t fixedSeed = 0x51ed270b27d4b3a1ull
                 ^ (static_cast<std::uint64_t>(track + 1) * 0x9e3779b97f4a7c15ull);
@@ -1902,6 +2109,7 @@ private:
         }
     }
     bool voiceStillActive(const DroneVoice& voice) const noexcept {
+        if (voice.textureModel) return voice.texture && voice.texture->active();
         return voice.percussionModel ? (voice.percussion && voice.percussion->active()) : voice.amp.active();
     }
     double randomDetune() noexcept {
@@ -1938,6 +2146,12 @@ private:
         }
     }
     double voiceSample(DroneVoice& v, const DroneRenderSettings& s, std::uint64_t frame) noexcept {
+        if (v.textureModel && v.texture) {
+            v.frequency += (v.targetFrequency - v.frequency) * v.glideCoefficient;
+            v.lastSample = v.texture->next(v.frequency) * v.amplitude;
+            if (frame >= v.releaseFrame) v.texture->noteOff();
+            return v.lastSample;
+        }
         if (v.percussionModel && v.percussion) {
             v.lastSample = v.percussion->next() * v.amplitude;
             return v.lastSample;
@@ -1994,8 +2208,9 @@ private:
     void releaseTrack(unsigned track) noexcept {
         for (auto& voice : voices) {
             if (!voice.active || voice.track != track) continue;
-            if (voice.percussionModel && voice.percussion) voice.percussion->release(rate);
-            else if (!voice.percussionModel) voice.amp.noteOff();
+            if (voice.textureModel && voice.texture) voice.texture->release(rate);
+            else if (voice.percussionModel && voice.percussion) voice.percussion->release(rate);
+            else if (!voice.percussionModel && !voice.textureModel) voice.amp.noteOff();
         }
     }
     // Retained stop release: only the voices that existed when it was armed. A
@@ -2004,8 +2219,9 @@ private:
     void releaseTrackUpTo(unsigned track, std::uint64_t serial) noexcept {
         for (auto& voice : voices) {
             if (!voice.active || voice.track != track || voice.serial > serial) continue;
-            if (voice.percussionModel && voice.percussion) voice.percussion->release(rate);
-            else if (!voice.percussionModel) voice.amp.noteOff();
+            if (voice.textureModel && voice.texture) voice.texture->release(rate);
+            else if (voice.percussionModel && voice.percussion) voice.percussion->release(rate);
+            else if (!voice.percussionModel && !voice.textureModel) voice.amp.noteOff();
         }
     }
 
@@ -2041,6 +2257,8 @@ private:
     // D/B setting then stays intact so prepare can size from it instead of
     // refusing it against unbuilt storage.
     bool storagePrepared = false;
+    std::unique_ptr<DroneTextureTables> textureTables;
+    std::unique_ptr<TextureVoiceBank> textureVoices;
     std::unique_ptr<PercussionVoiceBank> percussionVoices;
     std::unique_ptr<DroneSpectralFreeze> spectralFreeze;
     DroneSpectralFreeze::SourceIdentity freezeSourceIdentity{};

@@ -409,6 +409,35 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertFalse(refused['ok'], refused)
                 self.assertEqual(len(calls), 1, 'unknown drone id sends only the snapshot read')
 
+    def test_drone_param_command_forwards_texture_model_and_parameters(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 41, 'drones': [{'id': 0}]}
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            return {'ok': True, **request}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                for key, raw, expected in (('model', 'texture', 'texture'),
+                                           ('textureMorph', '0.35', 0.35),
+                                           ('textureMotion', '0.6', 0.6),
+                                           ('textureGrain', '0.45', 0.45)):
+                    calls.clear()
+                    receipt = API.main(['--root', directory, '--instance', 'healthy',
+                                        'drone', 'param', '0', key, raw])
+                    self.assertTrue(receipt['ok'], receipt)
+                    self.assertEqual(len(calls), 2, calls)
+                    request = calls[1]
+                    self.assertEqual(request['operation'], 'drone')
+                    self.assertEqual(request['action'], 'param')
+                    self.assertEqual(request['id'], 0)
+                    self.assertEqual(request['key'], key)
+                    self.assertEqual(request['value'], expected)
+                    self.assertEqual(request['generation'], 41)
+
     def test_hosted_instrument_commands_use_shared_generation_and_expiry_fence(self):
         calls = []
         base_snapshot = {'ok': True, 'generation': 61, 'hostedInstrument': {

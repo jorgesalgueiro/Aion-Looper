@@ -22802,3 +22802,37 @@ LOCAL EVIDENCE (all passed):
 COVERAGE: core `--drone` covers 44.1/48/96 kHz x 64/128 PCM determinism, attack/decay, tuning spectra, velocity brightness, variation, mono/levels, dry/wet+stem taps, zero allocation and existing drone regressions. Processor `--drone` 64/128 covers production DroneId 0 audible models, zero callback allocation, stop release/no stuck notes, invalid param rejection, copy/clear, v5 roundtrip, v4 compatibility and malformed-state preservation. CliDiscovery 16 tests pass including new mapping.
 
 REMAINING: coordinator configured Windows/Linux 64/128 validation, master-record profiles, fresh independent audio/state/concurrency review, guarded commit/push. Device/listening checks remain unrun and unclaimed.
+Author: OpenCode DeepSeek V4.1 Flash 1214, implementation worker
+Date: 2026-12-30
+Checkpoint: HEAD 194fbc4762ad80e8a9796932be19c0288a1d95f3 + committed percussion slice
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native evolving-texture synthesis layer for the drone instrument (bounded wavetable/grain texture independent of pitch)
+ACTIVE ASSIGNMENT: Implement the next approved drone roadmap slice from docs/DRONE_SYNTH_PROPOSAL.md: bounded evolving-texture synthesis selectable as an additional drone model beside analog/kick/snare/metallic, integrated for DroneId 0 through the shared drone request, CLI and versioned DroneState path (v6 with v1-v5 compatibility), with no visible controls and no changes to existing model audio, IDs, notes/CLR/copy/tuning/FX/mute/solo/export or presets.
+ACCEPTANCE CHECKLIST:
+- Bounded fixed-size texture state with construction-time storage, zero callback allocation/locking and deterministic reproducible output.
+- Focused 44.1/48/96 kHz and 64/128 native PCM checks for texture movement, tuning, stereo/mono, levels, release/stop, copy/clear and dry/wet plus stem taps.
+- Production DroneId 0 shared-command, CLI, v6 roundtrip, v1-v5 analog compatibility and malformed-state rejection checks at 64/128.
+- Existing drone, percussion, preset, master-record stem and project-save regressions retained with no UI/resource changes.
+- Fresh independent audio/state/concurrency review before guarded commit and push.Author: OpenCode DeepSeek V4.1 Flash 1214, implementation worker
+Date: 2026-12-30
+Checkpoint: HEAD 45ea7e873bf54871a9e83fe1db0a066cc159062e + uncommitted candidate
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native evolving-texture synthesis layer (drone model texture)
+ACTIVE ASSIGNMENT: Candidate complete; deterministic acceptance and independent audit pending.
+OUTCOME: Added bounded construction-time wavetable/grain texture model (model 4/texture) for DroneId 0 through shared drone request, CLI param, and DroneState v6 with v1-v5 analog defaults. Controls textureMorph/textureMotion/textureGrain appended; inert for existing models. No UI or existing model audio changes.
+FILES: source/core/DroneBank.h, source/plugin/Processor.cpp, tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, tests/CliDiscoveryTests.py, tools/aion.py, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md.
+EVIDENCE: build/texture-dev/core-build-3-20261230T175559126557Z-daa2bd9b.log; proc-build-3-20261230T180230498903Z-d16daf76.log; core-drone-final-20261230T180838060677Z-bf90f870.log; proc-drone-64-final-20261230T180838075390Z-93d1cfb9.log; proc-drone-128-final-20261230T180838076567Z-39da7eff.log; cli-discovery-20261230T175508603575Z-3f86b373.log (17 OK). Focused tests passed at 44.1/48/96 kHz, 64/128, allocation/free zero; initial failed hard-pan exactness retained as core-drone-20261230T175508565198Z-d1694253.log then fixed.
+PENDING: Coordinator applicable Windows/Linux full build/checks and regressions, fresh independent audio/state/concurrency review. Listening/device unverified.
+Author: independent audit, 2026-12-30
+Checkpoint: HEAD 45ea7e873bf54871a9e83fe1db0a066cc159062e + uncommitted texture candidate
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native evolving-texture drone model (DroneId 0) Linux compile/gate repair
+ACTIVE ASSIGNMENT: Repair the deterministic Linux isolated gate failure and any same-class -Werror diagnostics in the current texture candidate, keeping texture DSP/state/CLI behavior unchanged. Fix source/core/DroneBank.h:671 DroneTextureVoice::configure unused `frequency` parameter (remove it and update the call at the texture configure site, or explicitly mark it unused) and tests/CoreTests.cpp:504 highFrequencyRatio unused `rate` parameter. Correct docs/CLI.md 'Three fixed-size wavetables' to four to match waveCount=4. Re-run focused Windows texture checks and the Linux isolated gate (linux_gate.py) and the blocked drone/full-preset checks before resubmitting; do not alter existing models, saved-state v1-v6 behavior or protected paths.
+ACCEPTANCE CHECKLIST:
+- Linux isolated gate builds aion_core_tests, aion_dusk_processor_tests and aion_afx_definition_tests with -Werror=unused-parameter and regenerated compiler cache, and exits 0.
+- Windows core-drone and processor-drone 64/128 texture tests still pass with zero callback allocation and v6/v5 state coverage.
+- Previously notRun checks blocked by linux-isolated-project-contracts (including linux-isolated-drone-contracts) are re-run and reported.
+- Focused independent audio/state/concurrency review confirms the repair changes no texture audio behavior and touches no protected files.

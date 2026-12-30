@@ -312,4 +312,16 @@ decide whether the instrument has the desired character.
   64/128 tests, production frontend tests, WSLg/Linux packaged smoke tooling
   (`tools/PackagedSmoke/`) and Windows WebView2 first-click coverage were added
   without visible UI changes.
+- Candidate 30 December 2026 (evolving texture): `model` adds bounded texture
+  synthesis (`4` / `texture`, aliases `graintable`/`grain`/`wavetable`) beside
+  analog/kick/snare/metallic for DroneId 0 through the shared `drone` request,
+  CLI and `DroneState` v6. Four construction-time wavetables and three fixed
+  overlapping Hann grains evolve with a slow morph sweep and grain windows
+  independent of pitch while following the shared tuning table; appended
+  bounded `textureMorph`, `textureMotion` and `textureGrain` controls are inert
+  outside the texture model. Notes, gates, CLR, complete copy, tuning, FX,
+  mute/solo, dry/wet export and stems are shared; v1-v5 states and presets keep
+  their analog/percussion defaults. No visible controls or layout changed;
+  focused 44.1/48/96 kHz 64/128 PCM checks and v6/v5 production tests cover the
+  slice, while listening and physical-device validation remain separate.
 

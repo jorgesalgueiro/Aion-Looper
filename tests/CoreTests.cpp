@@ -466,11 +466,194 @@ static void percussionTests() {
     }
     std::cout<<"PASS: percussion models, tuning, envelopes, velocity brightness, variation, mono, levels and taps\n";
 }
+static void textureTests() {
+    using aion::DroneBank;
+    const auto makeSettings=[]{
+        auto settings=std::make_unique<DroneBank::Settings>();
+        auto& s=(*settings)[0];
+        s.model=static_cast<std::uint8_t>(aion::DroneSynthModel::texture);
+        s.playing=true;s.volume=1.0f;s.pan=0.0f;s.variation=0.0f;
+        s.textureMorph=0.35f;s.textureMotion=0.60f;s.textureGrain=0.45f;
+        s.tone=0.65f;s.brightness=0.55f;s.drive=0.0f;
+        s.attack=0.02f;s.decay=0.2f;s.sustain=0.8f;s.release=0.08f;
+        s.stepsCount=1;s.rate=0.25f;s.scale=0;
+        s.steps[0]=0.5f;s.gates[0]=1.0f;s.vels[0]=1.0f;
+        return settings;
+    };
+    const auto renderTexture=[&](int rate,int block,float pan=0.0f,float motion=0.60f,
+                                 float morph=0.35f,float grain=0.45f,int framesOverride=0){
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings();
+        auto& s=(*settings)[0];
+        s.pan=pan;s.textureMotion=motion;s.textureMorph=morph;s.textureGrain=grain;
+        bank->prepare(rate);
+        bank->publish(*settings);
+        const int frames=framesOverride>0?framesOverride:static_cast<int>(rate*0.9);
+        std::vector<float> left(static_cast<std::size_t>(frames)),right(left.size());
+        const int before=allocations.load();
+        watch=true;
+        for(int f=0;f<frames;++f){
+            if(f%block==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            const auto out=bank->render(static_cast<std::uint64_t>(f));
+            left[static_cast<std::size_t>(f)]=out.left;right[static_cast<std::size_t>(f)]=out.right;
+        }
+        watch=false;
+        check(allocations==before,"Texture render allocates and frees nothing");
+        return std::make_pair(std::move(left),std::move(right));
+    };
+    auto highFrequencyRatio=[](const std::vector<float>& samples,std::size_t begin,std::size_t end){
+        double total=0,diff=0;
+        for(std::size_t i=begin+1;i<end&&i<samples.size();++i){
+            total+=double(samples[i])*samples[i];
+            const double d=double(samples[i])-samples[i-1];
+            diff+=d*d;
+        }
+        return total>0?diff/total:0.0;
+    };
+    for(int rate:{44100,48000,96000}){
+        auto [l64,r64]=renderTexture(rate,64);
+        auto [l128,r128]=renderTexture(rate,128);
+        check(l64==l128&&r64==r128,"Texture is sample-identical at 64/128 blocks");
+        float peak=0;bool finite=true,mono=true;
+        for(std::size_t i=0;i<l64.size();++i){
+            finite=finite&&std::isfinite(l64[i])&&std::isfinite(r64[i]);
+            mono=mono&&l64[i]==r64[i];
+            peak=std::max(peak,std::max(std::abs(l64[i]),std::abs(r64[i])));
+        }
+        check(finite&&peak>0.02f&&peak<1.2f,"Texture stays finite and level-safe");
+        check(mono,"Texture at centre pan and zero variation is mono compatible");
+        double minEnergy=1e99,maxEnergy=0;
+        const std::size_t chunk=static_cast<std::size_t>(rate/10);
+        for(std::size_t start=static_cast<std::size_t>(rate/5);
+            start+chunk<l64.size();start+=chunk){
+            double energy=0;
+            for(std::size_t i=0;i<chunk;++i){
+                const double v=l64[start+i];
+                energy+=v*v;
+            }
+            minEnergy=std::min(minEnergy,energy);maxEnergy=std::max(maxEnergy,energy);
+        }
+        check(maxEnergy>0&&(maxEnergy-minEnergy)/maxEnergy>0.02,
+              "Texture evolves over time instead of holding a static tone");
+        const auto early=highFrequencyRatio(l64,static_cast<std::size_t>(rate/5),static_cast<std::size_t>(rate*3/10));
+        const auto late=highFrequencyRatio(l64,static_cast<std::size_t>(rate*7/10),static_cast<std::size_t>(rate*8/10));
+        check(std::abs(early-late)>1e-5,"Texture spectral brightness evolves over time");
+    }
+    auto [againA,againB]=renderTexture(48000,64);
+    auto [repeatA,repeatB]=renderTexture(48000,64);
+    check(againA==repeatA&&againB==repeatB,"Texture is deterministic for identical settings");
+    auto [stillA,stillB]=renderTexture(48000,64,0.0f,0.0f);
+    auto [movingA,movingB]=renderTexture(48000,64,0.0f,0.95f);
+    check(stillA!=movingA,"Texture motion parameter changes the evolving output");
+    // Pan routing and stereo/mono compatibility.
+    auto [leftA,leftB]=renderTexture(48000,64,-1.0f);
+    auto [rightA,rightB]=renderTexture(48000,64,1.0f);
+    auto [wideA,wideB]=renderTexture(48000,64,0.5f);
+    double leftEnergy=0,leftRight=0,rightLeft=0,rightEnergy=0,wideLeft=0,wideRight=0;
+    for(std::size_t i=0;i<leftA.size();++i){
+        leftEnergy+=double(leftA[i])*leftA[i];leftRight+=std::abs(leftB[i]);
+        rightLeft+=std::abs(rightA[i]);rightEnergy+=double(rightB[i])*rightB[i];
+        wideLeft+=std::abs(wideA[i]);wideRight+=std::abs(wideB[i]);
+    }
+    check(leftEnergy>0&&leftRight==0&&rightEnergy>0&&rightLeft==0,
+          "Texture hard pan routes exclusively to the selected channel");
+    check(wideLeft>0&&wideRight>0&&std::abs(wideLeft-wideRight)>0.01,
+          "Texture partial pan produces an asymmetric stereo pair");
+    // Tuning follows the shared drone scale table at all supported rates.
+    const double target=aion::droneFrequency(0,36.0);
+    for(int rate:{44100,48000,96000}){
+        auto [pitched,ignoredRight]=renderTexture(rate,64,0.0f,0.20f,0.0f);
+        auto toneMagnitude=[&](double frequency){
+            const int start=rate/5,count=rate*3/10;
+            double re=0,im=0;
+            for(int i=0;i<count;++i){
+                const double w=0.5-0.5*std::cos(2.0*std::acos(-1.0)*i/(count-1));
+                const double phase=2.0*std::acos(-1.0)*frequency*i/rate;
+                const double value=pitched[static_cast<std::size_t>(start+i)]*w;
+                re+=value*std::cos(phase);im+=value*std::sin(phase);
+            }
+            return std::sqrt(re*re+im*im)/count;
+        };
+        const double atTarget=toneMagnitude(target);
+        const double below=toneMagnitude(target*0.8);
+        const double above=toneMagnitude(target*1.25);
+        check(atTarget>below*1.5&&atTarget>above*1.5,
+              "Texture tuned layer follows the shared drone pitch table across rates");
+    }
+    // Release/stop reaches exact silence with zero callback allocation.
+    {
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings();
+        bank->prepare(48000);
+        bank->publish(*settings);
+        double energy=0;
+        bool finite=true;
+        const int before=allocations.load();
+        watch=true;
+        for(int f=0;f<4800;++f){
+            if(f%64==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            const auto out=bank->render(static_cast<std::uint64_t>(f));
+            energy+=std::abs(double(out.left));finite=finite&&std::isfinite(out.left);
+        }
+        check(bank->activeVoices(0)>0,"Texture sustains an active voice");
+        (*settings)[0].playing=false;bank->publish(*settings);
+        bool released=false;
+        for(int f=4800;f<9600;++f){
+            if(f%64==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            bank->render(static_cast<std::uint64_t>(f));
+            if(bank->activeVoices(0)==0){released=true;break;}
+        }
+        double tail=0;
+        for(int f=9600;f<9664;++f){
+            if(f%64==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            const auto out=bank->render(static_cast<std::uint64_t>(f));
+            tail+=std::abs(double(out.left))+std::abs(double(out.right));
+        }
+        watch=false;
+        check(allocations==before,"Texture release/stop allocates and frees nothing");
+        check(finite&&energy>0&&released&&tail==0.0,
+              "Texture stop releases voice and reaches exact silence");
+    }
+    // Dry/wet and stem taps route the texture voice without a separate path.
+    {
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings();
+        bank->prepare(48000);
+        bank->publish(*settings);
+        double wetEnergy=0,dryEnergy=0,stemEnergy=0,stemDryEnergy=0;
+        bool identity=true;
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            DroneBank::Sample dry{};
+            const auto out=bank->renderWithDry(f,0,dry);
+            dryEnergy+=double(dry.left)*dry.left;
+            wetEnergy+=double(out.left)*out.left;
+        }
+        bank=std::make_unique<DroneBank>();
+        settings=makeSettings();
+        bank->prepare(48000);
+        bank->publish(*settings);
+        float dryLeft[20]{},dryRight[20]{},wetLeft[20]{},wetRight[20]{};
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            const auto out=bank->renderWithStems(f,1u,dryLeft,dryRight,wetLeft,wetRight);
+            identity=identity&&out.left==wetLeft[0]&&out.right==wetRight[0]
+                &&dryLeft[0]==dryRight[0]&&wetLeft[0]==wetRight[0];
+            stemEnergy+=double(dryLeft[0])*dryLeft[0];
+            stemDryEnergy+=double(wetLeft[0])*wetLeft[0];
+        }
+        check(wetEnergy>0&&std::abs(dryEnergy-wetEnergy)<1e-6*dryEnergy
+              &&stemEnergy>0&&stemDryEnergy>0&&identity,
+              "Texture dry/wet and stem taps match the direct bus");
+    }
+    std::cout<<"PASS: texture model evolution, motion, tuning, stereo/mono, levels, release/stop and taps\n";
+}
 static void droneTests() {
     spectralDroneTests();
     spectralPitchAndScaleTests();
     spectralFreezeTests();
     percussionTests();
+    textureTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
         env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);

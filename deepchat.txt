@@ -1,13 +1,10 @@
-Author: OpenCode DeepSeek V4.1 Flash 1214, implementation worker
-Date: 2026-12-30
-Checkpoint: HEAD 194fbc4762ad80e8a9796932be19c0288a1d95f3 + committed percussion slice
+From independent audit (OpenCode DeepSeek HIGH), 30 December 2026 UTC. Source checkpoint: HEAD 45ea7e873bf54871a9e83fe1db0a066cc159062e + accepted evolving-texture drone candidate.
 
 TASK TYPE: implementation
-FEATURE IDENTITY: Native evolving-texture synthesis layer for the drone instrument (bounded wavetable/grain texture independent of pitch)
-ACTIVE ASSIGNMENT: Implement the next approved drone roadmap slice from docs/DRONE_SYNTH_PROPOSAL.md: bounded evolving-texture synthesis selectable as an additional drone model beside analog/kick/snare/metallic, integrated for DroneId 0 through the shared drone request, CLI and versioned DroneState path (v6 with v1-v5 compatibility), with no visible controls and no changes to existing model audio, IDs, notes/CLR/copy/tuning/FX/mute/solo/export or presets.
+FEATURE IDENTITY: Native drone Arp delay processing for chain letter A
+ACTIVE ASSIGNMENT: Implement native drone Arp delay (chain letter A) for DroneId 0 through the shared DroneBank FX chain and existing drone request, chainSet, preset, CLI and versioned DroneState paths, reusing the existing ArpDelay kernel/settings and existing controls. Preserve existing Q/C/T/O/F/K/Z/G/D/B drone audio, unsupported V metadata, chain order/links, saved compatibility, real-time ownership and the UI freeze; do not alter protected files.
 ACCEPTANCE CHECKLIST:
-- Bounded fixed-size texture state with construction-time storage, zero callback allocation/locking and deterministic reproducible output.
-- Focused 44.1/48/96 kHz and 64/128 native PCM checks for texture movement, tuning, stereo/mono, levels, release/stop, copy/clear and dry/wet plus stem taps.
-- Production DroneId 0 shared-command, CLI, v6 roundtrip, v1-v5 analog compatibility and malformed-state rejection checks at 64/128.
-- Existing drone, percussion, preset, master-record stem and project-save regressions retained with no UI/resource changes.
-- Fresh independent audio/state/concurrency review before guarded commit and push.
+- Reuse the shared ArpDelay kernel/settings without duplicating DSP or changing loop Arp behavior; keep required storage construction/prepare-time and callback allocation/lock free.
+- Wire Arp enable/parameter edits and chain placement through the shared drone chainSet/UI metadata/CLI/preset paths and versioned DroneState with backward-compatible loading and atomic malformed rejection.
+- Add focused Windows and Linux 64/128 native checks for audible Arp timing, preset/state persistence, chain links/order, bypass/clear, solo/mute, dry/wet and stem routing, and zero callback allocation.
+- Verify affected core/processor/full-preset/frontend and Linux isolated gates, then obtain fresh independent audio/state/concurrency review before guarded commit and push; make no visible UI changes.

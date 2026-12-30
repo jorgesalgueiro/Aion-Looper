@@ -10608,7 +10608,8 @@ constexpr const char* droneParamNames[] = {
     "cutoff","res","envMod","drive","attack","decay","sustain","release","punch","fmAmt",
     "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","rate","stepsCount","scale",
     "filterType","muted",
-    "model","strike","pitchAmount","pitchDecay","ampDecay","tone","brightness","variation","modal"};
+    "model","strike","pitchAmount","pitchDecay","ampDecay","tone","brightness","variation","modal",
+    "textureMorph","textureMotion","textureGrain"};
 static_assert(sizeof(droneParamNames)/sizeof(droneParamNames[0])==aion::droneParamCount,"drone parameter names must cover the enum");
 const char* const droneWaveNames[]={"sine","triangle","sawtooth","square","pulse"};
 const char* const droneNoiseNames[]={"white","pink","brown"};
@@ -10666,10 +10667,11 @@ bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,c
             if(name=="kick"){settings.model=1;return true;}
             if(name=="snare"||name=="noise"){settings.model=2;return true;}
             if(name=="metallic"||name=="metal"||name=="modal"){settings.model=3;return true;}
+            if(name=="texture"||name=="graintable"||name=="grain"||name=="wavetable"){settings.model=4;return true;}
         }
         double modelNumber=0;
         if(!droneNumber(value,modelNumber))return false;
-        return droneSetEnum(settings.model,modelNumber,3);
+        return droneSetEnum(settings.model,modelNumber,4);
     }
     double number=0;
     if(!droneNumber(value,number))return false;
@@ -10712,6 +10714,9 @@ bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,c
         case aion::DroneParam::brightness:return droneSetFloat(settings.brightness,number,0,1);
         case aion::DroneParam::variation:return droneSetFloat(settings.variation,number,0,1);
         case aion::DroneParam::modal:return droneSetFloat(settings.modal,number,0,1);
+        case aion::DroneParam::textureMorph:return droneSetFloat(settings.textureMorph,number,0,1);
+        case aion::DroneParam::textureMotion:return droneSetFloat(settings.textureMotion,number,0,1);
+        case aion::DroneParam::textureGrain:return droneSetFloat(settings.textureGrain,number,0,1);
         default:return false;
     }
 }
@@ -10800,6 +10805,9 @@ juce::var droneParamValue(const aion::DroneRenderSettings& settings,unsigned ind
         case aion::DroneParam::brightness:return settings.brightness;
         case aion::DroneParam::variation:return settings.variation;
         case aion::DroneParam::modal:return settings.modal;
+        case aion::DroneParam::textureMorph:return settings.textureMorph;
+        case aion::DroneParam::textureMotion:return settings.textureMotion;
+        case aion::DroneParam::textureGrain:return settings.textureGrain;
     }
     return {};
 }
@@ -13327,7 +13335,7 @@ bool AionProcessor::readDroneFreeze(const juce::ValueTree& freeze,DroneFreezeMod
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
-    root.setProperty("version",5,nullptr);
+    root.setProperty("version",6,nullptr);
     root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
     root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
     for(unsigned id=0;id<droneSession.count;++id){
@@ -13366,7 +13374,7 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     if(!root.isValid())return true; // Older state has no native drone bank.
     double version=0;
     if(!droneInteger(root.getProperty("version"),version)
-        ||(version<1||version>5))return false;
+        ||(version<1||version>6))return false;
     double countNumber=0;
     if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
     const int count=static_cast<int>(countNumber);
@@ -13435,6 +13443,7 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
         }
         // Version 2 adds the native chain; version 4 adds DroneId 0's bounded
         // spectral freeze model; version 5 appends the optional percussion model
+        // parameters; version 6 appends the optional evolving-texture model
         // parameters above. Older entries keep analog defaults and inactive freeze.
         const auto chain=drone.getChildWithName("Chain");
         if(version<4){
