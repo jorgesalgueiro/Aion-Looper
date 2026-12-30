@@ -330,10 +330,147 @@ static void spectralPitchAndScaleTests() {
           "Spectral rejects retune entirely below audio band");
     std::cout<<"PASS: spectral original pitch, drone scale/tuning accuracy, bounded retune and invalid map rejection\n";
 }
+static void percussionTests() {
+    using aion::DroneBank;
+    using aion::DroneRenderSettings;
+    const auto makeSettings=[](int model){
+        auto settings=std::make_unique<DroneBank::Settings>();
+        auto& s=(*settings)[0];
+        s.model=static_cast<std::uint8_t>(model);
+        s.playing=true;s.volume=1.0f;s.pan=0.0f;variation:s.variation=0.0f;
+        s.stepsCount=1;s.rate=0.25f;s.scale=0;s.steps[0]=0.5f;s.gates[0]=1.0f;s.vels[0]=1.0f;
+        s.strike=0.65f;s.pitchAmount=18.0f;s.pitchDecay=0.035f;s.ampDecay=0.3f;
+        s.tone=0.65f;s.brightness=0.7f;s.modal=0.55f;s.noiseMix=0.5f;s.drive=0.0f;
+        return settings;
+    };
+    const auto renderModel=[&](int model,int rate,int block,bool variation= false,double velocity=1.0,
+                               double pitchAmount=18.0,int steps=0,double ampDecay=0.3){
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings(model);
+        auto& s=(*settings)[0];
+        s.variation=variation?1.0f:0.0f;s.pitchAmount=static_cast<float>(pitchAmount);
+        s.ampDecay=static_cast<float>(ampDecay);s.vels[0]=static_cast<float>(velocity);
+        if(steps>0){s.stepsCount=static_cast<std::uint16_t>(steps);s.rate=1.0f;
+            s.gates[1]=1.0f;s.vels[1]=static_cast<float>(velocity);s.steps[1]=s.steps[0];}
+        bank->prepare(rate);
+        if(steps>0)bank->setClock(480.0,0.0,false);
+        bank->publish(*settings);
+        const int frames=static_cast<int>(rate*0.8);
+        std::vector<float> left(static_cast<std::size_t>(frames)),right(left.size());
+        const int before=allocations.load();
+        watch=true;
+        for(int f=0;f<frames;++f){
+            if(f%block==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            const auto out=bank->render(static_cast<std::uint64_t>(f));
+            left[static_cast<std::size_t>(f)]=out.left;right[static_cast<std::size_t>(f)]=out.right;
+        }
+        watch=false;
+        check(allocations==before,"Percussion render allocates and frees nothing");
+        return std::make_pair(std::move(left),std::move(right));
+    };
+    for(int model=1;model<=3;++model){
+        for(int rate:{44100,48000,96000}){
+            auto [l64,r64]=renderModel(model,rate,64);
+            auto [l128,r128]=renderModel(model,rate,128);
+            check(l64==l128&&r64==r128,"Percussion is sample-identical at 64/128 blocks");
+            float peak=0;double early=0,late=0;bool finite=true,mono=true;
+            for(std::size_t i=0;i<l64.size();++i){
+                finite=finite&&std::isfinite(l64[i])&&std::isfinite(r64[i]);
+                mono=mono&&l64[i]==r64[i];
+                peak=std::max(peak,std::max(std::abs(l64[i]),std::abs(r64[i])));
+                const double energy=double(l64[i])*l64[i];
+                if(i<static_cast<std::size_t>(rate*0.03))early+=energy;
+                if(i>=static_cast<std::size_t>(rate*0.45)&&i<static_cast<std::size_t>(rate*0.55))late+=energy;
+            }
+            check(finite&&peak>0.02f&&peak<1.2f,"Percussion stays finite and level-safe");
+            check(mono,"Percussion at centre pan and zero variation is mono compatible");
+            check(early>0&&late<early*0.05,"Percussion has clear attack and decay");
+        }
+        auto [again64,againR]=renderModel(model,48000,64);
+        auto [repeat64,repeatR]=renderModel(model,48000,64);
+        check(again64==repeat64&&againR==repeatR,"Percussion is deterministic for identical settings");
+        // Velocity-aware brightness: hot hits contain more high-frequency energy.
+        auto highFrequencyRatio=[](const std::vector<float>& samples,int rate){
+            double total=0,diff=0;
+            const int count=std::min<int>(static_cast<int>(samples.size()),rate/5);
+            for(int i=1;i<count;++i){total+=double(samples[static_cast<std::size_t>(i)])*samples[static_cast<std::size_t>(i)];
+                const double d=double(samples[static_cast<std::size_t>(i)])-samples[static_cast<std::size_t>(i-1)];
+                diff+=d*d;}
+            return total>0?diff/total:0.0;
+        };
+        auto [soft,softR]=renderModel(model,48000,64,false,0.2,0.0);
+        auto [hot,hotR]=renderModel(model,48000,64,false,1.0,0.0);
+        check(highFrequencyRatio(hot,48000)>highFrequencyRatio(soft,48000)*1.10,
+              "Percussion velocity increases brightness");
+        // Controlled variation: zero variation repeats identical hits; variation changes them statically bounded.
+        auto [steadyA,steadyB]=renderModel(model,48000,64,false,1.0,0.0,1,0.08);
+        auto [varyA,varyB]=renderModel(model,48000,64,true,1.0,0.0,1,0.08);
+        const int hitFrames=4800,secondStart=24000;
+        bool steadyRepeat=true;double varyDiff=0,steadyDiff=0;
+        for(int i=0;i<hitFrames;++i){
+            steadyDiff=std::max(steadyDiff,double(std::abs(steadyA[static_cast<std::size_t>(i)]
+                -steadyA[static_cast<std::size_t>(secondStart+i)])));
+            varyDiff=std::max(varyDiff,double(std::abs(varyA[static_cast<std::size_t>(i)]
+                -varyA[static_cast<std::size_t>(secondStart+i)])));
+            steadyRepeat=steadyRepeat&&std::isfinite(varyA[static_cast<std::size_t>(i)])
+                &&std::isfinite(varyB[static_cast<std::size_t>(i)]);
+        }
+        check(steadyDiff<1e-7&&steadyRepeat,"Zero percussion variation reproduces the same hit");
+        check(varyDiff>1e-5,"Controlled percussion variation changes repeated hits deterministically");
+        // Tuned pitch: pitchAmount=0 keeps the resonant body at the shared drone frequency.
+        const double target=aion::droneFrequency(0,36.0);
+        for(int rate:{44100,48000,96000}){
+            auto [pitched,ignoredRight]=renderModel(model,rate,64,false,1.0,0.0);
+            auto toneMagnitude=[&](double frequency){
+                const int start=rate/20,count=rate*3/10;
+                double re=0,im=0;
+                for(int i=0;i<count;++i){
+                    const double w=0.5-0.5*std::cos(2.0*std::acos(-1.0)*i/(count-1));
+                    const double phase=2.0*std::acos(-1.0)*frequency*i/rate;
+                    const double value=pitched[static_cast<std::size_t>(start+i)]*w;
+                    re+=value*std::cos(phase);im+=value*std::sin(phase);
+                }
+                return std::sqrt(re*re+im*im)/count;
+            };
+            const double atTarget=toneMagnitude(target);
+            const double below=toneMagnitude(target*0.8);
+            const double above=toneMagnitude(target*1.25);
+            check(atTarget>below*1.5&&atTarget>above*1.5,
+                  "Percussion tuned body follows the shared drone pitch table across rates");
+        }
+    }
+    // Dry/wet and stem taps route the same percussion voice without a separate path.
+    {
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings(1);
+        bank->prepare(48000);
+        bank->publish(*settings);
+        double wetEnergy=0,dryEnergy=0,stemEnergy=0;
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            DroneBank::Sample dry{};
+            const auto out=bank->renderWithDry(f,0,dry);
+            dryEnergy+=double(dry.left)*dry.left;wetEnergy+=double(out.left)*out.left;
+        }
+        bank=std::make_unique<DroneBank>();bank->prepare(48000);bank->publish(*settings);
+        float dryLeft[20]{},dryRight[20]{},wetLeft[20]{},wetRight[20]{};
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            const auto out=bank->renderWithStems(f,1u,dryLeft,dryRight,wetLeft,wetRight);
+            check(out.left==wetLeft[0]&&out.right==wetRight[0]&&dryLeft[0]==dryRight[0],
+                  "Percussion stem tap preserves the active bus and mono compatibility");
+            stemEnergy+=double(dryLeft[0])*dryLeft[0];
+        }
+        check(wetEnergy>0&&dryEnergy==wetEnergy&&stemEnergy>0,
+              "Percussion dry/wet and stem taps match the direct bus");
+    }
+    std::cout<<"PASS: percussion models, tuning, envelopes, velocity brightness, variation, mono, levels and taps\n";
+}
 static void droneTests() {
     spectralDroneTests();
     spectralPitchAndScaleTests();
     spectralFreezeTests();
+    percussionTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
         env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);

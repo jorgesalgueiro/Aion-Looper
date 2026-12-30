@@ -1881,10 +1881,10 @@ static void droneFreezeProcessorTests(int block) {
     auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
     check(xml!=nullptr,"freeze state XML");
     auto tree=juce::ValueTree::fromXml(*xml);
-    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="4"
+    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="5"
         &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").isValid()
         &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").getProperty("version").toString()=="1",
-        "DroneState v4 carries Freeze v1 for DroneId 0");
+        "DroneState v5 carries Freeze v1 for DroneId 0");
     auto restored=makeProcessor("restored");
     restored->setPlayConfigDetails(2,2,rate,block);
     restored->prepareToPlay(rate,block);
@@ -2420,6 +2420,13 @@ static void droneDefaultChainRepairTests(int block) {
     {
         auto legacyV4=tree.createCopy();
         auto root=legacyV4.getChildWithName("DroneState");
+        root.setProperty("version",4,nullptr);
+        for(int i=0;i<root.getNumChildren();++i){
+            auto droneNode=root.getChild(i);
+            if(!droneNode.hasType("Drone"))continue;
+            for(const char* key:{"model","strike","pitchAmount","pitchDecay","ampDecay","tone","brightness","variation","modal"})
+                droneNode.removeProperty(key,nullptr);
+        }
         juce::ValueTree neutral;
         for(int i=0;i<root.getNumChildren();++i){
             auto droneNode=root.getChild(i);
@@ -2576,6 +2583,182 @@ static void droneDefaultChainRepairTests(int block) {
     check(!canonicalNeutral.empty()&&canonicalNeutral==explicitEmpty,
           "Neutral canonical chain stays bit-identical to explicit empty direct-sum output");
     recoveryDirectory.deleteRecursively();
+}
+
+static void dronePercussionProcessorTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-percussion-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    constexpr double rate=48000.0;
+    p->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    p->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto state=snap();
+    auto req=[&](juce::var r){
+        r.getDynamicObject()->setProperty("generation",state["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto command=[&](const char* json){return req(juce::JSON::parse(json));};
+    auto droneState=[&](int id){return snap()["drones"][id];};
+    auto param=[&](int id,const char* key,const juce::var& value){
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","param");
+        edit->setProperty("id",id);edit->setProperty("key",key);edit->setProperty("value",value);
+        return req(juce::var(edit));
+    };
+    auto blockEnergy=[&]{
+        double energy=0;
+        for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+            energy+=std::abs(static_cast<double>(audio.getSample(c,i)));
+        return energy;
+    };
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+          "Percussion test sync off");
+    check(static_cast<bool>(param(0,"stepsCount",1)["ok"]),"Percussion single-step length");
+    check(static_cast<bool>(param(0,"rate",32)["ok"]),"Percussion step rate");
+    check(static_cast<bool>(param(0,"volume",1)["ok"]),"Percussion volume");
+    check(static_cast<bool>(param(0,"pan",0)["ok"]),"Percussion centre pan");
+    check(static_cast<bool>(param(0,"variation",0)["ok"]),"Percussion zero variation");
+    check(static_cast<bool>(param(0,"ampDecay",0.12)["ok"]),"Percussion short decay");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})")["ok"]),
+          "Percussion step pitch");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})")["ok"]),
+          "Percussion step gate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"velocity","value":1})")["ok"]),
+          "Percussion step velocity");
+    const struct { const char* name; int id; } models[]={{"kick",1},{"snare",2},{"metallic",3}};
+    for(const auto& entry:models){
+        auto reply=param(0,"model",juce::String(entry.name));
+        check(static_cast<bool>(reply["ok"])&&int(droneState(0)["params"]["model"])==entry.id,
+              "Drone percussion model selected through shared drone param request");
+        check(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":0})")["ok"]),
+              "Percussion drone play accepted");
+        const auto beforeOps=operations;
+        double energy=0;float peak=0;bool finite=true;
+        watching=true;
+        for(int n=0;n<64;++n){
+            pump();energy+=blockEnergy();
+            for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+                const float sample=audio.getSample(c,i);
+                finite=finite&&std::isfinite(sample);peak=std::max(peak,std::abs(sample));
+            }
+        }
+        watching=false;
+        check(operations==beforeOps,"Percussion production callback has zero allocation/free");
+        check(finite&&energy>1e-4&&peak>1e-5f&&peak<1.5f,"Percussion DroneId 0 renders bounded audible PCM");
+        check(static_cast<bool>(command(R"({"operation":"drone","action":"stop","id":0})")["ok"]),
+              "Percussion drone stop accepted");
+        bool released=false;
+        for(int n=0;n<512;++n){
+            pump();
+            if(AionDroneProcessorTestAccess::droneBank(*p).activeVoices(0)==0){released=true;break;}
+        }
+        check(released,"Percussion percussion voices release after stop without stuck notes");
+        for(int n=0;n<4;++n)pump();
+        check(blockEnergy()==0.0,"Stopped percussion drone reaches exact silence");
+    }
+    // Complete copy transfers every percussion parameter without aliasing.
+    check(static_cast<bool>(param(0,"model","snare")["ok"]),"Percussion copy source model");
+    const struct { const char* key; double value; } settings[]={
+        {"strike",0.83},{"pitchAmount",7.0},{"pitchDecay",0.021},{"ampDecay",0.17},
+        {"tone",0.42},{"brightness",0.63},{"variation",0.37},{"modal",0.71}};
+    for(const auto& entry:settings)
+        check(static_cast<bool>(param(0,entry.key,entry.value)["ok"]),"Percussion parameter accepted");
+    const auto beforeInvalid=droneState(0);
+    for(const auto& entry:std::initializer_list<std::pair<const char*,juce::var>>{
+        {"model",juce::String("bogus")},{"model",9},{"strike",2.0},{"pitchAmount",-1.0},
+        {"pitchDecay",0.0},{"ampDecay",9.0},{"tone",1.5},{"brightness",-0.1},
+        {"variation",2.0},{"modal",juce::String("NaN")}}){
+        check(!static_cast<bool>(param(0,entry.first,entry.second)["ok"]),
+              "Malformed percussion parameter rejected");
+    }
+    check(juce::JSON::toString(beforeInvalid,false)==juce::JSON::toString(droneState(0),false),
+          "Rejected percussion edits preserve previous drone state");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"copy","id":0,"target":1})")["ok"]),
+          "Percussion complete copy accepted");
+    const auto sourceParams=droneState(0)["params"],copiedParams=droneState(1)["params"];
+    for(const auto& entry:settings)
+        check(std::abs(double(sourceParams[entry.key])-double(copiedParams[entry.key]))<1e-9,
+              "Complete copy transfers percussion parameters");
+    check(int(copiedParams["model"])==int(sourceParams["model"]),"Complete copy keeps percussion model");
+    check(static_cast<bool>(param(1,"model","kick")["ok"]),"Copied percussion drone remains editable");
+    check(int(droneState(0)["params"]["model"])==2,"Percussion copy does not alias source model");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"clear","id":0})")["ok"]),
+          "Percussion clear accepted");
+    check(int(droneState(0)["params"]["model"])==2
+          &&std::abs(double(droneState(0)["params"]["strike"])-0.83)<1e-5,
+          "Non-destructive clear retains percussion model and parameters");
+    // Versioned state roundtrip, older v4 compatibility and malformed rejection.
+    const auto savedSnapshot=snap();
+    juce::MemoryBlock saved;p->getStateInformation(saved);
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"Percussion drone state is XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="5"
+          &&std::abs(double(tree.getChildWithName("DroneState").getChild(0).getProperty("strike"))-0.83)<1e-5
+          &&tree.getChildWithName("DroneState").getChild(0).hasProperty("model"),
+          "DroneState v5 persists percussion model and parameters");
+    auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    restored->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    restored->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
+    auto pumpRestored=[&]{restoredAudio.clear();restored->processBlock(restoredAudio,restoredMidi);restoredMidi.clear();};
+    pumpRestored();
+    restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pumpRestored();
+    const auto restoredSnapshot=restored->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+    check(juce::JSON::toString(savedSnapshot["drones"],false)
+          ==juce::JSON::toString(restoredSnapshot["drones"],false),
+          "Percussion state roundtrips exactly");
+    auto v4=tree.createCopy();
+    v4.getChildWithName("DroneState").setProperty("version",4,nullptr);
+    for(int i=0;i<v4.getChildWithName("DroneState").getNumChildren();++i){
+        auto droneNode=v4.getChildWithName("DroneState").getChild(i);
+        if(!droneNode.hasType("Drone"))continue;
+        for(const char* key:{"model","strike","pitchAmount","pitchDecay","ampDecay","tone","brightness","variation","modal"})
+            droneNode.removeProperty(key,nullptr);
+    }
+    juce::MemoryBlock v4Block;restored->copyXmlToBinary(*v4.createXml(),v4Block);
+    auto legacy=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    legacy->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    legacy->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> legacyAudio(2,block);juce::MidiBuffer legacyMidi;
+    auto pumpLegacy=[&]{legacyAudio.clear();legacy->processBlock(legacyAudio,legacyMidi);legacyMidi.clear();};
+    pumpLegacy();
+    legacy->setStateInformation(v4Block.getData(),static_cast<int>(v4Block.getSize()));
+    pumpLegacy();
+    const auto legacySnapshot=legacy->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+    check(int(legacySnapshot["drones"][0]["params"]["model"])==0
+          &&std::abs(double(legacySnapshot["drones"][0]["params"]["strike"])-0.55)<1e-5
+          &&std::abs(double(legacySnapshot["drones"][0]["params"]["ampDecay"])-0.4)<1e-5,
+          "Older DroneState v4 loads neutral analog percussion defaults");
+    auto bad=tree.createCopy();
+    bad.getChildWithName("DroneState").getChild(0).setProperty("model","bogus",nullptr);
+    juce::MemoryBlock badBlock;p->copyXmlToBinary(*bad.createXml(),badBlock);
+    const auto beforeBad=snap();
+    p->setStateInformation(badBlock.getData(),static_cast<int>(badBlock.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeBad["drones"],false)
+          ==juce::JSON::toString(snap()["drones"],false),
+          "Malformed percussion state rejects and preserves the previous bank");
+    auto badRange=tree.createCopy();
+    badRange.getChildWithName("DroneState").getChild(0).setProperty("modal",2.0,nullptr);
+    juce::MemoryBlock badRangeBlock;p->copyXmlToBinary(*badRange.createXml(),badRangeBlock);
+    p->setStateInformation(badRangeBlock.getData(),static_cast<int>(badRangeBlock.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeBad["drones"],false)
+          ==juce::JSON::toString(snap()["drones"],false),
+          "Out-of-range percussion state rejects and preserves the previous bank");
+    std::cout<<"PASS: dedicated drone percussion models, CLI params, copy, state v5 and realtime ownership at "
+             <<block<<"\n";
 }
 
 static int droneProcessorTests(int block) {
@@ -2905,7 +3088,7 @@ static int droneProcessorTests(int block) {
           &&static_cast<int>(droneState(0)["fxMask"])==0,
           "Older state without a drone bank loads the neutral default chain with every effect bypassed");
     auto malformed=tree.createCopy();
-    malformed.getChildWithName("DroneState").setProperty("version",5,nullptr);
+    malformed.getChildWithName("DroneState").setProperty("version",6,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
     const auto beforeReject=snap();
     p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
@@ -3006,6 +3189,7 @@ static int droneProcessorTests(int block) {
     droneReverbRestoreTests(block);
     droneFreezeDirectTests(block);
     droneFreezeProcessorTests(block);
+    dronePercussionProcessorTests(block);
     // Shared chain-preset recall through the production drone command path:
     // factory names, stable user IDs, revision fences, unsupported positions,
     // saved-state persistence and unchanged order-only audio.
@@ -3845,11 +4029,11 @@ static int droneProcessorTests(int block) {
         auto fullTree=juce::ValueTree::fromXml(*fullXml);
         check(fullTree.isValid(),"User preset state tree valid");
         const auto storedDroneState=fullTree.getChildWithName("DroneState");
-        check(storedDroneState.getProperty("version").toString()=="4"
+        check(storedDroneState.getProperty("version").toString()=="5"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").isValid()
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getProperty("nextPresetId").toString()=="34"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getNumChildren()==31,
-              "DroneState v4 stores bounded user synth preset library with next ID anchor");
+              "DroneState v5 stores bounded user synth preset library with next ID anchor");
         p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
         check(juce::JSON::toString(fullDrones,false)==juce::JSON::toString(snap()["drones"],false),
               "User preset session drones survive host reload exactly");

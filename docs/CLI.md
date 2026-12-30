@@ -668,6 +668,36 @@ and reject stale generation/expiry, invalid ids/types, or unprepared audio
 without mutating state. Runtime live controls remain the reference drone rack
 and LIVE mixer controls (no new widget or DSP path).
 
+### Native drone percussion models
+
+Dedicated percussion synthesis is available through the same shared `drone`
+request and CLI without new visible controls or layout changes:
+
+```sh
+python tools/aion.py drone param 0 model kick
+python tools/aion.py drone param 0 pitchAmount 18
+python tools/aion.py drone param 0 strike 0.65
+```
+
+`drone param ID KEY VALUE` sends the native `{"operation":"drone","action":"param",...}`
+request (the value accepts JSON numbers/booleans/strings or plain model names).
+`model` accepts `analog`/`0` (the unchanged default analog voice), `kick`/`1`,
+`snare`/`noise`/`2` and `metallic`/`metal`/`modal`/`3`. The appended bounded
+percussion parameters and defaults are `strike` (0..1, 0.55), `pitchAmount`
+(0..48 semitones, 18), `pitchDecay` (0.001..2 s, 0.035), `ampDecay`
+(0.005..5 s, 0.4), `tone` (0..1, 0.6), `brightness` (0..1, 0.55),
+`variation` (0..1, 0.25) and `modal` (0..1, 0.55). They reuse the existing step
+pitches/gates/velocities, scale/tuning table, volume/pan/mute, `drive` and
+`noiseType`, note generation, CLR, complete copy, FX chain and dry/wet export or
+stem buses; existing analog-only controls and presets keep their meanings.
+
+`DroneState` v5 adds these parameters as optional drone attributes; older v1-v4
+states and projects default to the neutral analog model, while malformed or
+out-of-range values reject atomically. Snapshot `params` reports all values and
+the same command works for every stable drone ID; DroneId 0 is the validated
+production percussion playback target. Listening and physical-device checks are
+separate.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

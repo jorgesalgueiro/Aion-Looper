@@ -274,6 +274,28 @@ decide whether the instrument has the desired character.
   callback allocation/locks. `DroneState` v4 adds an optional DroneId 0 `Freeze`
   child with versioned captured PCM plus older v1-v3 compatibility; no visible
   controls or layout changed.
+- Candidate 30 December 2026 (percussion): added bounded dedicated percussion
+  voice synthesis to `DroneBank` for DroneId 0 through the existing shared
+  `drone` request/CLI/state path (and the same renderable model parameters for
+  the other stable drone IDs). `model` selects the unchanged analog voice (`0`
+  / `analog`, default) or kick (`1`), snare/noise (`2`) and metallic/modal (`3`)
+  struck-body models. Bounded model controls are `strike`, `pitchAmount`
+  (semitones), `pitchDecay`, `ampDecay`, `tone`, `brightness` (velocity-aware
+  brightness sensitivity), `variation` (deterministic bounded per-hit variation)
+  and `modal` (modal body / inharmonic spread). Kick uses strike excitation,
+  pitch/amp/filter envelopes and body saturation; snare combines pitched shell
+  body modes with filtered noise and strike; metallic uses an eight-mode
+  inharmonic resonator bank excited by the strike with velocity-tilted modes.
+  All models keep the shared drone pitch/tuning table, notes, gates, velocities,
+  non-destructive CLR, complete copy, seeded generation, solo/mute, FX chain,
+  dry/wet export and stem routing, and add no visible controls or layout changes.
+  `DroneState` v5 persists the appended parameters while v1-v4 states and older
+  projects load the neutral analog defaults; malformed values reject atomically.
+  The CLI adds `drone param ID KEY VALUE` over the same request action. Focused
+  64/128 native tests cover spectra/tuning, envelopes, velocity brightness,
+  controlled variation, mono/level safety, copy/clear/state/CLI and zero callback
+  allocation at 44.1/48/96 kHz; listening and physical-device validation remain
+  separate owner checks.
 - Candidate 30 December 2026: repaired fresh-default drone FX order loss.
   `DroneFxSettings` now defaults to the displayed canonical neutral order
   `QCATFODBVKZG` (all effects disabled), matching the shared UI on first paint;

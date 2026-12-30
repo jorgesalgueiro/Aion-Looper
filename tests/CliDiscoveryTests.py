@@ -375,6 +375,40 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertEqual(rejected['error'], 'Invalid WAV filename')
                 self.assertEqual(len(calls), 2)
 
+    def test_drone_param_command_uses_shared_request_for_percussion_controls(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 31, 'drones': [{'id': 0}]}
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            return {'ok': True, **request}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                for raw, expected in (('0.75', 0.75), ('kick', 'kick'), ('"snare"', 'snare'), ('2', 2)):
+                    calls.clear()
+                    receipt = API.main(['--root', directory, '--instance', 'healthy',
+                                        'drone', 'param', '0', 'model' if raw in ('kick', '"snare"', '2') else 'strike', raw])
+                    self.assertTrue(receipt['ok'], receipt)
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertEqual(calls[0], {'operation': 'snapshot'})
+                    request = calls[1]
+                    self.assertEqual(request['operation'], 'drone')
+                    self.assertEqual(request['action'], 'param')
+                    self.assertEqual(request['id'], 0)
+                    self.assertEqual(request['key'], 'model' if raw in ('kick', '"snare"', '2') else 'strike')
+                    self.assertEqual(request['value'], expected)
+                    self.assertEqual(request['generation'], 31)
+                    self.assertIsInstance(request['expiresAt'], int)
+                    self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'param', '3', 'model', 'kick'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(len(calls), 1, 'unknown drone id sends only the snapshot read')
+
     def test_hosted_instrument_commands_use_shared_generation_and_expiry_fence(self):
         calls = []
         base_snapshot = {'ok': True, 'generation': 61, 'hostedInstrument': {

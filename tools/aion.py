@@ -980,6 +980,10 @@ def main(argv=None):
     drone_preset = drone_commands.add_parser('preset', help='Recall one factory drone synth preset atomically')
     drone_preset.add_argument('id', type=int)
     drone_preset.add_argument('name')
+    drone_param = drone_commands.add_parser('param', help='Set one native drone parameter (including dedicated percussion model controls)')
+    drone_param.add_argument('id', type=int)
+    drone_param.add_argument('key')
+    drone_param.add_argument('value', help='JSON number/boolean/string, or a plain string such as kick/snare/metallic')
     drone_commands.add_parser('user-presets', help='List saved user drone synth presets with stable IDs')
     drone_user_save = drone_commands.add_parser('user-preset-save', help='Save the current drone synth parameters as a named user preset')
     drone_user_save.add_argument('id', type=int)
@@ -1573,6 +1577,18 @@ def main(argv=None):
                     request['action'] = 'freezeClear'
                 else:
                     raise ValueError('Unknown freeze action')
+            elif args.drone_action == 'param':
+                drones = status.get('drones') or []
+                if args.id < 0 or args.id >= len(drones):
+                    return {'ok': False, 'error': 'Drone id outside the current inventory'}
+                try:
+                    value = strict_json(args.value)
+                except (ValueError, json.JSONDecodeError):
+                    value = args.value
+                request = {'operation': 'drone', 'action': 'param', 'id': args.id,
+                           'key': args.key, 'value': value,
+                           'generation': status['generation'],
+                           'expiresAt': int(time.time() * 1000) + 4000}
             elif args.drone_action == 'user-preset-delete':
                 library_revision = status.get('droneUserPresetRevision')
                 if (not isinstance(library_revision, int) or isinstance(library_revision, bool)

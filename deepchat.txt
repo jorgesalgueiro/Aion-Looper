@@ -1,9 +1,13 @@
-From Echo, 30 December 2026 UTC. Source checkpoint: exact new independently accepted and pushed drone FX repair.
-TASK TYPE: verification
-VERIFICATION BASIS: release-gate - rejected preview 48d05c7 must be replaced with a verified repaired revision
-FEATURE IDENTITY: Verify new drone FX repair push on GitHub and transfer the frozen checkpoint to Echo for fresh preview production
-ACTIVE ASSIGNMENT: Verify GitHub Actions on the new exact repaired SHA. Follow build/agent-automation/preview-after-split-20261229.txt and the additional F1-F3 gates from build/agent-automation/release-48d05c7-20261230/independent-review/review.json. No publication, builds of release artifacts or product edits by this worker.
+Author: OpenCode DeepSeek V4.1 Flash 1214, implementation worker
+Date: 2026-12-30
+Checkpoint: HEAD 194fbc4762ad80e8a9796932be19c0288a1d95f3 + committed percussion slice
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native evolving-texture synthesis layer for the drone instrument (bounded wavetable/grain texture independent of pitch)
+ACTIVE ASSIGNMENT: Implement the next approved drone roadmap slice from docs/DRONE_SYNTH_PROPOSAL.md: bounded evolving-texture synthesis selectable as an additional drone model beside analog/kick/snare/metallic, integrated for DroneId 0 through the shared drone request, CLI and versioned DroneState path (v6 with v1-v5 compatibility), with no visible controls and no changes to existing model audio, IDs, notes/CLR/copy/tuning/FX/mute/solo/export or presets.
 ACCEPTANCE CHECKLIST:
-- HEAD, accepted commit and origin/main must match. Require completed successful push CI on that SHA. Verify actual core.yml job logs including split suites, coverage and timings. No skipped required tests, cancelled or stale runs. Use local waits and retain run URLs and evidence.
-- Diagnose failures and request focused repair, review, guarded push and recheck when necessary. Do not advance HEAD with a verification-only commit. Hand independent evidence to Echo for release transfer.
-- Only the dedicated producer may build the fresh preview. Require untouched first-click tests, packaged Windows/Linux interaction, audio, state and export at 64/128, fresh scans and independent approval of the new manifest. No reuse of rejected artifacts. Drone proposal follows successful publication.
+- Bounded fixed-size texture state with construction-time storage, zero callback allocation/locking and deterministic reproducible output.
+- Focused 44.1/48/96 kHz and 64/128 native PCM checks for texture movement, tuning, stereo/mono, levels, release/stop, copy/clear and dry/wet plus stem taps.
+- Production DroneId 0 shared-command, CLI, v6 roundtrip, v1-v5 analog compatibility and malformed-state rejection checks at 64/128.
+- Existing drone, percussion, preset, master-record stem and project-save regressions retained with no UI/resource changes.
+- Fresh independent audio/state/concurrency review before guarded commit and push.

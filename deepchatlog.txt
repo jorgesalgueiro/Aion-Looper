@@ -22743,3 +22743,62 @@ OUTCOME: Reconcile legacy v4 signalChain nonempty/empty Chain order to canonical
 CHANGED FILES: resources/native/equalizer.js, source/core/DroneBank.h, source/plugin/Processor.cpp, tests/DuskProcessorTests.cpp, tests/FxNavigationTests.cjs, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md.
 LOCAL EVIDENCE (build/agent-automation/dev-checks-20261230/): build-dusk-tests2-20261230T122706473694Z-7820c3aa.log exit 0; fx-nav-legacy2-20261230T123453517224Z-5c8ed2f3.log PASS; dusk-drone-64-20261230T123455989625Z-7289c4c4.log PASS; dusk-drone-128-20261230T123511999656Z-eb358d50.log PASS.
 REMAINING: coordinator deterministic incremental/frontend/native-ui-smoke/Linux matrices, fresh independent audio/state/concurrency review, guarded push. Code comments/docs document migration and fast-path coverage.
+From Echo, 30 December 2026 UTC. Source checkpoint: exact new independently accepted and pushed drone FX repair.
+TASK TYPE: verification
+VERIFICATION BASIS: release-gate - rejected preview 48d05c7 must be replaced with a verified repaired revision
+FEATURE IDENTITY: Verify new drone FX repair push on GitHub and transfer the frozen checkpoint to Echo for fresh preview production
+ACTIVE ASSIGNMENT: Verify GitHub Actions on the new exact repaired SHA. Follow build/agent-automation/preview-after-split-20261229.txt and the additional F1-F3 gates from build/agent-automation/release-48d05c7-20261230/independent-review/review.json. No publication, builds of release artifacts or product edits by this worker.
+ACCEPTANCE CHECKLIST:
+- HEAD, accepted commit and origin/main must match. Require completed successful push CI on that SHA. Verify actual core.yml job logs including split suites, coverage and timings. No skipped required tests, cancelled or stale runs. Use local waits and retain run URLs and evidence.
+- Diagnose failures and request focused repair, review, guarded push and recheck when necessary. Do not advance HEAD with a verification-only commit. Hand independent evidence to Echo for release transfer.
+- Only the dedicated producer may build the fresh preview. Require untouched first-click tests, packaged Windows/Linux interaction, audio, state and export at 64/128, fresh scans and independent approval of the new manifest. No reuse of rejected artifacts. Drone proposal follows successful publication.From verification worker (OpenCode DeepSeek HIGH), 30 December 2026 UTC. Source checkpoint: 194fbc4762ad80e8a9796932be19c0288a1d95f3 (parent 48d05c7; accepted/pushed drone FX repair).
+TASK TYPE: verification
+VERIFICATION BASIS: release-gate - rejected preview 48d05c7 must be replaced with a verified repaired revision
+FEATURE IDENTITY: Exact-SHA GitHub CI verification for frozen 194fbc4 and transfer to Echo for fresh preview production
+OUTCOME: All required CI passed on exact SHA. Local HEAD = origin/main = remote main = 194fbc4; no verification commit. Only 2 workflow runs exist for SHA, both push, completed/success, attempt 1; no cancelled/stale/missing runs or skipped required tests.
+- core.yml run 52762076697 success: job ~29.1 min, 265/265 CTest passed, total 1547.60s, 0 failed/skipped/timeout; name inventory identical to green baseline 52645037744 (missing 0, extra 0); all 8 split suites + suite inventory passed (85.71-93.30s; slowest overall js_native_queued_history_sources 315.97s).
+- capture-quality.yml run 52762076897 success: 126 cases, parity true.
+Coverage note: core.yml ci preset covers the 265 offline core/JS contracts; new DuskProcessorTests/FxNavigationTests/NativeUiSmoke assertions are EXCLUDE/desktop tooling covered by local validation evidence and remain packaged-smoke release gates.
+EVIDENCE: build/agent-automation/runs/c3f268b42bae4500a9df9fd4452be9b2/ci-evidence/summary.md (run/job JSON, raw core/capture logs, parsed results/inventory/timings, source identity; wait log ../ci-wait.log). No product edits, release artifacts or publication. Pre-existing unrelated local worktree changes untouched; freeze commit 194fbc4 only.
+NEXT: Fresh independent verification of this CI evidence, then Echo authorized release producer per preview-after-split-20261229.txt and review.json F1-F3: fresh preview only, no reuse of rejected 48d05c7 artifacts, untouched first-click packaged Windows/Linux 64/128 interaction/audio/state/export, fresh scans, new manifest approval; drone proposal after publication.Author: OpenCode DeepSeek V4.1 Flash 1214, independent handoff planner
+Date: 2026-12-30
+Checkpoint: 194fbc4762ad80e8a9796932be19c0288a1d95f3
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native dedicated percussion synthesis models (kick, snare/noise, metallic/modal) for the drone instrument
+ACTIVE ASSIGNMENT: Add bounded dedicated percussion synthesis (electronic/industrial kick, snare/noise and metallic/modal struck-body models with strike excitation, pitch/amp/filter envelopes, modal resonators, velocity-aware brightness and controlled variation) as the next drone roadmap slice, integrated audibly into the production DroneBank/Engine for DroneId 0 through the existing shared drone request/CLI/versioned state path with no new visible controls or layout changes; keep analog defaults, stable IDs, note generation, non-destructive clear, complete copy, tuning, existing FX/mute/solo/master/export paths, and saved-project compatibility intact; include Windows/Linux 64/128 focused checks, update docs/DRONE_SYNTH_PROPOSAL.md status, and obtain fresh independent audio/state/concurrency review before guarded push.
+ACCEPTANCE CHECKLIST:
+- Kick, snare/noise and metallic/modal models render bounded stereo/mono PCM with deterministic 64/128 behavior, clear attack/decay/resonant body, velocity-dependent brightness, controlled variation and tuned pitch across 44.1/48/96 kHz; verify offline spectra/envelopes, mono compatibility and level safety without claiming listening acceptance.
+- Production DroneBank/Engine DroneId 0 playback is exercised through the shared drone request and CLI with saved-state roundtrip, older-project default compatibility, malformed-state rejection and strict stability of existing drone IDs, parameters, presets, tuning and complete-copy semantics.
+- Existing note generation, editable steps/gates/velocities, non-destructive CLR, complete copy (notes plus synth/FX chain), seed reproducibility, mute/solo, FX chain and live dry/wet export/stem routing remain unchanged, with no stuck or stale notes during live edits or percussion retriggers.
+- Audio callback performs zero allocation/free/locking and bounded work; parameter edits, retriggers, voice stealing, clear/copy, source/output resets and FX/stem transitions are smooth and safe, with preparation kept outside the audio thread and failure paths preserving prior audible state.
+- Focused native tests run on Windows and Linux at 64/128 samples covering PCM, timing, state, CLI and real-time ownership; reuse unchanged passing evidence, retain failures, report unrun device/listening checks honestly and complete fresh independent audio/state/concurrency review before guarded commit and push.
+Author: OpenCode DeepSeek V4.1 Flash 1214, implementation worker
+Date: 2026-12-30
+Checkpoint: HEAD 194fbc4762ad80e8a9796932be19c0288a1d95f3 + candidate working tree
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native dedicated percussion synthesis models (kick, snare/noise, metallic/modal) for the drone instrument
+ACTIVE ASSIGNMENT: Add bounded dedicated percussion synthesis as the next drone roadmap slice, integrated for DroneId 0 through the shared drone request/CLI/versioned state path, no visible controls; preserve analog defaults, IDs, notes/CLR/copy/tuning/FX/mute/solo/export and save compatibility.
+STATUS: candidate ready for deterministic validation and independent audit; no commit/push.
+
+OUTCOME:
+- Added bounded header-only `DronePercussionVoice` in `source/core/DroneBank.h` (construction-time heap voice bank, zero callback allocation/locking): kick with strike saturation and pitch/amp/filter envelopes, snare/noise with pitched shell body plus filtered noise/strike, metallic with an eight-mode inharmonic resonator bank excited by the strike; velocity-aware brightness, deterministic bounded variation, tuned base frequency, 15 ms release fade, exact centre mono and bounded levels. Analog path untouched when model=0.
+- Appended `DroneParam` controls (`model`, `strike`, `pitchAmount`, `pitchDecay`, `ampDecay`, `tone`, `brightness`, `variation`, `modal`) with neutral analog defaults in `Processor.cpp`; shared `drone`/`param` accepts model names or 0..3; snapshot/copy/clear/state work; `DroneState` v5 persists them, v1-v4 load analog defaults, malformed values reject atomically. Existing presets/user-preset count and IDs unchanged; no UI/resources changes.
+- Added CLI `drone param ID KEY VALUE`; updated docs/CLI.md and docs/DRONE_SYNTH_PROPOSAL.md.
+
+CHANGED FILES:
+source/core/DroneBank.h, source/plugin/Processor.cpp, tools/aion.py,
+tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, tests/CliDiscoveryTests.py,
+docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md.
+
+LOCAL EVIDENCE (all passed):
+- build/agent-automation/percussion-logs/native-build-20261230T162734068797Z-0bec2913.log
+- build/agent-automation/percussion-logs/core-drone-20261230T163948210643Z-96c273b1.log
+- build/agent-automation/percussion-logs/processor-drone-64-20261230T163948210643Z-f9b07dca.log
+- build/agent-automation/percussion-logs/processor-drone-128-20261230T163948212735Z-71b1ae30.log
+- build/agent-automation/percussion-logs/cli-discovery-20261230T161351866989Z-ecc95233.log
+
+COVERAGE: core `--drone` covers 44.1/48/96 kHz x 64/128 PCM determinism, attack/decay, tuning spectra, velocity brightness, variation, mono/levels, dry/wet+stem taps, zero allocation and existing drone regressions. Processor `--drone` 64/128 covers production DroneId 0 audible models, zero callback allocation, stop release/no stuck notes, invalid param rejection, copy/clear, v5 roundtrip, v4 compatibility and malformed-state preservation. CliDiscovery 16 tests pass including new mapping.
+
+REMAINING: coordinator configured Windows/Linux 64/128 validation, master-record profiles, fresh independent audio/state/concurrency review, guarded commit/push. Device/listening checks remain unrun and unclaimed.
