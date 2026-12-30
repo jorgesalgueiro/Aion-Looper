@@ -87,6 +87,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.deepEqual(external.tracks.map(t=>meterFields.map(key=>t[key])),native.tracks.map(t=>meterFields.map(key=>t[key])),'External CLI status exposes the same transient strip meter measurements as the native snapshot');
   assert(native.tracks.every(t=>meterFields.every(key=>key==='meterClipped'?t[key]===false:Number.isFinite(t[key])&&t[key]>=0)),'Empty native strips publish finite zero meter state');
   assert(cli('parameter','masterGain',String(native.masterGain)).ok,'External CLI reaches the actual Standalone parameter handler');
+  // External CLI path shares the same fresh drone default order and
+  // effect-only preservation as the GUI (restored before UI checks).
+  const cliDrone=cli('drone','get','0');
+  assert.equal(cliDrone.drone.signalChain,'QCATFODBVKZG','External CLI reports canonical fresh drone display order');
+  assert.equal(cliDrone.drone.chain.order,'QCATFODBVKZG','External CLI reports matching native fresh drone chain order');
+  assert(cli('request',JSON.stringify({operation:'drone',action:'chainSet',id:9,effect:'equalizer',enabled:true})).ok,'External CLI effect-only drone enable accepted');
+  let cliDroneState=null;
+  for(let n=0;n<80;++n){cliDroneState=cli('drone','get','9').drone;if(cliDroneState.chain.equalizer.enabled&&cliDroneState.chain.order==='QCATFODBVKZG')break;await delay(50);}
+  assert(cliDroneState.chain.equalizer.enabled&&cliDroneState.signalChain==='QCATFODBVKZG'&&cliDroneState.chain.order==='QCATFODBVKZG','External CLI effect-only enable preserves canonical drone order');
+  assert(cli('request',JSON.stringify({operation:'drone',action:'chainSet',id:9,effect:'equalizer',enabled:false})).ok,'External CLI effect-only drone disable accepted');
+  for(let n=0;n<80;++n){cliDroneState=cli('drone','get','9').drone;if(!cliDroneState.chain.equalizer.enabled&&cliDroneState.chain.order==='QCATFODBVKZG')break;await delay(50);}
+  assert(!cliDroneState.chain.equalizer.enabled&&cliDroneState.signalChain==='QCATFODBVKZG'&&cliDroneState.chain.order==='QCATFODBVKZG','External CLI effect-only disable preserves canonical drone order');
   const initialEq=native.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
   const inputEq={operation:'mixer',action:'fx',inputId:0,slot:0,generation:native.generation,backend:'native:eq',enabled:false,parameters:{p1Gain:3}};
   try{
@@ -834,6 +846,71 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const droneWavControl=await evaluate(`(()=>{const buttons=[...document.querySelectorAll('#drone-instances-container [data-drone-export]')];const b=buttons[0];return b?{count:buttons.length,text:b.textContent,disabled:b.disabled,title:b.title,card:b.closest('[data-drone]')?.dataset.drone}:null;})()`);
    assert(droneWavControl&&droneWavControl.count===droneSnapshot.drones.length&&droneWavControl.card==='0'&&droneWavControl.text==='WAV'&&!droneWavControl.disabled&&droneWavControl.title.includes('Dry/Wet WAV'),'existing drone card WAV control is enabled for dry/wet export only: '+JSON.stringify(droneWavControl));
    assert(!(await evaluate(`!!document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play], #drone-instances-container [data-drone="0"] [data-drone-mute]')`)),'no replacement header PLAY/MUTE buttons');
+   // Fresh-default first-click regression: no chain-field typing, pre-setting or
+   // materializing order first. The native snapshot and visible WebView2 links
+   // must agree on the canonical order and preserve it through first toggle,
+   // restore, panel navigation, explicit empty and custom orders.
+   const defaultDroneOrder='QCATFODBVKZG';
+   const droneFxLabels=['eQ','Comp','A','disTr','Fuzz','Odrv','Dlay','revB','V','dusK','zigZ','Griz'];
+   assert(droneSnapshot.drones.every(d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder
+     &&!d.chain.equalizer.enabled&&!d.chain.compressor.enabled&&!d.chain.delay.enabled&&!d.chain.reverb.enabled
+     &&!d.chain.dusk.enabled&&!d.chain.zigZ.enabled&&!d.chain.griz.enabled&&d.chain.drives.every(x=>!x.enabled)
+     &&Number(d.fxMask)===0),'Fresh drones expose the canonical neutral QCATFODBVKZG chain in native state');
+   const readDroneDom=async id=>await evaluate(`(()=>{const card=document.querySelector('#drone-instances-container [data-drone="${id}"]');if(!card)return null;const links=card.querySelector('[data-drone-fx-links]');const rows=[...(links?.children||[])];return {chain:card.querySelector('[data-drone-chain]')?.value??null,rows:rows.map(h=>{const t=h.querySelector('input'),b=h.querySelector('button');return {label:b?.textContent??null,link:b?.dataset?.droneFxLink??null,unavailable:h.dataset.droneFxUnavailable??null,disabled:!!t?.disabled,checked:!!t?.checked,toggle:t?.dataset?.droneFx??null};})};})()`);
+   const waitDroneDom=async(id,match,label)=>{for(let n=0;n<120;++n){const dom=await readDroneDom(id);if(dom&&match(dom))return dom;await delay(50);}assert.fail('Timed out: '+label+' '+JSON.stringify(await readDroneDom(id)));};
+   const awaitDrone=async(id,match,label)=>{for(let n=0;n<160;++n){const s=await evaluate(`AionNative.request({operation:'snapshot'})`);if(match(s.drones[id],s))return s.drones[id];await delay(50);}assert.fail('Timed out: '+label);};
+   const freshDom=await waitDroneDom(0,d=>d.chain===defaultDroneOrder&&d.rows.length===droneFxLabels.length&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(droneFxLabels),'fresh default drone links');
+   assert.equal(freshDom.rows.filter(r=>r.toggle).length,10,'fresh default drone exposes ten supported effect checkboxes');
+   assert.equal(freshDom.rows.filter(r=>r.unavailable).length,2,'fresh default drone shows A/V as preserved unavailable positions');
+   assert(freshDom.rows.filter(r=>r.toggle).every(r=>!r.disabled&&!r.checked),'fresh default drone checkboxes start enabled and unchecked');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-fx="Q"]').click()`);
+   await awaitDrone(0,d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder&&d.chain.equalizer.enabled===true,'fresh default first Q enable keeps canonical order');
+   let qDom=await waitDroneDom(0,d=>d.chain===defaultDroneOrder&&d.rows.length===droneFxLabels.length&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(droneFxLabels)&&d.rows.some(r=>r.toggle==='Q'&&r.checked),'fresh default Q checkbox after first click');
+   assert.equal(qDom.rows.find(r=>r.toggle==='Q').checked,true,'first Q click checkbox matches native state after poll');
+   assert.equal(qDom.chain,defaultDroneOrder,'first Q click leaves the chain field canonical');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-fx-link="Q"]').click()`);
+   let nav=null;
+   for(let n=0;n<120;++n){
+    nav=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-drone-0');const mount=document.querySelector('#fx-controls-container > [data-fx-scope="drone"][data-drone-id="0"]');const eq=mount?.querySelector('.retro-module[data-effect-key="eq"]');return {tab:!!tab,active:!!tab?.classList.contains('active'),label:tab?.textContent??null,mount:!!mount,display:mount?.style?.display??null,eq:!!eq,visible:!!eq&&eq.getBoundingClientRect().height>0};})()`);
+    if(nav?.active&&nav.display==='grid'&&nav.visible)break;
+    await delay(50);
+   }
+   assert(nav&&nav.tab&&nav.active&&nav.label==='Drone 1'&&nav.mount&&nav.display==='grid'&&nav.eq&&nav.visible,'drone Q link opens the named regular EQ controls panel: '+JSON.stringify(nav));
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-fx="Q"]').click()`);
+   await awaitDrone(0,d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder&&d.chain.equalizer.enabled===false,'fresh default Q disable keeps canonical order');
+   qDom=await waitDroneDom(0,d=>d.chain===defaultDroneOrder&&d.rows.length===droneFxLabels.length&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(droneFxLabels)&&d.rows.some(r=>r.toggle==='Q'&&!r.checked),'fresh default Q checkbox after disable');
+   assert.equal(qDom.rows.find(r=>r.toggle==='Q').checked,false,'Q disable checkbox matches native state after poll');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-fx="C"]').click()`);
+   await awaitDrone(0,d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder&&d.chain.compressor.enabled===true,'fresh default C enable keeps canonical order');
+   const cDom=await waitDroneDom(0,d=>d.chain===defaultDroneOrder&&d.rows.length===droneFxLabels.length&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(droneFxLabels)&&d.rows.some(r=>r.toggle==='C'&&r.checked),'fresh default C checkbox after first click');
+   assert.equal(cDom.rows.find(r=>r.toggle==='C').checked,true,'another fresh-default checkbox keeps all links and matches native state');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-fx="C"]').click()`);
+   await awaitDrone(0,d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder&&d.chain.compressor.enabled===false,'fresh default C disable keeps canonical order');
+   // Explicit empty chain stays empty; no fallback links appear after reset or an
+   // effect-only edit that omits the displayed order.
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainReset',id:1})`)).ok,'explicit empty drone fixture reset accepted');
+   await awaitDrone(1,d=>d.signalChain===''&&d.chain?.order===''&&Number(d.fxMask)===0,'explicit empty drone state');
+   let emptyDom=await waitDroneDom(1,d=>d.chain===''&&d.rows.length===0,'explicit empty drone links');
+   assert.equal(emptyDom.rows.length,0,'explicit empty drone renders no fallback links');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainSet',id:1,effect:'compressor',enabled:true})`)).ok,'effect-only edit on explicit empty chain accepted');
+   await awaitDrone(1,d=>d.signalChain===''&&d.chain?.order===''&&d.chain.compressor.enabled===true,'explicit empty chain survives effect-only edit');
+   emptyDom=await waitDroneDom(1,d=>d.chain===''&&d.rows.length===0,'explicit empty chain after effect-only edit');
+   assert.equal(emptyDom.rows.length,0,'effect-only edit does not restore default links on explicit empty chain');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainReset',id:1})`)).ok,'explicit empty drone fixture clear accepted');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainSet',id:1,order:${JSON.stringify(defaultDroneOrder)}})`)).ok,'drone 1 restored to canonical default order');
+   await awaitDrone(1,d=>d.signalChain===defaultDroneOrder&&d.chain?.order===defaultDroneOrder&&Number(d.fxMask)===0,'drone 1 canonical default restored');
+   // Custom order survives first checkbox click and all links remain exact.
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainSet',id:2,order:'CQ'})`)).ok,'custom drone order fixture accepted');
+   let customDom=await waitDroneDom(2,d=>d.chain==='CQ'&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(['Comp','eQ']),'custom drone order links');
+   assert.deepEqual(customDom.rows.map(r=>r.label),['Comp','eQ'],'custom drone order renders its exact links');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="2"] [data-drone-fx="C"]').click()`);
+   await awaitDrone(2,d=>d.signalChain==='CQ'&&d.chain?.order==='CQ'&&d.chain.compressor.enabled===true,'custom order survives first checkbox click');
+   customDom=await waitDroneDom(2,d=>d.chain==='CQ'&&JSON.stringify(d.rows.map(r=>r.label))===JSON.stringify(['Comp','eQ'])&&d.rows.some(r=>r.toggle==='C'&&r.checked),'custom order links after first click');
+   assert.equal(customDom.rows.find(r=>r.toggle==='C').checked,true,'custom order checkbox matches native state');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="2"] [data-drone-fx="C"]').click()`);
+   await awaitDrone(2,d=>d.signalChain==='CQ'&&d.chain?.order==='CQ'&&d.chain.compressor.enabled===false,'custom order survives checkbox restore');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'chainSet',id:2,order:${JSON.stringify(defaultDroneOrder)}})`)).ok,'custom drone order fixture restored to canonical default');
+   await waitDroneDom(2,d=>d.chain===defaultDroneOrder&&d.rows.length===droneFxLabels.length&&d.rows.every(r=>!r.toggle||!r.checked),'custom drone restored canonical default');
    const droneStage=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].state;
    await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]').click()`);
    let stage='stopped';

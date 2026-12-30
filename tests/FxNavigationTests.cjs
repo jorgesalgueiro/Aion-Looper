@@ -29,6 +29,7 @@ module.exports=(async()=>{
    if(request.action==='chainGet')return {ok:true,chain:structuredClone(native),chainRevision:revision};
    if(request.action==='chainSet'){
     if(request.expectedRevision!==revision)return {ok:false,error:'changed'};
+    if(request.order!==undefined)native.order=request.order;
     const target=request.effect==='drive'&&Number.isInteger(request.index)?native.drives[request.index]:native[request.effect];
     if(!target)return {ok:false,error:'unknown effect'};
     if(request.values)target.values=request.values;
@@ -65,7 +66,7 @@ module.exports=(async()=>{
  const compressor=panels[0].target;
  await Promise.all([compressor.dispatch('set',{values:{threshold:-30}}),compressor.dispatch('set',{values:{ratio:8}})]);
  assert.equal(native.compressor.values[0],-30);assert.equal(native.compressor.values[1],8,'serial edits preserve earlier accepted fields despite a stale poll');
- assert(requests.filter(r=>r.action==='chainSet').every(r=>r.id===0&&Number.isSafeInteger(r.expectedRevision)));
+ assert(requests.filter(r=>r.action==='chainSet').every(r=>r.id===0&&Number.isSafeInteger(r.expectedRevision)&&r.order==='CQ'));
  revision+=1;await compressor.dispatch('set',{values:{gain:12}});assert.equal(native.compressor.values[5],2,'a newer external owner rejects a stale edit');assert(errors.length);
  d.signalChain='Q';context.fx.renderDroneFx(d);context.fx.renderDroneLinks(d,sourceRow);
  assert.deepEqual(linkRow.children.map(holder=>holder.children[1].dataset.droneFxLink),['Q'],'omitted compressor is hidden despite enabled=true');
@@ -110,7 +111,152 @@ module.exports=(async()=>{
  assert.deepEqual(Array.from(valueRequest.values),[1,0.6,2.5,1.8,5500,0.04],'Reverb control edit preserves all six stored values');
  const engineReply=await context.fx.droneFxRequest(2,reverbMeta,'engine',{engine:'convolution'});
  assert.equal(engineReply.ok,true);assert.equal(requests.at(-1).engine,'convolution');
+
+ // Fresh-default first-click regression: no chain-field typing/materialization
+ // first. Production links and adapter carry the canonical displayed order for
+ // checkbox and regular panel edits, keep all rows/count intact and update native
+ // state through accepted/polled snapshots.
+ const canonical='QCATFODBVKZG';
+ const resetChain=()=>({order:canonical,
+  equalizer:{enabled:false,preset:0,values:Array(24).fill(0)},
+  compressor:{enabled:false,preset:0,values:[-16,4,10,.01,.15,2,1]},
+  delay:{enabled:false,preset:0,values:[.375,4,3000,.4,0,.8,0],repeatMode:'feedback',repeatCount:1},
+  reverb:{enabled:false,preset:0,engine:'convolution',room:'studio',values:[1,.15,1.2,1.8,20000,0]},
+  dusk:{enabled:false,preset:0,values:Array(8).fill(0)},
+  zigZ:{enabled:false,preset:0,values:Array(3).fill(0)},
+  griz:{enabled:false,preset:0,values:Array(9).fill(0)},
+  drives:[{enabled:false,preset:0,values:[40,.5,4000,.8,1]},{enabled:false,preset:0,values:[8,0,6000,.9,1]},{enabled:false,preset:0,values:[45,0,3000,.5,1]}]});
+ const expectedLabels=['eQ','Comp','A','disTr','Fuzz','Odrv','Dlay','revB','V','dusK','zigZ','Griz'];
+ const linkState=()=>({count:linkRow.children.length,labels:linkRow.children.map(h=>h.children[1].textContent),
+  checkboxes:linkRow.children.map(h=>h.children[0]).filter(t=>t.dataset.droneFx)});
+ const paintFresh=()=>{linkRow.dataset.order='';linkRow.replaceChildren();
+  context.fx.renderDroneLinks(context.snapshot.drones[0],sourceRow);return linkState();};
+ native=resetChain();revision=20;requests.length=0;errors.length=0;
+ context.snapshot.drones[0]={id:0,name:'Fresh',signalChain:canonical,chain:structuredClone(native),chainRevision:revision};
+ context.fx.renderDroneFx(context.snapshot.drones[0]);
+ let defaults=paintFresh();
+ assert.equal(defaults.count,12,'fresh default renders every canonical chain position');
+ assert.deepEqual(defaults.labels,expectedLabels,'fresh default link labels and order match the shared catalog');
+ assert.equal(defaults.checkboxes.length,10,'fresh default exposes ten supported drone effect checkboxes');
+ assert(defaults.checkboxes.every(t=>!t.disabled&&!t.checked),'fresh default checkboxes start enabled and neutral');
+ const qToggle=defaults.checkboxes.find(t=>t.dataset.droneFx==='Q');
+ qToggle.checked=true;
+ await qToggle.listeners.change();
+ const firstClick=requests.filter(r=>r.action==='chainSet').at(-1);
+ assert.equal(firstClick.effect,'equalizer');
+ assert.equal(firstClick.enabled,true);
+ assert.equal(firstClick.order,canonical,'first checkbox edit carries the canonical per-track order');
+ assert.equal(native.order,canonical,'first checkbox edit never clears the native order');
+ assert.equal(native.equalizer.enabled,true);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].signalChain=canonical;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ defaults=paintFresh();
+ assert.equal(defaults.count,12,'first click retains all canonical link rows');
+ assert.deepEqual(defaults.labels,expectedLabels,'first click retains all link labels/count');
+ assert.equal(defaults.checkboxes.find(t=>t.dataset.droneFx==='Q').checked,true,'first click checkbox reflects native enabled state after poll');
+ const qHolder=linkRow.children.find(h=>h.children[1].dataset.droneFxLink==='Q');
+ qHolder.children[1].listeners.click();
+ assert.equal(context.equalizer.selected,'drone-0');
+ const eqPanel=panels.filter(p=>p.key==='eq'&&!p.destroyed).at(-1);
+ assert(eqPanel&&eqPanel.module.revealed,'drone EQ link opens the named regular panel');
+ requests.length=0;
+ await eqPanel.target.dispatch('enable',{enabled:false});
+ assert.equal(requests.at(-1).action,'chainSet');
+ assert.equal(requests.at(-1).order,canonical,'regular panel edit carries the target order');
+ assert.equal(native.order,canonical);
+ assert.equal(native.equalizer.enabled,false);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ defaults=paintFresh();
+ const qAgain=defaults.checkboxes.find(t=>t.dataset.droneFx==='Q');
+ assert.equal(qAgain.checked,false,'panel disable is reflected in the shared checkbox');
+ requests.length=0;
+ qAgain.checked=true;
+ await qAgain.listeners.change();
+ assert.equal(requests.at(-1).order,canonical);
+ assert.equal(native.order,canonical);assert.equal(native.equalizer.enabled,true);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ defaults=paintFresh();
+ const qOff=defaults.checkboxes.find(t=>t.dataset.droneFx==='Q');
+ assert.equal(qOff.checked,true);
+ requests.length=0;
+ qOff.checked=false;
+ await qOff.listeners.change();
+ assert.equal(requests.at(-1).order,canonical);
+ assert.equal(native.order,canonical);assert.equal(native.equalizer.enabled,false);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ assert.equal(paintFresh().count,12,'disable toggle keeps all canonical link rows');
+ // Custom order: first effect click carries the custom order verbatim.
+ native=resetChain();native.order='CQ';revision=21;requests.length=0;
+ context.snapshot.drones[0]={id:0,name:'Fresh',signalChain:'CQ',chain:structuredClone(native),chainRevision:revision};
+ context.fx.renderDroneFx(context.snapshot.drones[0]);
+ const customLinks=paintFresh();
+ assert.deepEqual(customLinks.labels,['Comp','eQ'],'custom order renders only its exact link labels');
+ const cToggle=customLinks.checkboxes.find(t=>t.dataset.droneFx==='C');
+ cToggle.checked=true;
+ await cToggle.listeners.change();
+ assert.equal(requests.at(-1).effect,'compressor');
+ assert.equal(requests.at(-1).order,'CQ','custom-order first click carries the custom order');
+ assert.equal(native.order,'CQ');assert.equal(native.compressor.enabled,true);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ const customAfter=paintFresh();
+ assert.deepEqual(customAfter.labels,['Comp','eQ'],'custom order link row survives first click');
+ assert.equal(customAfter.checkboxes.find(t=>t.dataset.droneFx==='C').checked,true);
+ // Legacy v4 saved state: displayed signalChain canonical but native Chain
+ // order still empty. First checkbox and regular panel edits heal the native
+ // order from the revision-matched display and retain every canonical link.
+ native=resetChain();native.order='';revision=23;requests.length=0;errors.length=0;
+ context.snapshot.drones[0]={id:0,name:'Legacy',signalChain:canonical,chain:structuredClone(native),chainRevision:revision};
+ context.fx.renderDroneFx(context.snapshot.drones[0]);
+ let legacyLinks=paintFresh();
+ assert.equal(legacyLinks.count,12,'legacy saved default still renders every canonical link');
+ assert.deepEqual(legacyLinks.labels,expectedLabels,'legacy saved default displays canonical link order');
+ const legacyToggle=legacyLinks.checkboxes.find(t=>t.dataset.droneFx==='Q');
+ legacyToggle.checked=true;
+ await legacyToggle.listeners.change();
+ assert.equal(requests.at(-1).effect,'equalizer');
+ assert.equal(requests.at(-1).order,canonical,'legacy first checkbox edit heals native order from displayed canonical order');
+ assert.equal(native.order,canonical,'legacy first checkbox edit never clears native order');
+ assert.equal(native.equalizer.enabled,true);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].signalChain=canonical;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ legacyLinks=paintFresh();
+ assert.equal(legacyLinks.count,12,'legacy healed default keeps all canonical links after checkbox edit');
+ const legacyPanel=panels.filter(p=>p.key==='eq'&&!p.destroyed).at(-1);
+ requests.length=0;
+ await legacyPanel.target.dispatch('enable',{enabled:false});
+ assert.equal(requests.at(-1).action,'chainSet');
+ assert.equal(requests.at(-1).order,canonical,'legacy regular panel edit keeps canonical order');
+ assert.equal(native.order,canonical);assert.equal(native.equalizer.enabled,false);
+ context.snapshot.drones[0].chainRevision=revision;
+ context.snapshot.drones[0].chain=structuredClone(native);
+ legacyLinks=paintFresh();
+ assert.equal(legacyLinks.count,12,'legacy healed default keeps all canonical links after panel edit');
+ assert.equal(legacyLinks.checkboxes.find(t=>t.dataset.droneFx==='Q').checked,false);
+ // A newer external clear must win over the stale displayed signalChain.
+ const staleBefore=requests.length;
+ native.order='';revision+=1;
+ const staleLegacyReply=await legacyPanel.target.dispatch('enable',{enabled:true});
+ assert.equal(staleLegacyReply.ok,false,'stale legacy display is rejected after an external chain revision');
+ assert.equal(native.order,'','stale legacy display cannot revive an externally cleared chain');
+ assert.equal(requests.slice(staleBefore).filter(r=>r.action==='chainSet').length,0,
+  'stale legacy edit issues no chainSet with a revived order');
+ // Explicit empty remains empty: no fallback default rows/checkbox.
+ native=resetChain();native.order='';revision=22;requests.length=0;
+ context.snapshot.drones[0]={id:0,name:'Empty',signalChain:'',chain:structuredClone(native),chainRevision:revision};
+ context.fx.renderDroneFx(context.snapshot.drones[0]);
+ const emptyLinks=paintFresh();
+ assert.equal(emptyLinks.count,0,'explicit empty chain renders no fallback effect links');
+ assert.equal(emptyLinks.checkboxes.length,0,'explicit empty chain renders no effect checkboxes');
+ assert.equal(requests.filter(r=>r.action==='chainSet').length,0,'explicit empty chain poll issues no default-order command');
  console.log('PASS: production drone FX order/membership, colored regular links, named scope, return navigation, serialized exact-target edits, stored-index mapping, delay repeats, convolution Reverb controls/preset/engine and external-owner rejection');
+ console.log('PASS: fresh-default first-click drill keeps canonical/custom/empty orders through checkbox and panel edits with links/count/navigation intact');
+ console.log('PASS: legacy v4 signalChain canonical with empty Chain order heals canonical order through first checkbox and panel edits preserving links');
 })().then(async()=>{
  const root=path.resolve(__dirname,'..');
  const make=()=>({children:[],dataset:{},style:{},listeners:{},className:'',id:'',textContent:'',value:'',checked:false,disabled:false,title:'',type:'',htmlFor:'',min:'',max:'',step:'',

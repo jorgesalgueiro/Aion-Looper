@@ -2206,6 +2206,378 @@ static void droneFreezeProcessorTests(int block) {
     clearDirectory();
 }
 
+// Fresh-drone default order must agree across the displayed signalChain and
+// the native chain used by effect-only commands. Explicit empty/reset chains
+// stay empty, while custom and legacy orders remain compatible.
+static void droneDefaultChainRepairTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-default-chain-"+juce::Uuid().toString());
+    juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+    auto makeProcessor=[&](const char* tag){
+        auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile(tag));
+        q->setPlayConfigDetails(2,2,8000,block);
+        q->prepareToPlay(8000,block);
+        return q;
+    };
+    auto pump=[&](AionProcessor& q){audio.clear();q.processBlock(audio,midi);midi.clear();};
+    auto snapshot=[&](AionProcessor& q){return q.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto send=[&](AionProcessor& q,juce::var r){
+        const auto state=snapshot(q);
+        r.getDynamicObject()->setProperty("generation",state["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return q.request({r});
+    };
+    auto command=[&](AionProcessor& q,const char* json){return send(q,juce::JSON::parse(json));};
+    auto effectEdit=[&](AionProcessor& q,int id,const char* effect,int driveIndex,bool enabled){
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
+        edit->setProperty("id",id);edit->setProperty("effect",effect);
+        edit->setProperty("enabled",enabled);
+        if(driveIndex>=0)edit->setProperty("index",driveIndex);
+        return send(q,juce::var(edit));
+    };
+    const auto defaultOrder=aion::defaultSignalChain;
+    const auto defaultOrderText=juce::String::fromUTF8(defaultOrder.data(),static_cast<int>(defaultOrder.size()));
+    auto letterEnabled=[](const juce::var& drone,char letter)->bool{
+        if(letter=='Q')return static_cast<bool>(drone["chain"]["equalizer"]["enabled"]);
+        if(letter=='C')return static_cast<bool>(drone["chain"]["compressor"]["enabled"]);
+        if(letter=='T')return static_cast<bool>(drone["chain"]["drives"][0]["enabled"]);
+        if(letter=='O')return static_cast<bool>(drone["chain"]["drives"][1]["enabled"]);
+        if(letter=='F')return static_cast<bool>(drone["chain"]["drives"][2]["enabled"]);
+        if(letter=='D')return static_cast<bool>(drone["chain"]["delay"]["enabled"]);
+        if(letter=='B')return static_cast<bool>(drone["chain"]["reverb"]["enabled"]);
+        if(letter=='K')return static_cast<bool>(drone["chain"]["dusk"]["enabled"]);
+        if(letter=='Z')return static_cast<bool>(drone["chain"]["zigZ"]["enabled"]);
+        if(letter=='G')return static_cast<bool>(drone["chain"]["griz"]["enabled"]);
+        return false;
+    };
+    auto p=makeProcessor("fresh");
+    pump(*p);
+    const auto fresh=snapshot(*p);
+    check(juce::String::fromUTF8(aion::defaultDroneChain.text().data(),
+              static_cast<int>(aion::defaultDroneChain.text().size()))==defaultOrderText,
+          "Default drone chain constant matches the canonical displayed order");
+    for(int id=0;id<fresh["drones"].size();++id){
+        const auto d=fresh["drones"][id];
+        const bool neutral=!static_cast<bool>(d["chain"]["equalizer"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["compressor"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["delay"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["reverb"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["dusk"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["zigZ"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["griz"]["enabled"])
+            &&!static_cast<bool>(d["chain"]["drives"][0]["enabled"])
+            &&!static_cast<bool>(d["chain"]["drives"][1]["enabled"])
+            &&!static_cast<bool>(d["chain"]["drives"][2]["enabled"])
+            &&static_cast<int>(d["fxMask"])==0;
+        check(d["signalChain"].toString()==defaultOrderText
+              &&d["chain"]["order"].toString()==defaultOrderText&&neutral,
+              "Fresh drone snapshot shows and stores the canonical neutral QCATFODBVKZG chain");
+    }
+    struct EffectCase{int id;char letter;const char* effect;int driveIndex;};
+    const EffectCase cases[]={
+        {0,'Q',"equalizer",-1},{1,'C',"compressor",-1},{2,'T',"drive",0},
+        {3,'O',"drive",1},{4,'F',"drive",2},{5,'D',"delay",-1},
+        {6,'B',"reverb",-1},{7,'K',"dusk",-1},{8,'Z',"zigZ",-1},{9,'G',"griz",-1}};
+    for(const auto& c:cases){
+        const auto enableReply=effectEdit(*p,c.id,c.effect,c.driveIndex,true);
+        check(static_cast<bool>(enableReply["ok"]),"Effect-only enable accepted on fresh default drone");
+        bool enabled=false;
+        for(unsigned n=0;n<400;++n){
+            pump(*p);
+            const auto state=snapshot(*p);
+            const auto d=state["drones"][c.id];
+            if(letterEnabled(d,c.letter)&&!static_cast<bool>(d["delayPending"])
+                &&!static_cast<bool>(d["reverbPending"])){enabled=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto afterEnable=snapshot(*p);
+        const auto enabledDrone=afterEnable["drones"][c.id];
+        check(enabled&&enabledDrone["signalChain"].toString()==defaultOrderText
+              &&enabledDrone["chain"]["order"].toString()==defaultOrderText
+              &&(static_cast<int>(enabledDrone["fxMask"])&static_cast<int>(aion::signalChainLetterBit(c.letter)))!=0,
+              "Effect-only enable preserves canonical order and enables its target");
+        bool isolated=true;
+        for(int id=0;id<afterEnable["drones"].size();++id){
+            if(id==c.id)continue;
+            const auto other=afterEnable["drones"][id];
+            isolated=isolated&&other["signalChain"].toString()==defaultOrderText
+                &&other["chain"]["order"].toString()==defaultOrderText
+                &&static_cast<int>(other["fxMask"])==0;
+        }
+        check(isolated,"Default-chain effect edits stay isolated to one drone");
+        const auto disableReply=effectEdit(*p,c.id,c.effect,c.driveIndex,false);
+        check(static_cast<bool>(disableReply["ok"]),"Effect-only disable accepted on default drone");
+        bool disabled=false;
+        for(unsigned n=0;n<100;++n){
+            pump(*p);
+            const auto state=snapshot(*p);
+            const auto d=state["drones"][c.id];
+            if(!letterEnabled(d,c.letter)&&!static_cast<bool>(d["delayPending"])
+                &&!static_cast<bool>(d["reverbPending"])){disabled=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto afterDisable=snapshot(*p);
+        const auto disabledDrone=afterDisable["drones"][c.id];
+        check(disabled&&disabledDrone["signalChain"].toString()==defaultOrderText
+              &&disabledDrone["chain"]["order"].toString()==defaultOrderText
+              &&static_cast<int>(disabledDrone["fxMask"])==0,
+              "Effect-only disable preserves canonical order and restores neutral bypass");
+    }
+    // Explicit empty order and chainReset remain exact empty bypass instead of
+    // regaining the canonical default after a later effect-only edit.
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":""})")["ok"]),
+          "Explicit empty drone chain order accepted");
+    {
+        const auto empty=snapshot(*p)["drones"][0];
+        check(empty["signalChain"].toString().isEmpty()&&empty["chain"]["order"].toString().isEmpty()
+              &&static_cast<int>(empty["fxMask"])==0,"Explicit empty chain clears both displayed and native order");
+    }
+    check(static_cast<bool>(effectEdit(*p,0,"equalizer",-1,true)["ok"]),
+          "Effect-only enable on explicit empty chain accepted without repopulating");
+    {
+        const auto after=snapshot(*p)["drones"][0];
+        check(after["signalChain"].toString().isEmpty()&&after["chain"]["order"].toString().isEmpty()
+              &&letterEnabled(after,'Q'),"Effect-only edit cannot restore an explicit empty chain");
+    }
+    check(static_cast<bool>(effectEdit(*p,0,"equalizer",-1,false)["ok"]),
+          "Effect-only disable on explicit empty chain accepted");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainReset","id":0})")["ok"]),
+          "Explicit drone chainReset accepted");
+    {
+        const auto reset=snapshot(*p)["drones"][0];
+        check(reset["signalChain"].toString().isEmpty()&&reset["chain"]["order"].toString().isEmpty()
+              &&static_cast<int>(reset["fxMask"])==0,"chainReset produces an empty neutral chain");
+    }
+    check(static_cast<bool>(effectEdit(*p,0,"compressor",-1,true)["ok"]),
+          "Effect-only enable after chainReset accepted");
+    {
+        const auto after=snapshot(*p)["drones"][0];
+        check(after["signalChain"].toString().isEmpty()&&after["chain"]["order"].toString().isEmpty()
+              &&letterEnabled(after,'C'),"chainReset empty chain stays empty after an effect-only edit");
+    }
+    command(*p,R"({"operation":"drone","action":"chainReset","id":0})");
+    // Custom saved order is preserved by effect-only enable/disable edits.
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainSet","id":1,"order":"CQ"})")["ok"]),
+          "Custom drone chain order accepted");
+    check(static_cast<bool>(effectEdit(*p,1,"compressor",-1,true)["ok"]),
+          "Effect-only enable on custom drone order accepted");
+    {
+        const auto custom=snapshot(*p)["drones"][1];
+        check(custom["signalChain"].toString()=="CQ"&&custom["chain"]["order"].toString()=="CQ"
+              &&letterEnabled(custom,'C'),"Custom order survives effect-only enable");
+    }
+    check(static_cast<bool>(effectEdit(*p,1,"compressor",-1,false)["ok"]),
+          "Effect-only disable on custom drone order accepted");
+    {
+        const auto custom=snapshot(*p)["drones"][1];
+        check(custom["signalChain"].toString()=="CQ"&&custom["chain"]["order"].toString()=="CQ"
+              &&static_cast<int>(custom["fxMask"])==0,"Custom order survives effect-only disable");
+    }
+    command(*p,R"({"operation":"drone","action":"chainReset","id":1})");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":"QCATFODBVKZG"})")["ok"]),
+          "Drone 0 restored to canonical neutral default before roundtrip");
+    // Save/reload roundtrip preserves default, custom and explicit-empty chains.
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainSet","id":2,"order":"CQ"})")["ok"])
+          &&static_cast<bool>(effectEdit(*p,2,"equalizer",-1,true)["ok"]),
+          "Custom chain fixture saved with an enabled effect");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainReset","id":3})")["ok"])
+          &&static_cast<bool>(effectEdit(*p,3,"compressor",-1,true)["ok"]),
+          "Explicit empty chain fixture saved with an effect setting");
+    pump(*p);
+    const auto beforeReload=snapshot(*p);
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    auto restored=makeProcessor("restore-roundtrip");
+    pump(*restored);
+    restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump(*restored);
+    const auto afterReload=snapshot(*restored);
+    check(juce::JSON::toString(beforeReload["drones"],false)
+          ==juce::JSON::toString(afterReload["drones"],false),
+          "Default, custom and explicit-empty drone chains roundtrip exactly");
+    check(afterReload["drones"][2]["signalChain"].toString()=="CQ"
+          &&afterReload["drones"][2]["chain"]["order"].toString()=="CQ"
+          &&letterEnabled(afterReload["drones"][2],'Q'),
+          "Reload keeps a custom drone order and enabled effect");
+    check(afterReload["drones"][3]["signalChain"].toString().isEmpty()
+          &&afterReload["drones"][3]["chain"]["order"].toString().isEmpty()
+          &&letterEnabled(afterReload["drones"][3],'C'),
+          "Reload keeps an explicit empty drone chain without restoring the default");
+    check(afterReload["drones"][0]["signalChain"].toString()==defaultOrderText
+          &&afterReload["drones"][0]["chain"]["order"].toString()==defaultOrderText
+          &&static_cast<int>(afterReload["drones"][0]["fxMask"])==0,
+          "Reload keeps untouched drones on the neutral canonical default");
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"Drone default-chain state is XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    check(tree.isValid()&&tree.getChildWithName("DroneState").isValid(),"Drone default-chain state tree is valid");
+    // Legacy pre-repair v4 state: untouched default stored signalChain
+    // canonical with an empty Chain order. Load reconciles that mismatch while
+    // explicit empty and custom matching chains stay unchanged.
+    {
+        auto legacyV4=tree.createCopy();
+        auto root=legacyV4.getChildWithName("DroneState");
+        juce::ValueTree neutral;
+        for(int i=0;i<root.getNumChildren();++i){
+            auto droneNode=root.getChild(i);
+            if(droneNode.hasType("Drone")&&static_cast<int>(droneNode.getProperty("id",-1))==0){
+                neutral=droneNode;break;
+            }
+        }
+        check(neutral.isValid(),"Legacy v4 fixture has drone 0");
+        neutral.setProperty("signalChain",defaultOrderText,nullptr);
+        neutral.getChildWithName("Chain").setProperty("order",juce::String(),nullptr);
+        juce::MemoryBlock legacyBlock;p->copyXmlToBinary(*legacyV4.createXml(),legacyBlock);
+        auto legacy=makeProcessor("restore-legacy-v4");
+        pump(*legacy);
+        legacy->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));
+        pump(*legacy);
+        auto state=snapshot(*legacy);
+        check(state["drones"][0]["signalChain"].toString()==defaultOrderText
+              &&state["drones"][0]["chain"]["order"].toString()==defaultOrderText
+              &&static_cast<int>(state["drones"][0]["fxMask"])==0,
+              "Legacy v4 signalChain nonempty with empty Chain heals to the canonical native order on load");
+        check(static_cast<bool>(effectEdit(*legacy,0,"equalizer",-1,true)["ok"]),
+              "First effect edit on healed legacy v4 drone accepted");
+        pump(*legacy);
+        state=snapshot(*legacy);
+        check(state["drones"][0]["signalChain"].toString()==defaultOrderText
+              &&state["drones"][0]["chain"]["order"].toString()==defaultOrderText
+              &&letterEnabled(state["drones"][0],'Q'),
+              "First effect edit keeps healed legacy v4 canonical order and enables Q");
+        check(state["drones"][2]["signalChain"].toString()=="CQ"
+              &&state["drones"][2]["chain"]["order"].toString()=="CQ"
+              &&letterEnabled(state["drones"][2],'Q')
+              &&state["drones"][3]["signalChain"].toString().isEmpty()
+              &&state["drones"][3]["chain"]["order"].toString().isEmpty()
+              &&letterEnabled(state["drones"][3],'C'),
+              "Legacy v4 load keeps custom matching and explicit empty chains");
+    }
+    // Older v2 state keeps explicit empty and custom Chain children.
+    {
+        auto v2=tree.createCopy();
+        auto root=v2.getChildWithName("DroneState");
+        root.removeChild(root.getChildWithName("DroneSynthPresetLibrary"),nullptr);
+        for(int i=root.getNumChildren()-1;i>=0;--i){
+            auto droneNode=root.getChild(i);
+            if(droneNode.hasType("Drone")){
+                auto freeze=droneNode.getChildWithName("Freeze");
+                if(freeze.isValid())droneNode.removeChild(freeze,nullptr);
+            }
+        }
+        root.setProperty("version",2,nullptr);
+        juce::MemoryBlock legacyBlock;p->copyXmlToBinary(*v2.createXml(),legacyBlock);
+        auto legacy=makeProcessor("restore-v2");
+        pump(*legacy);
+        legacy->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));
+        pump(*legacy);
+        const auto state=snapshot(*legacy);
+        check(state["drones"][2]["signalChain"].toString()=="CQ"
+              &&state["drones"][2]["chain"]["order"].toString()=="CQ"
+              &&letterEnabled(state["drones"][2],'Q')
+              &&state["drones"][3]["signalChain"].toString().isEmpty()
+              &&state["drones"][3]["chain"]["order"].toString().isEmpty()
+              &&letterEnabled(state["drones"][3],'C'),
+              "Older v2 drone state preserves custom and explicit-empty saved chains");
+    }
+    // Older v1 state without Chain children loads the neutral default order.
+    {
+        auto v1=tree.createCopy();
+        auto root=v1.getChildWithName("DroneState");
+        root.removeChild(root.getChildWithName("DroneSynthPresetLibrary"),nullptr);
+        for(int i=root.getNumChildren()-1;i>=0;--i){
+            auto droneNode=root.getChild(i);
+            if(!droneNode.hasType("Drone"))continue;
+            auto chain=droneNode.getChildWithName("Chain");
+            if(chain.isValid())droneNode.removeChild(chain,nullptr);
+            auto freeze=droneNode.getChildWithName("Freeze");
+            if(freeze.isValid())droneNode.removeChild(freeze,nullptr);
+            droneNode.removeProperty("signalChain",nullptr);
+            droneNode.removeProperty("fxStateMask",nullptr);
+        }
+        root.setProperty("version",1,nullptr);
+        juce::MemoryBlock legacyBlock;p->copyXmlToBinary(*v1.createXml(),legacyBlock);
+        auto legacy=makeProcessor("restore-v1");
+        pump(*legacy);
+        legacy->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));
+        pump(*legacy);
+        const auto state=snapshot(*legacy);
+        bool allDefault=state["drones"].size()==10;
+        for(int id=0;id<state["drones"].size();++id){
+            const auto d=state["drones"][id];
+            allDefault=allDefault&&d["signalChain"].toString()==defaultOrderText
+                &&d["chain"]["order"].toString()==defaultOrderText
+                &&static_cast<int>(d["fxMask"])==0;
+        }
+        check(allDefault,"Older v1 drone state without Chain loads the neutral canonical default order");
+    }
+    // Neutral default chain is exact wet==dry bypass; enabling an effect on it
+    // processes the bus and disabling returns exact bypass.
+    auto renderDefault=[&](bool eqEnabled,double& wetDryDifference,double& energy){
+        auto bank=std::make_unique<aion::DroneBank>();
+        auto settings=droneBusBase(0);
+        settings[0].fx.equalizer.enabled=eqEnabled;
+        if(eqEnabled){
+            settings[0].fx.equalizer.values=aion::eqDefaults();
+            settings[0].fx.equalizer.values[2]=24.0f;
+        }
+        settings[0].fx.revision=1;
+        bank->messageSettings()=settings;
+        bank->publishMessageSettings();
+        bank->prepare(8000.0);
+        bank->beginBlock();
+        wetDryDifference=0;energy=0;
+        std::uint64_t frame=0;
+        for(unsigned n=0;n<4u*static_cast<unsigned>(block);++n,++frame){
+            float dryLeft[aion::droneCapacity]{},dryRight[aion::droneCapacity]{};
+            float wetLeft[aion::droneCapacity]{},wetRight[aion::droneCapacity]{};
+            (void)bank->renderWithStems(frame,1u,dryLeft,dryRight,wetLeft,wetRight);
+            wetDryDifference+=std::abs(static_cast<double>(wetLeft[0])-dryLeft[0])
+                +std::abs(static_cast<double>(wetRight[0])-dryRight[0]);
+            energy+=std::abs(static_cast<double>(dryLeft[0]))+std::abs(static_cast<double>(dryRight[0]));
+        }
+    };
+    double neutralDifference=0,neutralEnergy=0,wetDifference=0,wetEnergy=0;
+    renderDefault(false,neutralDifference,neutralEnergy);
+    renderDefault(true,wetDifference,wetEnergy);
+    check(neutralEnergy>1e-6&&neutralDifference==0,
+          "Neutral default drone chain keeps exact wet==dry bypass");
+    check(wetEnergy>1e-6&&wetDifference>1e-5&&wetDifference!=neutralDifference,
+          "Effect enabled through the default chain processes audible wet output");
+    // A neutral canonical chain must stay on the original direct voice-sum path
+    // (bit-identical to explicit empty), not merely wet==dry inside the bus.
+    auto renderNeutralChain=[&](bool canonical,std::vector<float>& output){
+        auto bank=std::make_unique<aion::DroneBank>();
+        auto settings=droneBusBase(0);
+        settings[1]=settings[0];
+        settings[1].detune=27.0f;settings[1].volume=0.31f;settings[1].pan=-0.6f;
+        settings[1].steps[0]=0.7f;settings[1].steps[2]=0.3f;
+        if(!canonical){
+            settings[0].fx.chain=aion::SignalChain{{},0};
+            settings[1].fx.chain=aion::SignalChain{{},0};
+        }
+        settings[0].fx.revision=settings[1].fx.revision=1;
+        bank->messageSettings()=settings;
+        bank->publishMessageSettings();
+        bank->prepare(8000.0);
+        bank->beginBlock();
+        output.clear();
+        for(unsigned n=0;n<8u*static_cast<unsigned>(block);++n){
+            const auto sample=bank->render(n);
+            output.push_back(sample.left);output.push_back(sample.right);
+        }
+    };
+    std::vector<float> canonicalNeutral,explicitEmpty;
+    renderNeutralChain(true,canonicalNeutral);
+    renderNeutralChain(false,explicitEmpty);
+    check(!canonicalNeutral.empty()&&canonicalNeutral==explicitEmpty,
+          "Neutral canonical chain stays bit-identical to explicit empty direct-sum output");
+    recoveryDirectory.deleteRecursively();
+}
+
 static int droneProcessorTests(int block) {
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-drone-recovery-"+juce::Uuid().toString());
@@ -2276,7 +2648,21 @@ static int droneProcessorTests(int block) {
     // Native drone FX chain: shared command, preset library and retained mask.
     auto chainOrder=[&](int id){return droneState(id)["chain"]["order"].toString();};
     reply=command(R"({"operation":"drone","action":"chainGet","id":0})");
-    check(static_cast<bool>(reply["ok"])&&chainOrder(0).isEmpty(),"Drone chain defaults to exact bypass");
+    {
+        const auto expected=juce::String::fromUTF8(aion::defaultSignalChain.data(),static_cast<int>(aion::defaultSignalChain.size()));
+        const auto initial=droneState(0);
+        check(static_cast<bool>(reply["ok"]) && chainOrder(0)==expected
+              && initial["signalChain"].toString()==expected
+              && !static_cast<bool>(initial["chain"]["equalizer"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["compressor"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["delay"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["reverb"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["dusk"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["zigZ"]["enabled"])
+              && !static_cast<bool>(initial["chain"]["griz"]["enabled"])
+              && static_cast<int>(initial["fxMask"])==0,
+              "Fresh drone chain starts with the displayed neutral QCATFODBVKZG order and every effect bypassed");
+    }
     auto strongEqEdit=[&](int id){
         juce::Array<juce::var> values;
         for(const float value:aion::eqDefaults())values.add(value);
@@ -2514,7 +2900,10 @@ static int droneProcessorTests(int block) {
     p->setStateInformation(olderState.getData(),static_cast<int>(olderState.getSize()));
     pump();
     check(static_cast<int>(snap()["droneCount"])==10,"Older state without drone bank loads the default inventory");
-    check(chainOrder(0).isEmpty(),"Older state without a chain loads exact bypass");
+    check(chainOrder(0)==juce::String::fromUTF8(aion::defaultSignalChain.data(),static_cast<int>(aion::defaultSignalChain.size()))
+          &&droneState(0)["signalChain"].toString()==chainOrder(0)
+          &&static_cast<int>(droneState(0)["fxMask"])==0,
+          "Older state without a drone bank loads the neutral default chain with every effect bypassed");
     auto malformed=tree.createCopy();
     malformed.getChildWithName("DroneState").setProperty("version",5,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
@@ -2613,6 +3002,7 @@ static int droneProcessorTests(int block) {
     droneFxBusTests(block);
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
+    droneDefaultChainRepairTests(block);
     droneReverbRestoreTests(block);
     droneFreezeDirectTests(block);
     droneFreezeProcessorTests(block);

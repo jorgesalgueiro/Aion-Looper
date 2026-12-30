@@ -349,6 +349,21 @@
                     const settings=trackFx.entry(chain,meta),schema=trackFx.schema(meta);
                     if(!settings)throw Error(`${noun} effect controls are not ready`);
                     const request={action:'chainSet',effect:meta.letter==='B'?'reverb':(meta.key==='eq'?'equalizer':meta.key)};
+                    // Carry the per-target order from the same revision-fenced
+                    // chain read. Shared checkboxes and regular panel edits then
+                    // preserve default, custom and explicit-empty orders alike.
+                    // Legacy v4 states can display a nonempty signalChain while
+                    // the native Chain order is still empty; heal only that
+                    // mismatch from the matching displayed revision, never from
+                    // an optimistic/stale view or an explicit empty chain.
+                    if(typeof chain?.order==='string')request.order=chain.order;
+                    const chainView=view(id),model=current(id);
+                    if(!request.order&&!chainView.optimistic
+                        &&Number.isSafeInteger(chainView.revision)&&chainView.revision===read.chainRevision
+                        &&typeof model?.signalChain==='string'&&model.signalChain){
+                        const displayedOrder=orderFor(id,model,chainView);
+                        if(typeof displayedOrder==='string'&&displayedOrder)request.order=displayedOrder;
+                    }
                     const slot=driveSlots[meta.letter];
                     if(slot!==undefined){request.effect='drive';request.index=slot;}
                     const applyPatch=patch=>{

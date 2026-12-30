@@ -12049,6 +12049,9 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         auto next=settings.fx;
         if(action=="chainReset"){
             next=aion::DroneFxSettings{};
+            // chainReset remains the explicit empty/bypass chain; the regular
+            // default order is only seeded for new or legacy-missing chains.
+            next.chain=aion::SignalChain{{}, 0};
             // Repeat mode/count select prepare-time D storage. Resetting them
             // could demand a ring this session does not have, so preserve that
             // pair and reset the rest of D with the chain.
@@ -13416,6 +13419,26 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
             }else{
                 if(freezeNode.isValid()||drone.getNumChildren()!=1)return false;
             }
+        }
+        // Pre-repair v4 states saved an untouched default drone as
+        // signalChain="QCATFODBVKZG" with an empty native Chain order. Reconcile
+        // that legacy mismatch by adopting the displayed order into the native
+        // chain; explicit empty (signalChain "" and order "") and custom matching
+        // orders stay exact, while nonempty native orders stay authoritative.
+        const auto nativeChainText=juce::String::fromUTF8(settings.fx.chain.codes.data(),
+            static_cast<int>(settings.fx.chain.size));
+        if(settings.fx.chain.size==0&&model.signalChain.isNotEmpty()){
+            const auto text=model.signalChain.toStdString();
+            if(text.size()<=aion::SignalChain::capacity){
+                const auto healed=aion::normalizedSignalChain(text);
+                if(healed.size==text.size()){
+                    settings.fx.chain=healed;
+                    model.signalChain=juce::String::fromUTF8(healed.codes.data(),
+                        static_cast<int>(healed.size));
+                }
+            }
+        }else{
+            model.signalChain=nativeChainText;
         }
     }
     for(int id=0;id<count;++id)if(!seen[static_cast<unsigned>(id)])return false;

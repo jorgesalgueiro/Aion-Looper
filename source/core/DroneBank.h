@@ -71,8 +71,13 @@ inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::mu
 // The chain order is the same append-only SignalChain routing text; letters
 // whose native kernel is not yet wired for drones (A arp, V/AFX) keep their
 // position as metadata, exactly like unported loop codes.
+// Default order for fresh drones and legacy state missing chain data. Explicit
+// empty chains (order:"" / chainReset) remain exact bypass and custom saved
+// orders stay verbatim.
+inline constexpr SignalChain defaultDroneChain = normalizedSignalChain(defaultSignalChain);
+
 struct DroneFxSettings {
-    SignalChain chain{{}, 0}; // Empty is exact bypass.
+    SignalChain chain = defaultDroneChain;
     EqSettings equalizer{};
     CompressorSettings compressor{};
     DriveBank drives = defaultDriveBank();
@@ -495,6 +500,7 @@ public:
         loopSolo = false;
         blockSettingsValid = false;
         blockFxActive = false;
+        blockFxEnabled.fill(false);
         freezeAudible = false;
         freezeWasActive = false;
         freezeHadTransition = false;
@@ -536,22 +542,27 @@ public:
         blockSettings = next;
         blockSoloId = next.soloId >= 0 && next.soloId < static_cast<int>(droneCapacity) ? next.soloId : -1;
         blockSettingsValid = true;
-        // The common bypass case keeps the original direct voice sum: no
-        // per-sample chain walk at all when no drone has a chain.
+        // The common neutral/bypass case (including the canonical default chain
+        // with every effect disabled) keeps the original direct voice sum: no
+        // per-sample chain walk or float bus rounding when nothing processes.
         blockFxActive = false;
-        for (const auto& settings : blockSettings) {
-            if (settings.fx.chain.size) { blockFxActive = true; break; }
-        }
-        // A chain edit that arrives with the new order already empty still has
-        // to retire the old stage tails exactly once.
         for (unsigned d = 0; d < droneCapacity; ++d) {
-            auto& runtime = fxRuntimes[d];
             const auto& fx = blockSettings[d].fx;
-            if (!runtime.prepared || fx.chain.size) continue;
-            if (!runtime.forceApply && fx.revision == runtime.revision) continue;
-            applyFxSettings(d, fx);
-            runtime.revision = fx.revision;
-            runtime.forceApply = false;
+            blockFxEnabled[d] = fxChainActive(fx);
+            if (blockFxEnabled[d]) blockFxActive = true;
+        }
+        // The fast path skips processFx, so apply any pending revision/tail
+        // retirement here exactly once before rendering.
+        if (!blockFxActive) {
+            for (unsigned d = 0; d < droneCapacity; ++d) {
+                auto& runtime = fxRuntimes[d];
+                const auto& fx = blockSettings[d].fx;
+                if (!runtime.prepared) continue;
+                if (!runtime.forceApply && fx.revision == runtime.revision) continue;
+                applyFxSettings(d, fx);
+                runtime.revision = fx.revision;
+                runtime.forceApply = false;
+            }
         }
         if (!spectralFreeze) return;
         const auto completion = spectralFreeze->poll(firstFrame);
@@ -1255,6 +1266,20 @@ private:
         SignalChain appliedChain{{}, 0};
         bool forceApply = false, prepared = false, muted = false;
     };
+    static bool fxChainActive(const DroneFxSettings& fx) noexcept {
+        const auto& chain = fx.chain;
+        if (!chain.size) return false;
+        return (chain.contains('Q') && fx.equalizer.enabled)
+            || (chain.contains('C') && fx.compressor.enabled)
+            || (chain.contains('D') && fx.delay.enabled)
+            || (chain.contains('B') && fx.reverb.enabled)
+            || (chain.contains('K') && fx.dusk.enabled)
+            || (chain.contains('Z') && fx.zigZ.enabled)
+            || (chain.contains('G') && fx.griz.enabled)
+            || (chain.contains('T') && fx.drives[0].enabled)
+            || (chain.contains('O') && fx.drives[1].enabled)
+            || (chain.contains('F') && fx.drives[2].enabled);
+    }
     static void resetFxStages(FxRuntime& runtime) noexcept {
         runtime.equalizer.reset();
         runtime.compressor.reset();
@@ -1290,7 +1315,7 @@ private:
             runtime.delayBpm = bpm;
             runtime.reverbReady = false;
             preparedReverbValid[d] = false;
-            const bool needReverb = fx.reverb.enabled || fx.chain.contains('B');
+            const bool needReverb = fx.chain.contains('B') && fx.reverb.enabled;
             if (needReverb && fx.reverb.engine == ReverbEngine::convolution) {
                 ReverbImpulse impulse;
                 if (impulse.prepare(rate, fx.reverb, 0)
@@ -1430,7 +1455,7 @@ private:
             runtime.revision = fx.revision;
             runtime.forceApply = false;
         }
-        if (!fx.chain.size) return input;
+        if (!fx.chain.size || !blockFxEnabled[d]) return input;
         float left = input.left, right = input.right;
         for (const char code : fx.chain.text()) {
             if (code == 'Q' && fx.equalizer.enabled && runtime.eqReady) {
@@ -1726,6 +1751,7 @@ private:
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
     double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
+    std::array<bool, droneCapacity> blockFxEnabled{};
     int blockSoloId = -1;
     bool loopSolo = false;
     std::uint64_t currentFrame = 0, serialCounter = 0;

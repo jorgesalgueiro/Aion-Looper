@@ -274,4 +274,20 @@ decide whether the instrument has the desired character.
   callback allocation/locks. `DroneState` v4 adds an optional DroneId 0 `Freeze`
   child with versioned captured PCM plus older v1-v3 compatibility; no visible
   controls or layout changed.
+- Candidate 30 December 2026: repaired fresh-default drone FX order loss.
+  `DroneFxSettings` now defaults to the displayed canonical neutral order
+  `QCATFODBVKZG` (all effects disabled), matching the shared UI on first paint;
+  explicit `order:""`/`chainReset` remain exact empty bypass and are not
+  repopulated by later effect-only commands. Custom and legacy orders roundtrip;
+  explicit-empty and legacy v1 states are covered. Shared checkbox/panel edits
+  carry their revision-fenced target order. Legacy v4 states saved before this
+  repair (`signalChain` canonical with empty Chain order) reconcile to the
+  canonical native order on load, and the production frontend only heals that
+  mismatched revision-matched display without touching explicit empty, custom,
+  optimistic or stale views. Neutral/default chains now take the direct
+  voice-sum fast path (bit-identical to explicit empty) and retire pending stage
+  tails before rendering; disabled B storage is not prebuilt at prepare. Native
+  64/128 tests, production frontend tests, WSLg/Linux packaged smoke tooling
+  (`tools/PackagedSmoke/`) and Windows WebView2 first-click coverage were added
+  without visible UI changes.
 

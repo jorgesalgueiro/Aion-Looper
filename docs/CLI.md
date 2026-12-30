@@ -583,12 +583,27 @@ The shared `drone` request exposes the per-drone regular FX chain (`chainGet`,
 `chainSet`, `chainPreset`, `chainPresetById`, `chainReset`), while
 `python tools/aion.py drone get ID` reports each drone's accepted chain,
 `signalChain`, `fxMask`, `delayPending`, `reverbPending`, `delayRestoreRefused`
-and `reverbRestoreRefused`. `chainSet` edits order and/or one regular effect:
+and `reverbRestoreRefused`. New drones and legacy state missing chain data start
+with the neutral canonical order `QCATFODBVKZG` (all effects disabled/bypassed),
+so the displayed and native orders agree on the first effect edit. `chainSet`
+edits order and/or one regular effect:
 
 ```sh
 python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"order":"QB","effect":"reverb","enabled":true,"preset":"hall"}'
 python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"effect":"reverb","values":[1,0.4,2.5,1.8,5300,0.02]}'
 ```
+
+An effect-only `chainSet` preserves the current order (canonical default, custom
+or explicitly empty); it never materializes the default onto an explicit empty
+chain. `chainSet` with `order:""`, and `chainReset`, remain explicit exact
+bypass and roundtrip unchanged through saved state; custom orders and legacy v1
+(`Chain`-less) neutral defaults stay compatible. Legacy v4 states whose saved
+`signalChain` is nonempty while the native `Chain` order is still empty (saved
+before this repair) reconcile to that displayed canonical/custom order on load;
+the shared regular drone checkboxes and effect panels carry their target's
+revision-fenced current order with every edit and heal only the same legacy
+mismatch. Explicit empty, custom matching, optimistic and stale views stay
+unchanged.
 
 Drone B uses the shared convolution Reverb kernel with prepare-time IR/FFT
 storage; `preset` accepts the shared room names or integer IDs, manual values
