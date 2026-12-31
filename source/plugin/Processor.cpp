@@ -7382,6 +7382,8 @@ void AionProcessor::serviceProjectOpen(){
         +" of "+juce::String(static_cast<int>(aion::LoopBank::trackCount))+" tracks";
     if(droneDelayRestoreRefused||droneReverbRestoreRefused)
         projectOpenStatus+="; drone D/B kept audio-prepared settings where saved storage was unavailable";
+    if(droneArpRestoreRefused)
+        projectOpenStatus+="; drone A disabled where saved Arp storage was unavailable";
     // Wait for one audio view carrying the adopted MIDI revision before
     // publishing the terminal state. This is the small, explicit message
     // acknowledgement window; it touches no PCM or effect resource.
@@ -8138,6 +8140,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // live replacement is retired with it instead of committing into the new
      // generation. Deferred restore work belongs to the old ring/graph generation too.
      discardDroneFxReplacements();
+     reconcilePreparedDroneArpLocked();
      prepareDroneFreezeForPrepareLocked(rate);
      (void)engine.configureMixer(mixerSettings);
      // A reconfigure retires preparation/admission with the old generation. An
@@ -10996,6 +10999,12 @@ juce::var droneChainValue(const aion::DroneFxSettings& fx) {
     };
     effect("equalizer", fx.equalizer);
     effect("compressor", fx.compressor);
+    effect("arp", fx.arp);
+    {
+        auto* entry = object->getProperty("arp").getDynamicObject();
+        if (entry)
+            entry->setProperty("voicing", fx.arp.voicing == aion::ArpVoicing::loose ? "loose" : "original");
+    }
     effect("dusk", fx.dusk);
     effect("zigZ", fx.zigZ);
     effect("griz", fx.griz);
@@ -11059,6 +11068,17 @@ bool droneReadChain(const juce::ValueTree& chain, aion::DroneFxSettings& fx) {
     };
     if (!values("eq", fx.equalizer.values) || !boolean("eqEnabled", fx.equalizer.enabled) || !preset("eqPreset", fx.equalizer.preset)) return false;
     if (!values("compressor", fx.compressor.values) || !boolean("compressorEnabled", fx.compressor.enabled) || !preset("compressorPreset", fx.compressor.preset)) return false;
+    if (!values("arp", fx.arp.values) || !boolean("arpEnabled", fx.arp.enabled) || !preset("arpPreset", fx.arp.preset)) return false;
+    {
+        const auto voiceValue = chain.getProperty("arpVoicing");
+        if (!voiceValue.isVoid()) {
+            if (!voiceValue.isString()) return false;
+            const auto voice = voiceValue.toString();
+            if (voice == "original") fx.arp.voicing = aion::ArpVoicing::original;
+            else if (voice == "loose") fx.arp.voicing = aion::ArpVoicing::loose;
+            else return false;
+        }
+    }
     for (unsigned k = 0; k < 3; ++k) {
         const auto suffix = juce::String(k);
         if (!values(("drive" + suffix).toRawUTF8(), fx.drives[k].values)
@@ -11142,6 +11162,10 @@ void droneSaveChain(juce::ValueTree& drone, const aion::DroneFxSettings& fx) {
     chain.setProperty("compressor", droneValuesText(fx.compressor.values), nullptr);
     chain.setProperty("compressorEnabled", fx.compressor.enabled, nullptr);
     chain.setProperty("compressorPreset", static_cast<int>(fx.compressor.preset), nullptr);
+    chain.setProperty("arp", droneValuesText(fx.arp.values), nullptr);
+    chain.setProperty("arpEnabled", fx.arp.enabled, nullptr);
+    chain.setProperty("arpPreset", static_cast<int>(fx.arp.preset), nullptr);
+    chain.setProperty("arpVoicing", fx.arp.voicing == aion::ArpVoicing::loose ? "loose" : "original", nullptr);
     for (unsigned k = 0; k < 3; ++k) {
         const auto suffix = juce::String(k);
         chain.setProperty(("drive" + suffix).toRawUTF8(), droneValuesText(fx.drives[k].values), nullptr);
@@ -11176,6 +11200,7 @@ std::uint32_t droneFxMask(const aion::DroneFxSettings& fx) {
     std::uint32_t mask = 0;
     if (fx.equalizer.enabled) mask |= aion::signalChainLetterBit('Q');
     if (fx.compressor.enabled) mask |= aion::signalChainLetterBit('C');
+    if (fx.arp.enabled) mask |= aion::signalChainLetterBit('A');
     if (fx.drives[0].enabled) mask |= aion::signalChainLetterBit('T');
     if (fx.drives[1].enabled) mask |= aion::signalChainLetterBit('O');
     if (fx.drives[2].enabled) mask |= aion::signalChainLetterBit('F');
@@ -11780,10 +11805,11 @@ void AionProcessor::discardDroneFxReplacements() {
     engine.droneBank().discardReverbReplacements();
     for(auto& pending:pendingDroneFx)pending={};
     for(auto& deferred:deferredDroneFx)deferred={};
-    // The saved D/B intent is gone with the candidates, so its refusal status
+    // The saved D/B/A intent is gone with the candidates, so its refusal status
     // must not outlive it (a reload re-reconciles the restored state).
     droneDelayRestoreRefused=0;
     droneReverbRestoreRefused=0;
+    droneArpRestoreRefused=0;
     droneFxServicePending.store(false,std::memory_order_release);
 }
 
@@ -11829,6 +11855,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("delayPending",pendingDroneFx[id].active&&pendingDroneFx[id].waitingDelay);
         entry->setProperty("reverbRestoreRefused",id<32&&((droneReverbRestoreRefused>>id)&1u)!=0);
         entry->setProperty("reverbPending",pendingDroneFx[id].active&&pendingDroneFx[id].waitingReverb);
+        entry->setProperty("arpRestoreRefused",id<32&&((droneArpRestoreRefused>>id)&1u)!=0);
         entry->setProperty("midiEnabled",model.midiEnabled);
         entry->setProperty("solo",droneSession.soloId==static_cast<int>(id));
         if(id==0){
@@ -12142,6 +12169,45 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                     if(!enabled(next.equalizer.enabled)||!presetId(preset)||!values(next.equalizer.values)){result.setProperty("error","Invalid equalizer edit");return false;}
                     if(preset){if(preset>static_cast<int>(aion::eqPresetNames.size())){result.setProperty("error","Unknown equalizer preset");return false;}next.equalizer.values=aion::eqPresetValues(static_cast<unsigned>(preset));next.equalizer.preset=static_cast<std::uint8_t>(preset);}
                     else if(!request.getProperty("values",{}).isVoid())next.equalizer.preset=0;
+                }else if(effect=="arp"||effect=="arpDelay"||effect=="arpdelay"){
+                    if(reset){
+                        next.arp.values=aion::arpControlDefaults();
+                        next.arp.preset=0;
+                        next.arp.voicing=aion::ArpVoicing::original;
+                    }
+                    if(!enabled(next.arp.enabled)){result.setProperty("error","Invalid arp edit");return false;}
+                    const auto presetValue=request.getProperty("preset",{});
+                    int arpPreset=0;
+                    if(!presetValue.isVoid()){
+                        if(presetValue.isInt()||presetValue.isInt64()){
+                            const auto number=static_cast<juce::int64>(presetValue);
+                            if(number<0||number>static_cast<juce::int64>(aion::arpPresetNames.size())){
+                                result.setProperty("error","Unknown arp preset");return false;
+                            }
+                            arpPreset=static_cast<int>(number);
+                        }else if(presetValue.isString()){
+                            const auto text=presetValue.toString().toStdString();
+                            for(std::size_t i=0;i<aion::arpPresetNames.size();++i)
+                                if(aion::arpPresetNames[i]==text){arpPreset=static_cast<int>(i)+1;break;}
+                            if(!arpPreset){result.setProperty("error","Unknown arp preset");return false;}
+                        }else{result.setProperty("error","Unknown arp preset");return false;}
+                    }
+                    if(!values(next.arp.values)){result.setProperty("error","Invalid arp edit");return false;}
+                    if(arpPreset){
+                        if(!aion::applyArpPreset(next.arp,static_cast<unsigned>(arpPreset))){
+                            result.setProperty("error","Unknown arp preset");return false;
+                        }
+                    }else if(!request.getProperty("values",{}).isVoid()){
+                        next.arp.preset=0;
+                    }
+                    const auto voicingValue=request.getProperty("voicing",{});
+                    if(!voicingValue.isVoid()){
+                        if(!voicingValue.isString()){result.setProperty("error","Invalid arp edit");return false;}
+                        const auto mode=voicingValue.toString();
+                        if(mode=="original")next.arp.voicing=aion::ArpVoicing::original;
+                        else if(mode=="loose")next.arp.voicing=aion::ArpVoicing::loose;
+                        else{result.setProperty("error","Invalid arp edit");return false;}
+                    }
                 }else if(effect=="compressor"||effect=="comp"){
                     if(reset){next.compressor.values=aion::compressorDefaults();next.compressor.preset=0;}
                     if(!enabled(next.compressor.enabled)||!presetId(preset)||!values(next.compressor.values)){result.setProperty("error","Invalid compressor edit");return false;}
@@ -12272,6 +12338,13 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             if(next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
         }
         if(!aion::validDroneFxSettings(next)){result.setProperty("error","Invalid drone chain settings");return false;}
+        // A Arp uses prepare-time ring storage with no per-edit replacement
+        // candidate. Enabling it without installed storage must reject atomically
+        // rather than publish an enabled effect that cannot render.
+        if(next.chain.contains('A')&&next.arp.enabled&&!engine.droneBank().canRenderArp(id)){
+            result.setProperty("error","Drone arp needs a fresh audio prepare; reload the session");
+            return false;
+        }
         // The D ring and B convolution graph are prepare-time storage. If the
         // installed storage cannot render this edit, build complete candidate(s)
         // off audio and swap them in at the next safe audio boundary. Both are
@@ -12309,6 +12382,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             deferredDroneFx[id]={}; // This edit supersedes a saved restore.
             droneDelayRestoreRefused&=~(1u<<id);
             droneReverbRestoreRefused&=~(1u<<id);
+            droneArpRestoreRefused&=~(1u<<id);
             droneFxServicePending.store(true,std::memory_order_release);
             result.setProperty("queued",true);
             result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));
@@ -12317,6 +12391,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         next.revision=++droneSession.chainRevision;
         droneDelayRestoreRefused&=~(1u<<id);
         droneReverbRestoreRefused&=~(1u<<id);
+        droneArpRestoreRefused&=~(1u<<id);
         deferredDroneFx[id]={}; // This edit supersedes a saved restore.
         settings.fx=next;
         model.signalChain=juce::String::fromUTF8(settings.fx.chain.codes.data(),static_cast<int>(settings.fx.chain.size));
@@ -12514,7 +12589,9 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             result.setProperty("error",pendingDroneFx[id].waitingReverb&&!pendingDroneFx[id].waitingDelay
                 ?"Wait for the drone reverb replacement":"Wait for the drone delay replacement");return false;
         }
-        aion::droneClear(settings,++droneSession.editEpoch);publishDroneSettings();return true;
+        aion::droneClear(settings,++droneSession.editEpoch);
+        droneArpRestoreRefused&=~(1u<<id);
+        publishDroneSettings();return true;
     }
     if(action=="copy"){
         const auto targetValue=request.getProperty("target",{});
@@ -12540,6 +12617,11 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             result.setProperty("error","Copy needs a fresh audio prepare for the target reverb; reload the session");
             return false;
         }
+        if(source.render.fx.chain.contains('A')&&source.render.fx.arp.enabled
+            &&!engine.droneBank().canRenderArp(static_cast<unsigned>(target))){
+            result.setProperty("error","Copy needs a fresh audio prepare for the target arp; reload the session");
+            return false;
+        }
         // Complete copy of notes, synth parameters and FX/chain metadata. The
         // destination keeps its own name, MIDI enable and transport; a fresh
         // edit epoch releases voices that belonged to its old content.
@@ -12553,6 +12635,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         destination.render.fx.revision=++droneSession.chainRevision;
         droneDelayRestoreRefused&=~(1u<<static_cast<unsigned>(target));
         droneReverbRestoreRefused&=~(1u<<static_cast<unsigned>(target));
+        droneArpRestoreRefused&=~(1u<<static_cast<unsigned>(target));
         deferredDroneFx[static_cast<unsigned>(target)]={}; // Copy supersedes a saved restore.
         publishDroneSettings();return true;
     }
@@ -13508,24 +13591,47 @@ void AionProcessor::assignDroneParamRevisions(DroneSession& session,std::uint32_
 
 void AionProcessor::reconcileRestoredDroneEffects(DroneSession& restored) {
     // Saved-state validation stays complete: readDrones() accepts every valid
-    // saved D/B setting. A restored D ring or B Reverb convolution graph the
+    // saved D/B/A setting. A restored D ring or B Reverb convolution graph the
     // installed storage cannot render is prepared off audio as bounded
     // candidate(s). The saved effect is only published after the audio owner
     // adopts it; until then this drone keeps the storage it actually renders.
+    // A Arp storage is fixed at prepare, so an unrenderable restored A is
+    // honestly disabled and reported as refused instead of faking an enabled FX.
     droneDelayRestoreRefused=0;
     droneReverbRestoreRefused=0;
+    droneArpRestoreRefused=0;
     auto& bank=engine.droneBank();
     bool pendingSlotUsed=false;
+    // fxStateMask is derived UI/state metadata: whenever reconciliation keeps a
+    // renderable fallback or disables an unrenderable restored effect, refresh
+    // the mask from the same final settings that are published/saved.
+    const auto syncMask=[&](unsigned id){
+        restored.drones[id].fxStateMask=static_cast<int>(droneFxMask(restored.drones[id].render.fx));
+    };
     for(unsigned id=0;id<restored.count&&id<aion::droneCapacity;++id){
         auto& fx=restored.drones[id].render.fx;
         const auto savedFx=fx;
-        const bool needDelay=bank.delayStorageReady(id)&&!bank.canRenderDelay(id,fx.delay);
-        // Before the first prepare the restored D/B settings are kept verbatim
+        // Before the first prepare the restored D/B/A settings are kept verbatim
         // so prepare can build their storage; there is no installed generation
         // to compare against yet.
+        const bool needArp=bank.effectsStoragePrepared()&&fx.chain.contains('A')&&fx.arp.enabled
+            &&!bank.canRenderArp(id);
+        const bool needDelay=bank.delayStorageReady(id)&&!bank.canRenderDelay(id,fx.delay);
         const bool needReverb=bank.effectsStoragePrepared()&&fx.chain.contains('B')&&fx.reverb.enabled
             &&!bank.canRenderReverb(id,fx.reverb);
-        if(!needDelay&&!needReverb)continue;
+        if(needArp){
+            // No prepared Arp graph exists for this drone id: never publish an
+            // enabled A that would fail closed or silently bypass; keep the
+            // saved control metadata but report the refusal.
+            fx.arp.enabled=false;
+            droneArpRestoreRefused|=1u<<id;
+        }
+        if(!needDelay&&!needReverb){
+            syncMask(id);
+            continue;
+        }
+        auto desiredFx=savedFx;
+        if(needArp)desiredFx.arp=fx.arp;
         auto delayFallback=[&]{
             bool kept=false;
             if(id<droneSession.count&&bank.canRenderDelay(id,droneSession.drones[id].render.fx.delay)){
@@ -13546,7 +13652,7 @@ void AionProcessor::reconcileRestoredDroneEffects(DroneSession& restored) {
             deferredDroneFx[id].active=true;
             deferredDroneFx[id].delay|=delay;
             deferredDroneFx[id].reverb|=reverb;
-            deferredDroneFx[id].desired=savedFx;
+            deferredDroneFx[id].desired=desiredFx;
         };
         if(!pendingSlotUsed){
             bool delayStaged=false,reverbStaged=false;
@@ -13562,7 +13668,7 @@ void AionProcessor::reconcileRestoredDroneEffects(DroneSession& restored) {
                 // One pending restored drone at a time; a failed component keeps
                 // its honest fallback and queues behind this commit independently.
                 pendingSlotUsed=true;
-                auto pending=savedFx;
+                auto pending=desiredFx;
                 if(needDelay){
                     delayFallback();
                     if(delayStaged)pending.delay=savedFx.delay;
@@ -13583,6 +13689,7 @@ void AionProcessor::reconcileRestoredDroneEffects(DroneSession& restored) {
                 }
                 pendingDroneFx[id]=PendingDroneFx{true,pending,delayStaged,reverbStaged};
                 droneFxServicePending.store(true,std::memory_order_release);
+                syncMask(id);
                 continue;
             }
         }
@@ -13598,7 +13705,29 @@ void AionProcessor::reconcileRestoredDroneEffects(DroneSession& restored) {
             droneReverbRestoreRefused|=1u<<id;
             defer(false,true);
         }
+        syncMask(id);
     }
+}
+
+void AionProcessor::reconcilePreparedDroneArpLocked() {
+    // Audio prepare builds per-drone A storage from the published state. If a
+    // drone's Arp storage is unavailable in this generation, never leave the
+    // published chain claiming an enabled A that cannot render.
+    droneArpRestoreRefused=0;
+    auto& bank=engine.droneBank();
+    bool changed=false;
+    for(unsigned id=0;id<droneSession.count&&id<aion::droneCapacity;++id){
+        auto& model=droneSession.drones[id];
+        auto& fx=model.render.fx;
+        if(fx.chain.contains('A')&&fx.arp.enabled&&!bank.canRenderArp(id)){
+            fx.arp.enabled=false;
+            fx.revision=++droneSession.chainRevision;
+            model.fxStateMask=static_cast<int>(droneFxMask(fx));
+            droneArpRestoreRefused|=1u<<id;
+            changed=true;
+        }
+    }
+    if(changed)publishDroneSettings();
 }
 
 // ---------------------------------------------------------------------------

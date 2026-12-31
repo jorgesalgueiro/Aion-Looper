@@ -15,9 +15,22 @@ PLAYER = '    AudioProcessorPlayer player;\n'
 BINDING = '    aion::DeviceCallbackBinding aionDeviceClockBinding;\n'
 INCLUDE = '#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>'
 FACADE = '#include "plugin/StandaloneHolder.h"'
+SETTINGS_ENV = 'AION_STANDALONE_SETTINGS_DIR'
+WRAPPER_ANCHOR = '        appProperties.setStorageParameters (options);\n'
+WRAPPER_INJECTION = (
+    '        const auto settingsDir = SystemStats::getEnvironmentVariable ("' + SETTINGS_ENV + '", String());\n'
+    '        if (settingsDir.isNotEmpty())\n'
+    '            options.folderName = settingsDir;\n'
+)
+
+def newline_for(source, text):
+    return text.replace('\n', '\r\n') if '\r\n' in source else text
 
 def injection_for(source):
-    return INJECTION.replace('\n', '\r\n') if '\r\n' in source else INJECTION
+    return newline_for(source, INJECTION)
+
+def wrapper_injection_for(source):
+    return newline_for(source, WRAPPER_INJECTION)
 
 def patch_header(source):
     anchor = ANCHOR.replace('\n', '\r\n') if '\r\n' in source else ANCHOR
@@ -29,9 +42,13 @@ def patch_header(source):
     return source.replace(anchor, anchor + injection).replace(player, binding + player)
 
 def patch_wrapper(source):
+    anchor = newline_for(source, WRAPPER_ANCHOR)
+    injection = wrapper_injection_for(source)
     if source.count(INCLUDE) != 1 or FACADE in source:
         raise RuntimeError('JUCE Standalone wrapper include layout changed')
-    return source.replace(INCLUDE, FACADE)
+    if source.count(anchor) != 1 or injection in source:
+        raise RuntimeError('JUCE Standalone wrapper settings layout changed')
+    return source.replace(INCLUDE, FACADE).replace(anchor, injection + anchor)
 
 def write_changed(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)

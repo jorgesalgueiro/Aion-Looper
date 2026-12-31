@@ -22835,4 +22835,85 @@ ACCEPTANCE CHECKLIST:
 - Linux isolated gate builds aion_core_tests, aion_dusk_processor_tests and aion_afx_definition_tests with -Werror=unused-parameter and regenerated compiler cache, and exits 0.
 - Windows core-drone and processor-drone 64/128 texture tests still pass with zero callback allocation and v6/v5 state coverage.
 - Previously notRun checks blocked by linux-isolated-project-contracts (including linux-isolated-drone-contracts) are re-run and reported.
-- Focused independent audio/state/concurrency review confirms the repair changes no texture audio behavior and touches no protected files.
+- Focused independent audio/state/concurrency review confirms the repair changes no texture audio behavior and touches no protected files.From independent audit (OpenCode DeepSeek HIGH), 30 December 2026 UTC. Source checkpoint: HEAD 45ea7e873bf54871a9e83fe1db0a066cc159062e + accepted evolving-texture drone candidate.
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone Arp delay processing for chain letter A
+ACTIVE ASSIGNMENT: Implement native drone Arp delay (chain letter A) for DroneId 0 through the shared DroneBank FX chain and existing drone request, chainSet, preset, CLI and versioned DroneState paths, reusing the existing ArpDelay kernel/settings and existing controls. Preserve existing Q/C/T/O/F/K/Z/G/D/B drone audio, unsupported V metadata, chain order/links, saved compatibility, real-time ownership and the UI freeze; do not alter protected files.
+ACCEPTANCE CHECKLIST:
+- Reuse the shared ArpDelay kernel/settings without duplicating DSP or changing loop Arp behavior; keep required storage construction/prepare-time and callback allocation/lock free.
+- Wire Arp enable/parameter edits and chain placement through the shared drone chainSet/UI metadata/CLI/preset paths and versioned DroneState with backward-compatible loading and atomic malformed rejection.
+- Add focused Windows and Linux 64/128 native checks for audible Arp timing, preset/state persistence, chain links/order, bypass/clear, solo/mute, dry/wet and stem routing, and zero callback allocation.
+- Verify affected core/processor/full-preset/frontend and Linux isolated gates, then obtain fresh independent audio/state/concurrency review before guarded commit and push; make no visible UI changes.From implementation candidate (OpenCode DeepSeek HIGH), 30 December 2026 UTC. Source checkpoint: HEAD 3e12ebc285710c4821a205cd7f3517f0cc34e749 + candidate working-tree changes.
+
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone Arp delay processing for chain letter A
+ACTIVE ASSIGNMENT: Candidate ready for deterministic validation and fresh independent audio/state/concurrency audit; not accepted or pushed.
+
+OUTCOME: Drone A Arp renders through shared ArpDelayGraph/ArpSettings with construction-time heap owners (DroneBank stack size preserved), live preset/values/voicing/tempo edits, exact disable/clear/mute bypass, solo/mute/stem routing, chainSet/UI metadata/chain presets, and optional DroneState v6 Chain fields with legacy defaults and atomic malformed rejection. V stays unsupported metadata; no visible UI changes.
+
+CHANGED FILES: source/core/DroneBank.h, source/plugin/Processor.cpp, tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md.
+
+FOCUSED LOCAL EVIDENCE: build/agent-automation/dev-checks-20261230/drone-arp-core2-20261230T202221750858Z-778ba7f1.log (PASS); drone-arp-processor-64-20261230T202202939748Z-684e2ac4.log (PASS); drone-arp-processor-128-20261230T202232706764Z-14d6f70e.log (PASS); build log drone-arp-build2-20261230T200943328526Z-c2da34d8.log (exit 0). Local node tests/FrontendTests.cjs and tests/FxNavigationTests.cjs passed.
+
+REMAINING FOR DETERMINISTIC VALIDATION: configured Windows/Linux 64/128 profiles, Linux isolated gate, independent review and guarded commit/push. No Linux or listening/device checks were run locally.
+From independent audit (OpenCode DeepSeek HIGH), 30 December 2026 UTC. Source checkpoint: HEAD 3e12ebc285710c4821a205cd7f3517f0cc34e749 + candidate drone Arp worktree.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone A Arp fail-closed prepare and restore handling with live tempo voicing coverage
+ACTIVE ASSIGNMENT: Repair native drone A Arp so unavailable prepare-time storage can never publish a fake enabled effect that silently bypasses to dry audio. Use source/core/DroneBank.h (canRenderArp ~1096, prepareFx ~1741, applyFxSettings ~1821, processFx ~1932) and source/plugin/Processor.cpp (chainSet ~12343, copy ~12606, reconcileRestoredDroneEffects ~13577) as evidence. Make chainSet reject enabling A when the target cannot render it, reconcile restore with an honest refusal fallback/status like delay/reverb, and add deterministic failure tests plus focused audible live-tempo and voicing tests. Do not change resources/native UI or protected files. Correct docs wording if current UI availability claims need clarification.
+ACCEPTANCE CHECKLIST:
+- chainSet enabling A on unavailable drone Arp storage rejects atomically with an explicit error matching the delay/reverb renderability invariant, and copy continues rejecting unavailable target Arp.
+- Saved-state restore with enabled A when Arp storage is unavailable keeps a renderable fallback or disabled state and reports arpRestoreRefused honestly, clearing the status on accepted edit, copy, prepare or reload as appropriate.
+- Add a bounded deterministic prepare-failure seam and focused Core/Dusk 64/128 regressions for chainSet rejection, restore refusal/recovery, no silent dry bypass and zero callback allocation, plus audible live tempo and original or loose voicing edit checks.
+- Retain all prior Arp timing, bypass/clear, solo/mute, stems, state/preset roundtrip, Linux isolated and full validation gates, and obtain fresh independent audio/state/concurrency review before guarded push.Candidate handoff (implementation worker, 30 December 2026 UTC).
+Source checkpoint: HEAD 3e12ebc285710c4821a205cd7f3517f0cc34e749 + uncommitted drone Arp fail-closed candidate.
+ACTIVE ASSIGNMENT RESULT: chainSet/copy reject enabling A when prepared Arp storage is unavailable; saved enabled A restores honestly disabled with arpRestoreRefused and clears on accepted edit/copy/prepare/reload recovery; enabled unprepared A fails closed (no dry bypass); prepare-failure seam, core 64/128 timing/alloc/live-tempo/voicing tests and Dusk processor refusal/recovery/audible tests added; docs clarified (embedded UI still marks A/V unavailable).
+Changed files: source/core/DroneBank.h, source/plugin/Processor.h, source/plugin/Processor.cpp, tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md.
+Local evidence (all exit 0): build/agent-automation/runs/arp-fix-20261230/arp-fix-build-20261230T212935666641Z-c505adf0.log; core-drone-20261230T214218636236Z-e2db039a.log; processor-drone-64-20261230T214231459773Z-36d05179.log; processor-drone-128-20261230T214231459773Z-7f04bab3.log.
+Remaining: deterministic coordinator full configured build/syntax/contract and Windows/Linux 64/128 validation, fresh independent audio/state/concurrency review, guarded push. No listening/device claim.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone A Arp fail-closed restore metadata consistency and post-prepare restore coverage
+ACTIVE ASSIGNMENT: Repair the drone Arp restore refusal path so reconcileRestoredDroneEffects updates the restored model's fxStateMask (via droneFxMask or equivalent single source) whenever enabled A is disabled for unavailable prepared Arp storage, and add focused regression coverage for restoring saved enabled A after prepare into such a processor (the existing tests only restore before prepare and then inject prepare failure). Smallest reproducer: prepare an AionProcessor with injectNextArpPrepareFailureForTest(0), then setStateInformation with a saved state from a healthy processor that has drone 0 A enabled with preset maj-chord; snapshot drone 0 currently reports chain.arp.enabled=false and arpRestoreRefused=true but fxMask still has the A bit (value 1) and the stale mask persists in saved state, while expected fxMask is 0. Evidence: build/agent-automation/runs/audit-05cbd5ff621340819fa2449776bc4e3d/audit-report.json; candidate validation receipt build/agent-automation/runs/74072191f67e4d76a9c0b822b4fbb4d4/validation-2098c70980724fc8984c95c92b67855c.json. Also tighten the empty-string arp preset validation and either mirror or explicitly document the shared Arp BPM retarget gesture if kept simplified.
+ACCEPTANCE CHECKLIST:
+- Restoring saved enabled drone A into an already-prepared processor with unavailable Arp storage disables A, sets arpRestoreRefused, clears the A bit in fxMask, and persists the consistent mask across save/reload.
+- Project-open and host-state-load paths sharing reconcileRestoredDroneEffects keep fxMask, chain order, Arp control metadata and refusal status coherent, with accepted edit/copy/prepare recovery still clearing the refusal.
+- Add focused DuskProcessorTests regression for the post-prepare unavailable restore path and malformed/edge Arp preset handling; keep existing 64/128 drone Arp timing, stems, state and allocation tests passing.
+- Run focused Windows core/processor drone 64/128 and Linux isolated drone contracts, retain logs, and obtain fresh independent audio/state/concurrency review before guarded push.AUTHOR: DeepSeek V4.1 Flash 1214 (coding session); 30 Dec 2026
+SOURCE CHECKPOINT: HEAD 3e12ebc285710c4821a205cd7f3517f0cc34e749 + uncommitted candidate (preserves existing drone Arp/protected work)
+ACTIVE ASSIGNMENT: implementation candidate complete; awaiting coordinator validation/audit.
+
+Outcome: reconcileRestoredDroneEffects now refreshes fxStateMask from droneFxMask for every restored drone after A refusal and D/B fallback/pending paths, so post-prepare host-state/project restore saves coherent disabled A with zero mask. Empty/blank/non-string Arp preset edits reject atomically. Expanded DroneBank/docs comments documenting the intentional drone-A changed-lane snapshot/equal-value/BPM-retarget simplification vs loop gesture.
+
+Changed: source/plugin/Processor.cpp, source/core/DroneBank.h, tests/DuskProcessorTests.cpp, docs/DRONE_SYNTH_PROPOSAL.md.
+
+Verified locally (reported): build exit 0; aion_dusk_processor_tests --drone 64 and 128 exit 0. Logs: build/agent-automation/dev-drone-arp-sync-20261230/build-dusk-20261230T224441811226Z-dc93935d.log, drone-64-20261230T225251554511Z-cd7a146f.log, drone-128-20261230T225312163368Z-c4a1ac7f.log.
+
+Remaining: deterministic Windows core drone 64/128, Linux isolated drone contracts, fresh independent audio/state/concurrency review, guarded push. No listening/device claims.TASK TYPE: implementation
+FEATURE IDENTITY: Deterministic isolated Standalone FULL PRESET smoke without live user AppData/MIDI collision
+ACTIVE ASSIGNMENT: Diagnose and repair the failed full-preset-standalone gate without modifying protected files. Evidence: build/agent-automation/runs/a2c624a228014f1d8e6e54140fee9f16/validation-d1c2a36171a94522b50d49162e59e997.json and check-47f23bfcf36d4e9fbcd2a5518ff552e4.log show the spawned build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe crashed at startup with 0xC0000409/FAST_FAIL_FATAL_APP_EXIT before WebView2/CDP; crash dump %LOCALAPPDATA%\CrashDumps\Aion-Looper.exe.26872.dmp decodes to JUCE WindowsMidiHelpers::Win32::InputDevice destructor calling blockQueueThread.join() on a non-joinable std::thread after midiInStart failed (juce_Midi_windows.cpp:2742 -> :2640), triggered while the user's preview Aion-Looper.exe (PID 34972, started 30/12/2026 23:54:38) was running because tools/TestFullPresetStandalone.ps1 reads the user's real %APPDATA%\Aion-Looper\Aion-Looper.settings with saved MIDIINPUT devices. Smallest reproducer: run tools/TestFullPresetStandalone.ps1 while another Aion-Looper.exe using the same saved MIDI inputs is running, or launch the built Standalone with that saved MIDI input busy. Isolate the smoke's JUCE settings/MIDI state from the user profile using only non-protected files (for example extend tools/patch_standalone_clock.py's generated aion_standalone_clock.cpp wrapper and tools/TestFullPresetStandalone.ps1 with an explicit env-selected per-run settings location that defaults to the current behavior when unset, clean up the per-run directory, and restore env after launch). Do not edit .deps/JUCE, CMakeLists.txt, cmake/StandaloneClock.cmake or any other protected file, do not alter the user's real settings or close the user's preview process, and do not weaken or skip any smoke assertion. Record the pre-existing product busy-MIDI crash as a separate owner-decision risk rather than fixing the dependency here.
+ACCEPTANCE CHECKLIST:
+- full-preset-standalone passes with the full existing apply/get/get/WebView/CLI assertions intact while another Aion-Looper.exe with saved MIDI inputs is running, using an isolated settings path under build/ and leaving %APPDATA%\Aion-Looper unchanged.
+- Default Standalone startup/settings behavior is unchanged when the isolation override is unset and no protected files or .deps/JUCE are modified.
+- Retain exact command/log evidence for the passing standalone smoke plus affected build/validation checks at the candidate checkpoint and do not rerun already passing unchanged suites without cause.
+- Fresh independent audio/state/concurrency review of the final diff before guarded acceptance and push.CANDIDATE HANDOFF - 31 Dec 2026 - source 3e12ebc + working tree
+
+Outcome: isolated Standalone FULL PRESET smoke from saved user JUCE settings/MIDI state. Generated aion_standalone_clock.cpp honors optional AION_STANDALONE_SETTINGS_DIR (unset: exact original options); TestFullPresetStandalone.ps1 sets per-run build/full-preset-standalone-settings-<guid>, restores env after launch and removes the directory. No protected/JUCE files or user settings touched.
+
+Changed: tools/patch_standalone_clock.py, tools/TestFullPresetStandalone.ps1, tests/StandaloneClockPatchTests.py.
+
+Verified locally: build, standalone-clock-generation and full-preset-standalone PASS while user preview PID 34972 ran; %APPDATA%\\Aion-Looper\\Aion-Looper.settings unchanged (SHA256 5b2af776b7b32f0d4bb5d1c2456fe3a261985d9f25c1b1a62a6d1e1295e3f389); no settings directory left. Evidence/summary: build/agent-automation/runs/impl-fullpreset-settings-20261231/.
+
+Owner-decision risk: pre-existing native busy-MIDI startup 0xC0000409/FAST_FAIL in JUCE InputDevice destructor remains unfixed.
+
+Remaining: deterministic coordinator validation at candidate checkpoint, fresh independent audio/state/concurrency review, guarded acceptance/push.
+CANDIDATE HANDOFF - 31 Dec 2026 - source 3e12ebc + working tree
+
+Outcome: isolated Standalone FULL PRESET smoke from saved user JUCE settings/MIDI state. Generated aion_standalone_clock.cpp honors optional AION_STANDALONE_SETTINGS_DIR (unset: exact original options); TestFullPresetStandalone.ps1 sets per-run build/full-preset-standalone-settings-<guid>, restores env after launch and removes the directory. No protected/JUCE files or user settings touched.
+
+Changed: tools/patch_standalone_clock.py, tools/TestFullPresetStandalone.ps1, tests/StandaloneClockPatchTests.py.
+
+Verified locally: build, standalone-clock-generation and full-preset-standalone PASS while user preview PID 34972 ran; %APPDATA%\Aion-Looper\Aion-Looper.settings unchanged (SHA256 5b2af776b7b32f0d4bb5d1c2456fe3a261985d9f25c1b1a62a6d1e1295e3f389); no settings directory left. Evidence/summary: build/agent-automation/runs/impl-fullpreset-settings-20261231/.
+
+Owner-decision risk: pre-existing native busy-MIDI startup 0xC0000409/FAST_FAIL in JUCE InputDevice destructor remains unfixed.
+
+Remaining: deterministic coordinator validation at candidate checkpoint, fresh independent audio/state/concurrency review, guarded acceptance/push.

@@ -123,6 +123,12 @@ static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabl
             fx.equalizer.enabled = enabled;
             fx.equalizer.values[2] = 24.0f;
             break;
+        case 'A':
+            fx.arp.values = ArpControlValues{0.30, 4.0, 0.75, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+            fx.arp.enabled = enabled;
+            fx.arp.preset = 0;
+            fx.arp.voicing = ArpVoicing::original;
+            break;
         case 'K':
             fx.dusk.enabled = enabled;
             setDuskControl(fx.dusk, 0, 5000); setDuskControl(fx.dusk, 1, 1); setDuskControl(fx.dusk, 4, 1);
@@ -161,7 +167,7 @@ static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabl
 // driven here through DroneBank, not through their standalone kernels.
 static void droneFxStageTests(int block) {
     using namespace aion;
-    for (const char code : {'Q', 'K', 'Z', 'G', 'D', 'T', 'O', 'F'}) {
+    for (const char code : {'Q', 'A', 'K', 'Z', 'G', 'D', 'T', 'O', 'F'}) {
         DroneBusHarness harness(block);
         harness.prepare(8000.0);
         const auto base = droneBusBase(0);
@@ -436,12 +442,115 @@ static void droneReverbBusTests(int block) {
         check(mixError < 1e-6, "Drone B stem wet tap matches the performed mix");
     }
 }
+// Native A Arp through the shared drone chain: prepared storage, audible live
+// edits, exact disable/clear bypass, mute/solo gating and aligned dry/wet stems.
+static void droneArpBusTests(int block) {
+    using namespace aion;
+    {
+        auto harness = std::make_unique<DroneBusHarness>(block);
+        auto processed = std::make_unique<DroneBank::Settings>(droneBusBase(0));
+        auto reference = std::make_unique<DroneBank::Settings>(droneBusBase(0));
+        configureDroneStage((*processed)[0].fx, 'A', true);
+        configureDroneStage((*reference)[0].fx, 'A', false);
+        (*processed)[0].fx.revision = (*reference)[0].fx.revision = 1;
+        harness->processed.publish(*processed);
+        harness->reference.publish(*reference);
+        harness->prepare(8000.0);
+        double difference = 0, energy = 0;
+        harness->measure(8, difference, energy);
+        check(difference > 1e-5 && energy > 1e-6, "Prepared drone A Arp audibly processes the bus");
+        (*processed)[0].fx.arp.enabled = false;
+        (*processed)[0].fx.revision = 2;
+        harness->processed.publish(*processed);
+        harness->measure(2, difference, energy);
+        check(harness->maxDifference == 0, "Disabled drone Arp returns exact dry output");
+        (*processed)[0].fx.arp.enabled = true;
+        (*processed)[0].fx.revision = 3;
+        harness->processed.publish(*processed);
+        harness->measure(4, difference, energy);
+        check(difference > 1e-5, "Re-enabled drone Arp returns audible processing");
+        (*processed)[0].fx.arp.values[2] = 0.25;
+        (*processed)[0].fx.revision = 4;
+        harness->processed.publish(*processed);
+        harness->measure(4, difference, energy);
+        check(difference > 1e-5, "Live Arp mix edit remains audible");
+        (*processed)[0].fx = DroneFxSettings{};
+        (*processed)[0].fx.revision = 5;
+        harness->processed.publish(*processed);
+        harness->measure(2, difference, energy);
+        check(harness->maxDifference == 0, "Cleared drone Arp chain restores exact dry output");
+    }
+    {
+        auto bank = std::make_unique<DroneBank>();
+        auto settings = std::make_unique<DroneBank::Settings>(droneBusBase(0));
+        configureDroneStage((*settings)[0].fx, 'A', true);
+        (*settings)[0].fx.revision = 1;
+        bank->messageSettings() = *settings;
+        bank->publishMessageSettings();
+        bank->prepare(8000.0);
+        bank->beginBlock(0);
+        std::uint64_t frame = 0;
+        double dryEnergy = 0, wetEnergy = 0, difference = 0, mixError = 0, side = 0;
+        auto measure = [&](int samples) {
+            dryEnergy = wetEnergy = difference = mixError = side = 0;
+            for (int n = 0; n < samples; ++n, ++frame) {
+                if (n % block == 0) bank->beginBlock(frame);
+                float dryLeft[droneCapacity]{}, dryRight[droneCapacity]{};
+                float wetLeft[droneCapacity]{}, wetRight[droneCapacity]{};
+                const auto mix = bank->renderWithStems(frame, 1u, dryLeft, dryRight, wetLeft, wetRight);
+                dryEnergy += std::abs(dryLeft[0]) + std::abs(dryRight[0]);
+                wetEnergy += std::abs(wetLeft[0]) + std::abs(wetRight[0]);
+                difference += std::abs(static_cast<double>(wetLeft[0]) - dryLeft[0])
+                    + std::abs(static_cast<double>(wetRight[0]) - dryRight[0]);
+                mixError += std::abs(static_cast<double>(mix.left) - wetLeft[0])
+                    + std::abs(static_cast<double>(mix.right) - wetRight[0]);
+                side += std::abs(static_cast<double>(wetLeft[0]) - wetRight[0]);
+            }
+        };
+        measure(6 * block);
+        check(dryEnergy > 1e-6 && wetEnergy > 1e-6 && difference > 1e-5 && mixError < 1e-6 && side > 1e-6,
+              "Drone A Arp dry/wet stems align with the performed mix and stereo movement");
+        (*settings)[0].muted = true;
+        bank->publish(*settings);
+        double mutedEnergy = 0;
+        for (int n = 0; n < block; ++n, ++frame) {
+            if (n % block == 0) bank->beginBlock(frame);
+            const auto out = bank->render(frame);
+            mutedEnergy += std::abs(out.left) + std::abs(out.right);
+        }
+        check(mutedEnergy == 0.0, "Drone A mute gates the Arp bus");
+        (*settings)[0].muted = false;
+        bank->publish(*settings);
+        measure(4 * block);
+        check(wetEnergy > 1e-6 && difference > 1e-5, "Drone A Arp recovers after unmute");
+        (*settings).soloId = 1;
+        bank->publish(*settings);
+        double soloEnergy = 0;
+        for (int n = 0; n < block; ++n, ++frame) {
+            if (n % block == 0) bank->beginBlock(frame);
+            const auto out = bank->render(frame);
+            soloEnergy += std::abs(out.left) + std::abs(out.right);
+        }
+        check(soloEnergy == 0.0, "Drone A output is gated while another drone is soloed");
+        (*settings).soloId = -1;
+        bank->publish(*settings);
+        measure(4 * block);
+        check(wetEnergy > 1e-6 && difference > 1e-5, "Drone A Arp returns after solo clears");
+        bank->setLoopSolo(true);
+        measure(block);
+        check(wetEnergy == 0.0, "Drone A wet stem is gated by loop solo");
+        bank->setLoopSolo(false);
+        measure(4 * block);
+        check(wetEnergy > 1e-6 && difference > 1e-5, "Drone A Arp returns after loop solo clears");
+    }
+}
 static void droneFxBusTests(int block) {
     droneFxStageTests(block);
     droneFxIsolationTests(block);
     droneFxIndependenceTests(block);
     droneDelayCapacityTest(block);
     droneReverbBusTests(block);
+    droneArpBusTests(block);
 }
 // D bypass: an enabled delay must audibly change the bus, and disabling it must
 // return exactly to the dry signal (the kernel resets its runtime on bypass).
@@ -2938,6 +3047,513 @@ static void droneTextureProcessorTests(int block) {
              <<block<<"\n";
 }
 
+// Native drone A Arp through the production drone request, chainSet/preset
+// paths, DroneState persistence and callback ownership. No visible UI changes.
+static void droneArpProcessorTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-arp-"+juce::Uuid().toString());
+    juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+    auto makeProcessor=[&](const char* tag){
+        auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile(tag));
+        q->setPlayConfigDetails(2,2,8000,block);
+        q->prepareToPlay(8000,block);
+        return q;
+    };
+    auto pump=[&](AionProcessor& q){audio.clear();q.processBlock(audio,midi);midi.clear();};
+    auto snapshot=[&](AionProcessor& q){return q.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto send=[&](AionProcessor& q,juce::var r){
+        const auto state=snapshot(q);
+        r.getDynamicObject()->setProperty("generation",state["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return q.request({r});
+    };
+    auto command=[&](AionProcessor& q,const char* json){return send(q,juce::JSON::parse(json));};
+    auto droneState=[&](AionProcessor& q,int id){return snapshot(q)["drones"][id];};
+    auto blockEnergy=[&](const juce::AudioBuffer<float>& buffer){
+        double energy=0;
+        for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+            energy+=std::abs(static_cast<double>(buffer.getSample(c,i)));
+        return energy;
+    };
+    auto valuesCommand=[&](AionProcessor& q,const std::vector<double>& values,bool enabled=true){
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
+        edit->setProperty("id",0);edit->setProperty("effect","arp");
+        edit->setProperty("enabled",enabled);
+        juce::Array<juce::var> list;for(const double value:values)list.add(value);
+        edit->setProperty("values",juce::var(list));
+        return send(q,juce::var(edit));
+    };
+    auto p=makeProcessor("main");
+    pump(*p);
+    const auto fresh=droneState(*p,0);
+    const auto freshArp=fresh["chain"]["arp"];
+    const aion::ArpControlValues defaultArp=aion::arpControlDefaults();
+    bool defaultValues=true;
+    for(unsigned i=0;i<defaultArp.size();++i)
+        defaultValues=defaultValues&&std::abs(double(freshArp["values"][static_cast<int>(i)])-defaultArp[i])<1e-9;
+    check(!static_cast<bool>(freshArp["enabled"])&&static_cast<int>(freshArp["preset"])==0
+          &&freshArp["voicing"].toString()=="original"&&defaultValues
+          &&juce::String::fromUTF8(aion::defaultDroneChain.text().data(),
+                static_cast<int>(aion::defaultDroneChain.text().size()))=="QCATFODBVKZG"
+          &&static_cast<int>(fresh["fxMask"])==0,
+          "Fresh drone chain exposes disabled neutral A Arp metadata without changing default order");
+    auto reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":"QA","effect":"arp","enabled":true,"preset":"maj-chord"})");
+    check(static_cast<bool>(reply["ok"])&&!static_cast<bool>(reply["queued"]),"Drone A chainSet preset accepted live");
+    auto state=droneState(*p,0);
+    auto presetA=aion::ArpSettings{};aion::applyArpPreset(presetA,1);
+    bool presetValues=true;
+    for(unsigned i=0;i<presetA.values.size();++i)
+        presetValues=presetValues&&std::abs(double(state["chain"]["arp"]["values"][static_cast<int>(i)])-presetA.values[i])<1e-9;
+    check(state["signalChain"].toString()=="QA"&&state["chain"]["order"].toString()=="QA"
+          &&static_cast<bool>(state["chain"]["arp"]["enabled"])&&static_cast<int>(state["chain"]["arp"]["preset"])==1
+          &&state["chain"]["arp"]["voicing"].toString()=="original"&&presetValues
+          &&(static_cast<int>(state["fxMask"])&(1<<('A'-'A')))!=0,
+          "Drone A enable/preset matches shared ArpSettings and published chain metadata");
+    const std::vector<double> manual{0.25,5.0,0.7,0.0,2.0,0.0,1.1,1.2,0.2,0.0,0.5};
+    reply=valuesCommand(*p,manual,true);
+    check(static_cast<bool>(reply["ok"]),"Drone A manual parameter edit accepted");
+    state=droneState(*p,0);
+    bool manualValues=true;
+    for(unsigned i=0;i<manual.size();++i)
+        manualValues=manualValues&&std::abs(double(state["chain"]["arp"]["values"][static_cast<int>(i)])-manual[i])<1e-9;
+    check(static_cast<int>(state["chain"]["arp"]["preset"])==0&&manualValues,
+          "Drone A manual values clear preset identity and preserve exact controls");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","voicing":"loose"})");
+    check(static_cast<bool>(reply["ok"])&&droneState(*p,0)["chain"]["arp"]["voicing"].toString()=="loose",
+          "Drone A loose voicing accepted for custom controls");
+    const auto beforeReject=droneState(*p,0);
+    reply=valuesCommand(*p,std::vector<double>{0.4,2,0.5},true);
+    check(!static_cast<bool>(reply["ok"]),"Drone A short value array rejected");
+    reply=valuesCommand(*p,std::vector<double>{9.0,2,0.5,0,2,0,1,1,.35,0,.8},true);
+    check(!static_cast<bool>(reply["ok"]),"Drone A out-of-range control rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":9})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A numeric preset outside shared catalog rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":"No Such Arp"})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A unknown preset name rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":""})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A empty arp preset string rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":"   "})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A blank arp preset string rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":true})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A boolean arp preset rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":[]})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A array arp preset rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","voicing":"glide"})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A unknown voicing rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","preset":"maj-chord","voicing":"loose"})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A preset with loose voicing rejected");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":"yes"})");
+    check(!static_cast<bool>(reply["ok"]),"Drone A malformed enabled flag rejected");
+    check(juce::JSON::toString(beforeReject,false)==juce::JSON::toString(droneState(*p,0),false),
+          "Malformed drone Arp edits reject atomically without state mutation");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","reset":true})");
+    state=droneState(*p,0);
+    bool resetValues=true;
+    for(unsigned i=0;i<defaultArp.size();++i)
+        resetValues=resetValues&&std::abs(double(state["chain"]["arp"]["values"][static_cast<int>(i)])-defaultArp[i])<1e-9;
+    check(static_cast<bool>(reply["ok"])&&static_cast<bool>(state["chain"]["arp"]["enabled"])
+          &&static_cast<int>(state["chain"]["arp"]["preset"])==0
+          &&state["chain"]["arp"]["voicing"].toString()=="original"&&resetValues,
+          "Drone A reset restores shared defaults while preserving enabled");
+    reply=command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":"AV","effect":"arp","enabled":true,"preset":"min-chord"})");
+    state=droneState(*p,0);
+    check(static_cast<bool>(reply["ok"])&&state["signalChain"].toString()=="AV"
+          &&state["chain"]["order"].toString()=="AV"&&static_cast<int>(state["chain"]["arp"]["preset"])==2
+          &&(static_cast<int>(state["fxMask"])&(1<<('A'-'A')))!=0,
+          "Drone A renders beside unsupported V metadata in exact chain order");
+    const auto beforeChainPreset=juce::JSON::toString(state["chain"]["arp"],false);
+    reply=command(*p,R"({"operation":"drone","action":"chainPreset","id":0,"preset":"Vocal Air"})");
+    state=droneState(*p,0);
+    check(static_cast<bool>(reply["ok"])&&state["signalChain"].toString()=="CQATFODBVKZG"
+          &&state["chain"]["order"].toString()=="CQATFODBVKZG"
+          &&juce::JSON::toString(state["chain"]["arp"],false)==beforeChainPreset,
+          "Factory chain preset preserves drone A Arp settings and exact order");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"chainSet","id":0,"order":"AV"})")["ok"])
+          &&droneState(*p,0)["signalChain"].toString()=="AV",
+          "Drone chain order restored around enabled Arp");
+    pump(*p);
+    const auto beforeReload=juce::JSON::toString(droneState(*p,0),false);
+    juce::MemoryBlock saved;
+    p->getStateInformation(saved);
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"Drone Arp state is XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    const auto root=tree.getChildWithName("DroneState");
+    const auto savedChain=root.getChild(0).getChildWithName("Chain");
+    check(root.getProperty("version").toString()=="6"&&savedChain.hasProperty("arp")
+          &&savedChain.hasProperty("arpEnabled")&&savedChain.getProperty("arpPreset").toString()=="2"
+          &&savedChain.getProperty("arpVoicing").toString()=="original",
+          "DroneState v6 Chain persists Arp settings with backward-compatible optional fields");
+    auto restored=makeProcessor("restore");
+    pump(*restored);
+    restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump(*restored);
+    check(juce::JSON::toString(droneState(*restored,0),false)==beforeReload,
+          "Drone A Arp settings/state roundtrip through host state exactly");
+    auto legacy=tree.createCopy();
+    auto legacyRoot=legacy.getChildWithName("DroneState");
+    for(int i=0;i<legacyRoot.getNumChildren();++i){
+        auto node=legacyRoot.getChild(i);
+        if(!node.hasType("Drone"))continue;
+        auto chain=node.getChildWithName("Chain");
+        if(!chain.isValid())continue;
+        for(const char* key:{"arp","arpEnabled","arpPreset","arpVoicing"})
+            chain.removeProperty(key,nullptr);
+        node.setProperty("fxStateMask",0,nullptr);
+    }
+    juce::MemoryBlock legacyBlock;p->copyXmlToBinary(*legacy.createXml(),legacyBlock);
+    auto legacyProcessor=makeProcessor("legacy");
+    pump(*legacyProcessor);
+    legacyProcessor->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));
+    pump(*legacyProcessor);
+    const auto legacyDrone=droneState(*legacyProcessor,0);
+    const auto legacyArp=legacyDrone["chain"]["arp"];
+    bool legacyValues=true;
+    for(unsigned i=0;i<defaultArp.size();++i)
+        legacyValues=legacyValues&&std::abs(double(legacyArp["values"][static_cast<int>(i)])-defaultArp[i])<1e-9;
+    check(legacyDrone["signalChain"].toString()=="AV"&&!static_cast<bool>(legacyArp["enabled"])
+          &&static_cast<int>(legacyArp["preset"])==0&&legacyArp["voicing"].toString()=="original"
+          &&legacyValues&&static_cast<int>(legacyDrone["fxMask"])==0,
+          "Older DroneState without Arp fields loads disabled neutral Arp defaults");
+    auto victim=makeProcessor("victim");
+    pump(*victim);
+    check(static_cast<bool>(command(*victim,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})")["ok"]),
+          "Drone Arp victim fixture");
+    const auto victimBefore=juce::JSON::toString(snapshot(*victim)["drones"],false);
+    auto corrupt=tree.createCopy();
+    corrupt.getChildWithName("DroneState").getChild(0).getChildWithName("Chain")
+        .setProperty("arpEnabled","maybe",nullptr);
+    juce::MemoryBlock corruptBlock;p->copyXmlToBinary(*corrupt.createXml(),corruptBlock);
+    victim->setStateInformation(corruptBlock.getData(),static_cast<int>(corruptBlock.getSize()));
+    pump(*victim);
+    check(juce::JSON::toString(snapshot(*victim)["drones"],false)==victimBefore,
+          "Malformed Arp enabled field rejects the state atomically");
+    corrupt=tree.createCopy();
+    corrupt.getChildWithName("DroneState").getChild(0).getChildWithName("Chain")
+        .setProperty("arp","0.4 2",nullptr);
+    juce::MemoryBlock corruptValues;p->copyXmlToBinary(*corrupt.createXml(),corruptValues);
+    victim->setStateInformation(corruptValues.getData(),static_cast<int>(corruptValues.getSize()));
+    pump(*victim);
+    check(juce::JSON::toString(snapshot(*victim)["drones"],false)==victimBefore,
+          "Malformed Arp values reject the state atomically");
+    corrupt=tree.createCopy();
+    corrupt.getChildWithName("DroneState").getChild(0).getChildWithName("Chain")
+        .setProperty("arpVoicing","glide",nullptr);
+    juce::MemoryBlock corruptVoice;p->copyXmlToBinary(*corrupt.createXml(),corruptVoice);
+    victim->setStateInformation(corruptVoice.getData(),static_cast<int>(corruptVoice.getSize()));
+    pump(*victim);
+    check(juce::JSON::toString(snapshot(*victim)["drones"],false)==victimBefore,
+          "Malformed Arp voicing rejects the state atomically");
+    // Audible production Arp through the drone bus plus zero callback allocation.
+    check(static_cast<bool>(command(*p,R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+          "Drone Arp sync off");
+    check(static_cast<bool>(command(*p,R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+          "Drone Arp master gain");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"param","id":0,"key":"volume","value":1})")["ok"]),
+          "Drone Arp volume");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})")["ok"]),
+          "Drone Arp single step");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})")["ok"]),
+          "Drone Arp gate");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"play","id":0})")["ok"]),
+          "Drone Arp play");
+    for(int n=0;n<4;++n)pump(*p);
+    const auto beforeOps=operations;
+    double arpEnergy=0;bool finite=true;
+    watching=true;
+    for(int n=0;n<64;++n){
+        pump(*p);
+        arpEnergy+=blockEnergy(audio);
+        for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+            finite=finite&&std::isfinite(audio.getSample(c,i));
+    }
+    watching=false;
+    check(operations==beforeOps,"Active drone Arp production callback has zero allocation/free");
+    check(finite&&arpEnergy>1e-4,"Drone Arp renders bounded audible production PCM");
+    check(static_cast<bool>(command(*p,R"({"operation":"drone","action":"stop","id":0})")["ok"]),
+          "Drone Arp stop");
+    // Deterministic Arp prepare failure: chainSet and copy reject an
+    // unrenderable enabled A atomically; saved-state restore keeps honest
+    // disabled metadata with arpRestoreRefused; accepted edit/copy and reload,
+    // recover cleanly.
+    {
+        auto makeRaw=[&](const char* tag){
+            return std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+                recoveryDirectory.getChildFile(tag));
+        };
+        auto prepareWithArpFailure=[&](const char* tag,unsigned failedDrone){
+            auto q=makeRaw(tag);
+            AionDroneProcessorTestAccess::droneBank(*q).injectNextArpPrepareFailureForTest(failedDrone);
+            q->setPlayConfigDetails(2,2,8000,block);
+            q->prepareToPlay(8000,block);
+            return q;
+        };
+        auto author=makeProcessor("arp-failure-author");
+        pump(*author);
+        auto reply=command(*author,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})");
+        check(static_cast<bool>(reply["ok"]),"Arp failure author enables A with prepared storage");
+        pump(*author);
+        juce::MemoryBlock savedEnabled;
+        author->getStateInformation(savedEnabled);
+        auto savedDrone0=droneState(*author,0);
+        check(static_cast<bool>(savedDrone0["chain"]["arp"]["enabled"])
+              &&savedDrone0["signalChain"].toString().contains("A")
+              &&!static_cast<bool>(savedDrone0["arpRestoreRefused"]),
+              "Arp failure author state has enabled A without refusal");
+
+        auto unavailable=prepareWithArpFailure("arp-failure-unavailable",0);
+        pump(*unavailable);
+        check(!AionDroneProcessorTestAccess::droneBank(*unavailable).canRenderArp(0)
+              &&AionDroneProcessorTestAccess::droneBank(*unavailable).canRenderArp(1),
+              "Injected Arp prepare failure affects only its target drone");
+        const auto beforeRejected=juce::JSON::toString(snapshot(*unavailable)["drones"],false);
+        reply=command(*unavailable,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})");
+        check(!static_cast<bool>(reply["ok"])
+              &&reply["error"].toString().containsIgnoreCase("arp")
+              &&reply["error"].toString().containsIgnoreCase("fresh audio prepare"),
+              "chainSet enabling A on unavailable drone Arp storage rejects explicitly");
+        reply=command(*unavailable,R"({"operation":"drone","action":"chainSet","id":0,"order":"QA","effect":"arp","enabled":true,"preset":"maj-chord"})");
+        check(!static_cast<bool>(reply["ok"]),
+              "chainSet order+enable A rejects atomically when storage is unavailable");
+        check(juce::JSON::toString(snapshot(*unavailable)["drones"],false)==beforeRejected,
+              "Rejected unavailable A edits leave the drone bank unchanged");
+        reply=command(*unavailable,R"({"operation":"drone","action":"chainPreset","id":0,"preset":"Vocal Air"})");
+        check(static_cast<bool>(reply["ok"])
+              &&!static_cast<bool>(droneState(*unavailable,0)["chain"]["arp"]["enabled"]),
+              "Chain preset order-only recall keeps unavailable Arp disabled");
+
+        reply=command(*unavailable,R"({"operation":"drone","action":"chainSet","id":1,"effect":"arp","enabled":true,"preset":"min-chord"})");
+        check(static_cast<bool>(reply["ok"]),"Available drone 1 enables Arp storage for copy rejection");
+        pump(*unavailable);
+        const auto targetBefore=juce::JSON::toString(droneState(*unavailable,0),false);
+        reply=command(*unavailable,R"({"operation":"drone","action":"copy","id":1,"target":0})");
+        check(!static_cast<bool>(reply["ok"])
+              &&reply["error"].toString().containsIgnoreCase("target arp"),
+              "Copy to a target with unavailable Arp storage rejects");
+        check(juce::JSON::toString(droneState(*unavailable,0),false)==targetBefore,
+              "Rejected Arp copy leaves target unchanged");
+
+        // Saved enabled A restored before first prepare keeps its intent, then
+        // the failed prepare disables it honestly with arpRestoreRefused.
+        auto preRestore=makeRaw("arp-failure-restore");
+        AionDroneProcessorTestAccess::droneBank(*preRestore).injectNextArpPrepareFailureForTest(0);
+        preRestore->setStateInformation(savedEnabled.getData(),static_cast<int>(savedEnabled.getSize()));
+        auto stagedRestore=droneState(*preRestore,0);
+        check(static_cast<bool>(stagedRestore["chain"]["arp"]["enabled"])
+              &&!static_cast<bool>(stagedRestore["arpRestoreRefused"])
+              &&static_cast<int>(stagedRestore["fxMask"])==(1<<('A'-'A')),
+              "State restore before prepare keeps saved enabled A for prepare");
+        preRestore->setPlayConfigDetails(2,2,8000,block);
+        preRestore->prepareToPlay(8000,block);
+        pump(*preRestore);
+        auto restoredState=droneState(*preRestore,0);
+        check(restoredState["signalChain"].toString().contains("A")
+              &&!static_cast<bool>(restoredState["chain"]["arp"]["enabled"])
+              &&static_cast<bool>(restoredState["arpRestoreRefused"])
+              &&static_cast<int>(restoredState["chain"]["arp"]["preset"])==1
+              &&static_cast<int>(restoredState["fxMask"])==0
+              &&!AionDroneProcessorTestAccess::droneBank(*preRestore).canRenderArp(0),
+              "Failed prepare disables restored A with arpRestoreRefused and preserves metadata");
+        reply=command(*preRestore,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})");
+        check(!static_cast<bool>(reply["ok"])
+              &&static_cast<bool>(droneState(*preRestore,0)["arpRestoreRefused"]),
+              "Re-enabling A before recovery still rejects and retains refusal");
+        reply=command(*preRestore,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":false})");
+        check(static_cast<bool>(reply["ok"])
+              &&!static_cast<bool>(droneState(*preRestore,0)["arpRestoreRefused"]),
+              "Accepted A edit clears arpRestoreRefused");
+        preRestore->prepareToPlay(8000,block);
+        reply=command(*preRestore,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})");
+        check(static_cast<bool>(reply["ok"])
+              &&static_cast<bool>(droneState(*preRestore,0)["chain"]["arp"]["enabled"])
+              &&!static_cast<bool>(droneState(*preRestore,0)["arpRestoreRefused"])
+              &&AionDroneProcessorTestAccess::droneBank(*preRestore).canRenderArp(0),
+              "Fresh prepare recovers Arp storage and allows re-enabling A");
+        pump(*preRestore);
+
+        // Host-state/project restore after prepare uses reconcileRestoredDroneEffects:
+        // unavailable prepared A disables the restored effect, records refusal and
+        // synchronizes fxMask to the published chain instead of persisting the
+        // saved enabled-A bit next to arpEnabled=false.
+        {
+            auto postRestore=prepareWithArpFailure("arp-failure-post-prepare",0);
+            pump(*postRestore);
+            check(!AionDroneProcessorTestAccess::droneBank(*postRestore).canRenderArp(0),
+                  "Post-prepare restore fixture has unavailable Arp storage");
+            postRestore->setStateInformation(savedEnabled.getData(),static_cast<int>(savedEnabled.getSize()));
+            pump(*postRestore);
+            const auto postState=droneState(*postRestore,0);
+            bool postPresetValues=true;
+            for(unsigned i=0;i<presetA.values.size();++i)
+                postPresetValues=postPresetValues
+                    &&std::abs(double(postState["chain"]["arp"]["values"][static_cast<int>(i)])-presetA.values[i])<1e-9;
+            check(postState["signalChain"].toString()==savedDrone0["signalChain"].toString()
+                  &&postState["chain"]["order"].toString()==savedDrone0["chain"]["order"].toString()
+                  &&!static_cast<bool>(postState["chain"]["arp"]["enabled"])
+                  &&static_cast<bool>(postState["arpRestoreRefused"])
+                  &&static_cast<int>(postState["chain"]["arp"]["preset"])==1
+                  &&postState["chain"]["arp"]["voicing"].toString()=="original"
+                  &&postPresetValues&&static_cast<int>(postState["fxMask"])==0,
+                  "Post-prepare restore disables unavailable A, records refusal, preserves metadata and clears the A mask bit");
+            juce::MemoryBlock postSaved;
+            postRestore->getStateInformation(postSaved);
+            auto postXml=postRestore->getXmlFromBinary(postSaved.getData(),static_cast<int>(postSaved.getSize()));
+            check(postXml!=nullptr,"Post-prepare refused Arp state is XML");
+            auto postTree=juce::ValueTree::fromXml(*postXml);
+            const auto postRoot=postTree.getChildWithName("DroneState");
+            const auto postDrone=postRoot.getChild(0);
+            const auto postChain=postDrone.getChildWithName("Chain");
+            check(postChain.getProperty("arpEnabled").toString()=="0"
+                  &&postDrone.getProperty("fxStateMask").toString()=="0",
+                  "Post-prepare refused Arp saves disabled A and consistent zero fxMask");
+            auto consistentReload=makeProcessor("arp-failure-consistent-reload");
+            pump(*consistentReload);
+            consistentReload->setStateInformation(postSaved.getData(),static_cast<int>(postSaved.getSize()));
+            pump(*consistentReload);
+            const auto reloadedState=droneState(*consistentReload,0);
+            bool reloadedPresetValues=true;
+            for(unsigned i=0;i<presetA.values.size();++i)
+                reloadedPresetValues=reloadedPresetValues
+                    &&std::abs(double(reloadedState["chain"]["arp"]["values"][static_cast<int>(i)])-presetA.values[i])<1e-9;
+            check(reloadedState["signalChain"].toString().contains("A")
+                  &&!static_cast<bool>(reloadedState["chain"]["arp"]["enabled"])
+                  &&!static_cast<bool>(reloadedState["arpRestoreRefused"])
+                  &&static_cast<int>(reloadedState["chain"]["arp"]["preset"])==1
+                  &&reloadedPresetValues&&static_cast<int>(reloadedState["fxMask"])==0,
+                  "Saving refused A then reloading persists disabled A with consistent metadata and no stale mask");
+            reply=command(*postRestore,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":false})");
+            check(static_cast<bool>(reply["ok"])
+                  &&!static_cast<bool>(droneState(*postRestore,0)["arpRestoreRefused"]),
+                  "Accepted post-prepare restore A edit clears arpRestoreRefused");
+            postRestore->prepareToPlay(8000,block);
+            reply=command(*postRestore,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"})");
+            check(static_cast<bool>(reply["ok"])
+                  &&static_cast<bool>(droneState(*postRestore,0)["chain"]["arp"]["enabled"])
+                  &&!static_cast<bool>(droneState(*postRestore,0)["arpRestoreRefused"])
+                  &&static_cast<int>(droneState(*postRestore,0)["fxMask"])==(1<<('A'-'A'))
+                  &&AionDroneProcessorTestAccess::droneBank(*postRestore).canRenderArp(0),
+                  "Fresh prepare after post-prepare refusal recovers Arp storage and re-enables A with the mask bit");
+            pump(*postRestore);
+        }
+
+        // Copy clears a refused target status as well.
+        auto copyClear=makeRaw("arp-failure-copy-clear");
+        AionDroneProcessorTestAccess::droneBank(*copyClear).injectNextArpPrepareFailureForTest(0);
+        copyClear->setStateInformation(savedEnabled.getData(),static_cast<int>(savedEnabled.getSize()));
+        copyClear->setPlayConfigDetails(2,2,8000,block);
+        copyClear->prepareToPlay(8000,block);
+        pump(*copyClear);
+        check(static_cast<bool>(droneState(*copyClear,0)["arpRestoreRefused"]),
+              "Copy-clear fixture restores refused Arp");
+        reply=command(*copyClear,R"({"operation":"drone","action":"copy","id":2,"target":0})");
+        check(static_cast<bool>(reply["ok"])
+              &&!static_cast<bool>(droneState(*copyClear,0)["arpRestoreRefused"])
+              &&!static_cast<bool>(droneState(*copyClear,0)["chain"]["arp"]["enabled"]),
+              "Accepted copy clears target arpRestoreRefused");
+
+        // Reload into a fresh normal processor re-adopts the saved enabled A
+        // and clears refusal (reload recovery).
+        auto reloaded=makeProcessor("arp-failure-reloaded");
+        pump(*reloaded);
+        reloaded->setStateInformation(savedEnabled.getData(),static_cast<int>(savedEnabled.getSize()));
+        pump(*reloaded);
+        check(static_cast<bool>(droneState(*reloaded,0)["chain"]["arp"]["enabled"])
+              &&!static_cast<bool>(droneState(*reloaded,0)["arpRestoreRefused"])
+              &&static_cast<int>(droneState(*reloaded,0)["fxMask"])==(1<<('A'-'A'))
+              &&AionDroneProcessorTestAccess::droneBank(*reloaded).canRenderArp(0),
+              "Reload with available Arp storage adopts enabled A and clears refusal");
+    }
+    // Production audible live tempo and original/loose voicing edits through
+    // the shared drone request and real Engine callback in lockstep pairs.
+    {
+        auto configureAudible=[&](AionProcessor& q){
+            check(static_cast<bool>(command(q,R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+                  "Production Arp audible sync off");
+            check(static_cast<bool>(command(q,R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+                  "Production Arp audible master gain");
+            check(static_cast<bool>(command(q,R"({"operation":"setParameter","id":"syncBpm","value":120})")["ok"]),
+                  "Production Arp audible base tempo");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"param","id":0,"key":"volume","value":1})")["ok"]),
+                  "Production Arp audible volume");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})")["ok"]),
+                  "Production Arp audible single step");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})")["ok"]),
+                  "Production Arp audible slow rate");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})")["ok"]),
+                  "Production Arp audible gate");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"values":[0.166,6,0.5,0,1,1,1,1,0.35,0,0.8]})")["ok"]),
+                  "Production Arp audible controls");
+            check(static_cast<bool>(command(q,R"({"operation":"drone","action":"play","id":0})")["ok"]),
+                  "Production Arp audible play");
+        };
+        auto pumpPair=[&](AionProcessor& a,AionProcessor& b,int blocks,
+                          double& difference,double& energyA,double& energyB,bool& finite){
+            difference=energyA=energyB=0;finite=true;
+            for(int n=0;n<blocks;++n){
+                std::array<float,256> first{};
+                audio.clear();a.processBlock(audio,midi);midi.clear();
+                for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+                    first[static_cast<std::size_t>(c*block+i)]=audio.getSample(c,i);
+                audio.clear();b.processBlock(audio,midi);midi.clear();
+                for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+                    const float av=first[static_cast<std::size_t>(c*block+i)];
+                    const float bv=audio.getSample(c,i);
+                    difference+=std::abs(static_cast<double>(av)-bv);
+                    energyA+=std::abs(static_cast<double>(av));
+                    energyB+=std::abs(static_cast<double>(bv));
+                    finite=finite&&std::isfinite(av)&&std::isfinite(bv);
+                }
+            }
+        };
+        auto advanceBoth=[&](AionProcessor& a,AionProcessor& b,int blocks){
+            for(int n=0;n<blocks;++n){pump(a);pump(b);}
+        };
+        {
+            auto tempoA=makeProcessor("arp-audible-tempo-a");
+            auto tempoB=makeProcessor("arp-audible-tempo-b");
+            pump(*tempoA);pump(*tempoB);
+            configureAudible(*tempoA);configureAudible(*tempoB);
+            advanceBoth(*tempoA,*tempoB,4);
+            double difference=0,energyA=0,energyB=0;bool finite=true;
+            pumpPair(*tempoA,*tempoB,8,difference,energyA,energyB,finite);
+            check(energyA>1e-6&&energyB>1e-6&&difference==0.0&&finite,
+                  "Production drone Arp tempo pair starts in audible lockstep");
+            auto reply=command(*tempoA,R"({"operation":"setParameter","id":"syncBpm","value":200})");
+            check(static_cast<bool>(reply["ok"]),"Production live drone tempo edit accepted");
+            pumpPair(*tempoA,*tempoB,24,difference,energyA,energyB,finite);
+            check(energyA>1e-6&&energyB>1e-6&&difference>1e-5&&finite,
+                  "Production live drone tempo edit audibly updates Arp");
+            command(*tempoA,R"({"operation":"drone","action":"stop","id":0})");
+            command(*tempoB,R"({"operation":"drone","action":"stop","id":0})");
+        }
+        {
+            auto voicingA=makeProcessor("arp-audible-voicing-a");
+            auto voicingB=makeProcessor("arp-audible-voicing-b");
+            pump(*voicingA);pump(*voicingB);
+            configureAudible(*voicingA);configureAudible(*voicingB);
+            advanceBoth(*voicingA,*voicingB,4);
+            double difference=0,energyA=0,energyB=0;bool finite=true;
+            pumpPair(*voicingA,*voicingB,8,difference,energyA,energyB,finite);
+            check(energyA>1e-6&&energyB>1e-6&&difference==0.0&&finite,
+                  "Production drone Arp voicing pair starts in audible lockstep");
+            auto reply=command(*voicingB,R"({"operation":"drone","action":"chainSet","id":0,"effect":"arp","voicing":"loose"})");
+            check(static_cast<bool>(reply["ok"])
+                  &&droneState(*voicingB,0)["chain"]["arp"]["voicing"].toString()=="loose",
+                  "Production original-to-loose voicing edit accepted");
+            pumpPair(*voicingA,*voicingB,32,difference,energyA,energyB,finite);
+            check(energyA>1e-6&&energyB>1e-6&&difference>1e-5&&finite,
+                  "Production original-to-loose voicing edit audibly changes Arp");
+            command(*voicingA,R"({"operation":"drone","action":"stop","id":0})");
+            command(*voicingB,R"({"operation":"drone","action":"stop","id":0})");
+        }
+    }
+    recoveryDirectory.deleteRecursively();
+}
+
 static int droneProcessorTests(int block) {
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-drone-recovery-"+juce::Uuid().toString());
@@ -3363,6 +3979,7 @@ static int droneProcessorTests(int block) {
     droneDelayBypassTest(block);
     droneRestoreRevisionTest(block);
     droneDefaultChainRepairTests(block);
+    droneArpProcessorTests(block);
     droneReverbRestoreTests(block);
     droneFreezeDirectTests(block);
     droneFreezeProcessorTests(block);

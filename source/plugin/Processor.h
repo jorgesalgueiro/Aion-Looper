@@ -1802,10 +1802,10 @@ private:
     static bool readDrives(const juce::ValueTree&,DriveBanks&);
     // Native drone session (message-owned, guarded by midiSettingsMutex).
     DroneSession droneSession;
-    // Drones whose restored D repeat mode/count or B Reverb shape could not be
-    // rendered by this session's prepared storage and were refused. Bit id,
-    // message-owned, never saved.
-    std::uint32_t droneDelayRestoreRefused=0, droneReverbRestoreRefused=0;
+    // Drones whose restored D repeat mode/count, B Reverb shape or A Arp storage
+    // could not be rendered by this session's prepared storage and were refused.
+    // Bit id, message-owned, never saved.
+    std::uint32_t droneDelayRestoreRefused=0, droneReverbRestoreRefused=0, droneArpRestoreRefused=0;
     // Deferred complete FX edit waiting for the audio owner to adopt freshly
     // prepared D ring / B Reverb candidate(s). Message-owned under midiSettingsMutex.
     struct PendingDroneFx {
@@ -1837,6 +1837,7 @@ private:
     static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
     static void assignDroneParamRevisions(DroneSession&,std::uint32_t baseRevision);
     void reconcileRestoredDroneEffects(DroneSession&);
+    void reconcilePreparedDroneArpLocked();
     // Native sampler foundation (message-owned, guarded by midiSettingsMutex).
     SamplerSession samplerSession;
     // Last SamplerBank prepare generation the message owner synchronised with,

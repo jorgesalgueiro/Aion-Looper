@@ -20,18 +20,24 @@ $savedArguments=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $savedProfile=$env:WEBVIEW2_USER_DATA_FOLDER
 $savedRoot=$env:AION_CLI_DIR
 $savedPython=$env:AION_CLI_PYTHON
+$savedSettingsDir=$env:AION_STANDALONE_SETTINGS_DIR
 $run=[guid]::NewGuid().ToString('N')
 $preview=$null
+$settingsDir=$null
 try{
-    # Isolated CLI root and browser profile: this instance never uses (or closes)
-    # a user's running app or its default CLI mailbox.
+    # Isolated CLI root, browser profile and JUCE settings: this instance never
+    # uses (or closes) a user's running app, CLI mailbox or saved MIDI/audio devices.
     $env:AION_CLI_DIR=Join-Path $repo "build/full-preset-standalone-$run"
     $env:AION_CLI_PYTHON=$python
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-address=127.0.0.1 --remote-debugging-port=9236 --disable-background-timer-throttling --disable-renderer-backgrounding'
     $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $repo "build/full-preset-standalone-profile-$run"
+    $settingsDir=Join-Path $repo "build/full-preset-standalone-settings-$run"
+    New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
+    $env:AION_STANDALONE_SETTINGS_DIR=$settingsDir
     $preview=Start-Process -FilePath $app -WindowStyle Hidden -PassThru
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$savedArguments
     $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
+    $env:AION_STANDALONE_SETTINGS_DIR=$savedSettingsDir
     & node (Join-Path $repo 'tests/FullPresetStandaloneSmoke.cjs')
     if($LASTEXITCODE -ne 0){throw 'Standalone FULL PRESET apply/get smoke failed.'}
 }finally{
@@ -39,5 +45,10 @@ try{
     $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
     $env:AION_CLI_DIR=$savedRoot
     $env:AION_CLI_PYTHON=$savedPython
-    if($preview -and !$preview.HasExited){$preview.CloseMainWindow() | Out-Null;if(!$preview.WaitForExit(10000)){throw "Owned Standalone smoke did not close: PID $($preview.Id)."}}
+    $env:AION_STANDALONE_SETTINGS_DIR=$savedSettingsDir
+    try{
+        if($preview -and !$preview.HasExited){$preview.CloseMainWindow() | Out-Null;if(!$preview.WaitForExit(10000)){throw "Owned Standalone smoke did not close: PID $($preview.Id)."}}
+    }finally{
+        if($settingsDir -and (Test-Path -LiteralPath $settingsDir)){Remove-Item -LiteralPath $settingsDir -Recurse -Force -ErrorAction SilentlyContinue}
+    }
 }

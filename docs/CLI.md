@@ -582,8 +582,8 @@ remain separate.
 The shared `drone` request exposes the per-drone regular FX chain (`chainGet`,
 `chainSet`, `chainPreset`, `chainPresetById`, `chainReset`), while
 `python tools/aion.py drone get ID` reports each drone's accepted chain,
-`signalChain`, `fxMask`, `delayPending`, `reverbPending`, `delayRestoreRefused`
-and `reverbRestoreRefused`. New drones and legacy state missing chain data start
+`signalChain`, `fxMask`, `delayPending`, `reverbPending`, `delayRestoreRefused`,
+`reverbRestoreRefused` and `arpRestoreRefused`. New drones and legacy state missing chain data start
 with the neutral canonical order `QCATFODBVKZG` (all effects disabled/bypassed),
 so the displayed and native orders agree on the first effect edit. `chainSet`
 edits order and/or one regular effect:
@@ -612,10 +612,29 @@ defaults while retaining the enable flag. Shape changes (duration/decay) use a
 bounded off-audio replacement candidate adopted before the chain publishes it;
 stale-revision, malformed/out-of-range or Machine-engine chain edits reject
 atomically, while export/solo requests retain their generation/expiry fences.
-Known unsupported drone letters `A` and `V` stay as canonical chain metadata and
-are reported unavailable in presets/UI. Chain presets, complete state roundtrip,
-dry/wet export and `RECORD MASTER`/EXP ALL drone stems all use this same native
-owner; solo/mute/loop-solo gating remains after FX as before.
+Drone A uses the shared `ArpDelay` kernel, `ArpSettings` controls/presets and
+prepare-time ring storage for every stable drone ID. `effect: "arp"` (or
+`"arpDelay"`) accepts the shared preset names or IDs, the eleven control
+`values`, `voicing: "original"|"loose"` and `reset: true`; parameter edits are
+live and allocation-free, while disable/clear resets the tail and returns exact
+dry output. Enabling A when this session's prepare-time Arp storage is
+unavailable rejects atomically with a fresh-audio-prepare error (and copy to
+such a target rejects); saved enabled A restored in that state is honestly
+disabled with `arpRestoreRefused` until an accepted edit/copy or a later
+prepare/reload can render it. A failed enabled A never silently bypasses to dry
+audio. `DroneState` v6 persists the optional `arp`, `arpEnabled`, `arpPreset`
+and `arpVoicing` Chain fields; older states load disabled neutral Arp defaults,
+and malformed fields reject atomically. Known unsupported drone letter `V` stays
+as canonical chain metadata, reported unavailable in presets/UI; the embedded
+drone panel also still marks `A` unavailable because its visible controls are
+unported, while this shared native CLI/state path renders A. Arp settings follow
+the shared chain order and presets, dry/wet export and `RECORD MASTER`/EXP ALL
+drone stems; solo/mute/loop-solo gating remains after FX as before.
+
+```sh
+python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"effect":"arp","enabled":true,"preset":"maj-chord"}'
+python tools/aion.py request '{"operation":"drone","action":"chainSet","id":0,"effect":"arp","values":[0.4,2,0.5,0,2,0,1,1,0.35,0,0.8]}'
+```
 
 ### Native drone dry/wet WAV export
 

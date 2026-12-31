@@ -180,7 +180,9 @@ decide whether the instrument has the desired character.
   B reuses the shared convolution Reverb kernel with prepare-time IR/FFT
   storage, live controls on the prepared shape, a bounded two-phase replacement
   graph for shape changes, exact bypass/reset and aligned pre/post-FX dry/wet
-  stems. A arp and V AFX keep their chain position as metadata until integrated.
+  stems. Native Arp A was later integrated through the shared CLI/state path
+  (below); V AFX and the unported visible A controls keep their legacy
+  unavailable/metadata status in the embedded drone panel.
   Chain get/edit/reset and the shared factory/user chain preset library use the
   existing `drone` request; `DroneState` v2 adds the exact chain with older-v1
   bypass defaults and strict malformed rejection. DroneId 1-19 share the same
@@ -324,4 +326,25 @@ decide whether the instrument has the desired character.
   their analog/percussion defaults. No visible controls or layout changed;
   focused 44.1/48/96 kHz 64/128 PCM checks and v6/v5 production tests cover the
   slice, while listening and physical-device validation remain separate.
+- Candidate 30 December 2026 (Arp delay): native drone chain letter `A` now
+  renders through the shared `ArpDelayGraph`/`ArpSettings` kernel and controls
+  with prepare-time 4 s ring storage per stable drone ID. Live presets,
+  parameter/voicing edits and tempo updates are allocation-free; disable, clear
+  and mute reset tails and return exact dry output. The shared `drone`
+  `chainSet` effect `arp`/`arpDelay`, factory/user chain presets, `fxMask`,
+  dry/wet export/stems and optional `DroneState` v6 Chain fields persist and
+  validate the settings atomically; older states load neutral disabled Arp while
+  unsupported `V` metadata and existing Q/C/T/O/F/K/Z/G/D/B audio stay intact.
+  Prepare-time Arp storage failure is fail-closed: chainSet/copy reject enabling
+  an unrenderable A atomically, restore (including host-state/project restore
+  after prepare) keeps honest disabled metadata with `arpRestoreRefused` and a
+  synchronized `fxMask` (cleared by accepted edit/copy/prepare/reload recovery),
+  and an enabled unprepared A never passes dry audio. Drone A intentionally uses
+  changed-lane snapshot updates instead of the loop path's per-gesture equal-value
+  BPM retarget. No visible controls or UI layout changed (the embedded panel
+  still marks A/V unavailable, while the shared native CLI/state path renders
+  A); focused Windows/Linux 64/128 checks cover timing, bypass/clear, solo/mute,
+  stems, presets/state, post-prepare restore refusal, prepare-failure
+  refusal/recovery and callback allocation, while listening/device validation
+  remain separate.
 

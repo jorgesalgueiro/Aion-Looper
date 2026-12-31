@@ -54,9 +54,16 @@ for bad in ('', fixture + fixture, result):
         pass
     else:
         raise AssertionError('Header drift/double injection must fail closed')
-wrapper = '/* retained license */\n' + patch.INCLUDE + '\noriginalApplication();\n'
-assert patch.patch_wrapper(wrapper).replace(patch.FACADE, patch.INCLUDE) == wrapper
-for bad in ('', wrapper + wrapper, patch.patch_wrapper(wrapper)):
+wrapper = ('/* retained license */\n' + patch.INCLUDE + '\noriginalApplication();\n'
+           + patch.WRAPPER_ANCHOR + 'originalSettings();\n')
+for endline in ('\n','\r\n'):
+    wrapper_source = wrapper.replace('\n', endline)
+    patched = patch.patch_wrapper(wrapper_source)
+    assert patched.replace(patch.FACADE, patch.INCLUDE, 1).replace(
+        patch.wrapper_injection_for(wrapper_source), '', 1) == wrapper_source
+    assert patched.count(patch.SETTINGS_ENV) == 1
+for bad in ('', wrapper + wrapper, patch.patch_wrapper(wrapper),
+            wrapper.replace(patch.WRAPPER_ANCHOR, '')):
     try:
         patch.patch_wrapper(bad)
     except RuntimeError:
@@ -84,5 +91,6 @@ if len(sys.argv) > 1:
     original = (module / 'juce_audio_plugin_client_Standalone.cpp').read_bytes().decode('utf-8')
     output = (generated / 'aion_standalone_clock.cpp').read_bytes().decode('utf-8')
     assert output == patch.patch_wrapper(original)
-    assert output.replace(patch.FACADE, patch.INCLUDE) == original
+    assert output.replace(patch.FACADE, patch.INCLUDE, 1).replace(
+        patch.wrapper_injection_for(original), '', 1) == original
 print('PASS: Standalone clock hook preserves original holder/application bytes except scoped entry, lifecycle binding and include; drift fails closed')

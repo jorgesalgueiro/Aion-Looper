@@ -648,12 +648,218 @@ static void textureTests() {
     }
     std::cout<<"PASS: texture model evolution, motion, tuning, stereo/mono, levels, release/stop and taps\n";
 }
+// Native drone Arp chain stage: the shared ArpDelayGraph kernel is prepared
+// off audio, runs through the ordinary per-drone FX chain and matches the
+// standalone kernel sample-for-sample at both block sizes and sample rates.
+// Disabling/clearing resets to exact dry passthrough and the active callback
+// allocates nothing.
+static void droneArpTests() {
+    using namespace aion;
+    for (const double rate : {8000.0, 48000.0}) {
+        for (const int block : {64, 128}) {
+            auto bank = std::make_unique<DroneBank>();
+            auto settings = std::make_unique<DroneBank::Settings>();
+            bank->prepare(rate);
+            bank->setClock(120.0, 0.0, false);
+            auto& drone = (*settings)[0];
+            drone.playing = true; drone.volume = 1.0f;
+            drone.stepsCount = 1; drone.rate = 32.0f;
+            drone.attack = 0.001f; drone.decay = 0.05f; drone.sustain = 1.0f; drone.release = 0.02f;
+            drone.cutoff = 6000.0f; drone.resonance = 4.0f;
+            drone.osc1Type = 2; drone.osc2Type = 2; drone.subMix = 0.0f; drone.noiseMix = 0.0f;
+            drone.pan = 0.15f;
+            drone.steps[0] = 0.5f; drone.gates[0] = 1.0f; drone.vels[0] = 1.0f;
+            drone.fx.chain = SignalChain{{'A'}, 1};
+            drone.fx.arp.values = ArpControlValues{0.3, 4.0, 0.8, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+            drone.fx.arp.enabled = true;
+            drone.fx.arp.preset = 0;
+            drone.fx.arp.voicing = ArpVoicing::original;
+            drone.fx.revision = 1;
+            ArpRenderSettings rendered;
+            check(compileArpSettings(drone.fx.arp, 120.0, droneArpSeed, rendered),
+                  "Drone Arp settings compile through shared ArpSettings");
+            ArpDelayGraph reference;
+            check(reference.prepare(rate, rendered.values, rendered.seed, 0, rendered.voicing),
+                  "Reference ArpDelayGraph prepares for drone timing oracle");
+            bank->publish(*settings);
+            const int samples = rate < 16000.0 ? 8000 : 16000;
+            double maxError = 0.0, dryEnergy = 0.0, wetEnergy = 0.0, difference = 0.0;
+            bool finite = true;
+            std::uint64_t frame = 0;
+            for (int n = 0; n < samples; ++n, ++frame) {
+                if (n % block == 0) bank->beginBlock(frame);
+                DroneBank::Sample dry{};
+                const auto wet = bank->renderWithDry(frame, 0, dry);
+                float refLeft = 0.0f, refRight = 0.0f;
+                check(reference.process(&dry.left, &dry.right, 2, &refLeft, &refRight, 1),
+                      "Reference Arp graph processes one sample");
+                maxError = std::max({maxError, std::abs(double(wet.left) - refLeft),
+                                     std::abs(double(wet.right) - refRight)});
+                dryEnergy += std::abs(double(dry.left)) + std::abs(double(dry.right));
+                wetEnergy += std::abs(double(wet.left)) + std::abs(double(wet.right));
+                difference += std::abs(double(wet.left) - dry.left)
+                            + std::abs(double(wet.right) - dry.right);
+                finite = finite && std::isfinite(wet.left) && std::isfinite(wet.right);
+            }
+            check(finite && maxError < 1e-6,
+                  "Drone Arp matches the shared ArpDelayGraph sample timing at 64/128");
+            check(dryEnergy > 1e-6 && wetEnergy > 1e-6 && difference > 1e-5,
+                  "Drone Arp audibly processes its own bus");
+            // Bypass by clearing the chain: the next callback applies the empty
+            // chain and returns the exact untouched dry bus.
+            drone.fx.chain = SignalChain{{}, 0};
+            drone.fx.revision = 2;
+            bank->publish(*settings);
+            bank->beginBlock(frame);
+            double bypassError = 0.0;
+            for (int n = 0; n < 2 * block; ++n, ++frame) {
+                DroneBank::Sample dry{};
+                const auto wet = bank->renderWithDry(frame, 0, dry);
+                bypassError = std::max({bypassError, std::abs(double(wet.left) - dry.left),
+                                        std::abs(double(wet.right) - dry.right)});
+            }
+            check(bypassError == 0.0, "Cleared drone A chain returns exact dry passthrough");
+            // Re-enable at a boundary and verify the callback stays allocation free.
+            drone.fx.chain = SignalChain{{'A'}, 1};
+            drone.fx.revision = 3;
+            bank->publish(*settings);
+            bank->beginBlock(frame);
+            const int before = allocations.load();
+            watch = true;
+            for (int n = 0; n < 2 * block; ++n, ++frame) {
+                DroneBank::Sample dry{};
+                (void)bank->renderWithDry(frame, 0, dry);
+            }
+            watch = false;
+            check(allocations.load() == before, "Active drone Arp callback allocates and frees nothing");
+            check(bank->canRenderArp(0), "Prepared drone Arp storage is reported renderable");
+            // Deterministic prepare failure: an enabled A with unavailable
+            // prepared storage must fail closed instead of passing dry audio,
+            // without callback allocation; a fresh prepare recovers storage.
+            bank->injectNextArpPrepareFailureForTest(0);
+            bank->prepare(rate);
+            check(!bank->canRenderArp(0), "Injected Arp prepare failure leaves storage unavailable");
+            bank->setClock(120.0, 0.0, false);
+            bank->beginBlock(frame);
+            const int failedBefore = allocations.load();
+            double failedDry = 0.0, failedWet = 0.0, failedDifference = 0.0;
+            bool failedFinite = true;
+            watch = true;
+            for (int n = 0; n < 2 * block; ++n, ++frame) {
+                DroneBank::Sample dry{};
+                const auto wet = bank->renderWithDry(frame, 0, dry);
+                failedDry += std::abs(double(dry.left)) + std::abs(double(dry.right));
+                failedWet += std::abs(double(wet.left)) + std::abs(double(wet.right));
+                failedDifference += std::abs(double(wet.left) - dry.left)
+                    + std::abs(double(wet.right) - dry.right);
+                failedFinite = failedFinite && std::isfinite(wet.left) && std::isfinite(wet.right);
+            }
+            watch = false;
+            check(allocations.load() == failedBefore,
+                  "Unrenderable enabled drone Arp callback allocates and frees nothing");
+            check(failedDry > 1e-6 && failedFinite && failedWet == 0.0 && failedDifference > 1e-6,
+                  "Unrenderable enabled drone Arp fails closed instead of dry bypass");
+            bank->prepare(rate);
+            check(bank->canRenderArp(0), "Fresh prepare recovers drone Arp storage after failure");
+            bank->setClock(120.0, 0.0, false);
+            bank->beginBlock(frame);
+            double recoveredWet = 0.0, recoveredDifference = 0.0;
+            for (int n = 0; n < 4 * block; ++n, ++frame) {
+                DroneBank::Sample dry{};
+                const auto wet = bank->renderWithDry(frame, 0, dry);
+                recoveredWet += std::abs(double(wet.left)) + std::abs(double(wet.right));
+                recoveredDifference += std::abs(double(wet.left) - dry.left)
+                    + std::abs(double(wet.right) - dry.right);
+            }
+            check(recoveredWet > 1e-6 && recoveredDifference > 1e-5,
+                  "Recovered drone Arp audibly processes the bus again");
+        }
+    }
+    std::cout<<"PASS: drone Arp timing, bypass, prepare-time storage and zero callback allocation at 64/128\n";
+}
+// Live tempo and voicing edits must audibly reach an active drone Arp without
+// requiring a new prepare. Two identical banks run in lockstep so the only
+// difference is the edited clock or original/loose voicing.
+static void droneArpTempoVoicingTests() {
+    using namespace aion;
+    for (const int block : {64, 128}) {
+        const double rate = 8000.0;
+        auto make = [&](std::unique_ptr<DroneBank>& bank, std::unique_ptr<DroneBank::Settings>& settings) {
+            bank = std::make_unique<DroneBank>();
+            settings = std::make_unique<DroneBank::Settings>();
+            bank->prepare(rate);
+            bank->setClock(120.0, 0.0, false);
+            auto& drone = (*settings)[0];
+            drone.playing = true; drone.volume = 1.0f;
+            drone.stepsCount = 1; drone.rate = 0.25f;
+            drone.attack = 0.001f; drone.decay = 0.05f; drone.sustain = 1.0f; drone.release = 0.02f;
+            drone.cutoff = 6000.0f; drone.resonance = 4.0f;
+            drone.osc1Type = 2; drone.osc2Type = 2; drone.subMix = 0.0f; drone.noiseMix = 0.0f;
+            drone.pan = 0.15f;
+            drone.steps[0] = 0.5f; drone.gates[0] = 1.0f; drone.vels[0] = 1.0f;
+            drone.fx.chain = SignalChain{{'A'}, 1};
+            drone.fx.arp.values = ArpControlValues{0.166, 6.0, 0.5, 0.0, 1.0, 1.0, 1.0, 1.0, 0.35, 0.0, 0.8};
+            drone.fx.arp.enabled = true;
+            drone.fx.arp.preset = 0;
+            drone.fx.arp.voicing = ArpVoicing::original;
+            drone.fx.revision = 1;
+            bank->publish(*settings);
+        };
+        auto renderLockstep = [&](DroneBank& a, DroneBank& b, std::uint64_t& frame, int frames,
+                                  double& difference, double& energyA, double& energyB, bool& finite) {
+            difference = energyA = energyB = 0.0; finite = true;
+            for (int n = 0; n < frames; ++n, ++frame) {
+                if (n % block == 0) { a.beginBlock(frame); b.beginBlock(frame); }
+                const auto sa = a.render(frame);
+                const auto sb = b.render(frame);
+                difference += std::abs(double(sa.left) - sb.left) + std::abs(double(sa.right) - sb.right);
+                energyA += std::abs(double(sa.left)) + std::abs(double(sa.right));
+                energyB += std::abs(double(sb.left)) + std::abs(double(sb.right));
+                finite = finite && std::isfinite(sa.left) && std::isfinite(sa.right)
+                    && std::isfinite(sb.left) && std::isfinite(sb.right);
+            }
+        };
+        {
+            std::unique_ptr<DroneBank> a, b;
+            std::unique_ptr<DroneBank::Settings> sa, sb;
+            make(a, sa); make(b, sb);
+            std::uint64_t frame = 0;
+            double difference = 0.0, energyA = 0.0, energyB = 0.0; bool finite = true;
+            renderLockstep(*a, *b, frame, 4 * block, difference, energyA, energyB, finite);
+            check(energyA > 1e-6 && energyB > 1e-6 && difference == 0.0 && finite,
+                  "Identical drone Arp banks start in audible lockstep");
+            b->setClock(200.0, 0.0, false);
+            renderLockstep(*a, *b, frame, 16 * block, difference, energyA, energyB, finite);
+            check(energyA > 1e-6 && energyB > 1e-6 && difference > 1e-5 && finite,
+                  "Live drone tempo change audibly updates active Arp");
+        }
+        {
+            std::unique_ptr<DroneBank> a, b;
+            std::unique_ptr<DroneBank::Settings> sa, sb;
+            make(a, sa); make(b, sb);
+            std::uint64_t frame = 0;
+            double difference = 0.0, energyA = 0.0, energyB = 0.0; bool finite = true;
+            renderLockstep(*a, *b, frame, 4 * block, difference, energyA, energyB, finite);
+            check(energyA > 1e-6 && energyB > 1e-6 && difference == 0.0 && finite,
+                  "Identical original-voicing drone Arp banks start in lockstep");
+            (*sb)[0].fx.arp.voicing = ArpVoicing::loose;
+            (*sb)[0].fx.revision = 2;
+            b->publish(*sb);
+            renderLockstep(*a, *b, frame, 24 * block, difference, energyA, energyB, finite);
+            check(energyA > 1e-6 && energyB > 1e-6 && difference > 1e-5 && finite,
+                  "Live original-to-loose drone voicing edit audibly changes Arp");
+        }
+    }
+    std::cout<<"PASS: drone Arp live tempo and original/loose voicing edits are audible at 64/128\n";
+}
 static void droneTests() {
     spectralDroneTests();
     spectralPitchAndScaleTests();
     spectralFreezeTests();
     percussionTests();
     textureTests();
+    droneArpTests();
+    droneArpTempoVoicingTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         aion::DroneAdsr env;
         env.configure(0.1f, 0.02f, 1.0f, 0.5f, rate);

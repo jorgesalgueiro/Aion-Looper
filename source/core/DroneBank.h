@@ -12,6 +12,8 @@
 //   * The sequencer position, envelopes and voice pool are audio-owned only.
 // No allocation, locking or file work happens on the audio callback.
 #pragma once
+#include "ArpDelayGraph.h"
+#include "ArpSettings.h"
 #include "Compressor.h"
 #include "CompressorSettings.h"
 #include "Delay.h"
@@ -50,6 +52,9 @@ inline constexpr unsigned droneStepCapacity = 64;
 inline constexpr unsigned droneVoiceCapacity = 64;
 inline constexpr unsigned droneVoicesPerTrack = 8;
 inline constexpr double dronePi = 3.14159265358979323846;
+// Deterministic Arp voice identity shared by prepare, restore and standalone
+// ArpDelayGraph reference checks. Per-drone state isolates the effects.
+inline constexpr std::uint32_t droneArpSeed = 123456789u;
 
 enum class DroneWave : std::uint8_t { sine = 0, triangle = 1, sawtooth = 2, square = 3, pulse = 4 };
 // Dedicated native percussion models. Zero is the preserved analog voice bank,
@@ -78,8 +83,8 @@ inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::te
 // Per-drone effect chain. It reuses the loop effect settings/kernels, but owns
 // its own bounded state so a drone chain can never touch a loop track's FX.
 // The chain order is the same append-only SignalChain routing text; letters
-// whose native kernel is not yet wired for drones (A arp, V/AFX) keep their
-// position as metadata, exactly like unported loop codes.
+// whose native kernel is not yet wired for drones (V/AFX) keep their position
+// as metadata, exactly like unported loop codes.
 // Default order for fresh drones and legacy state missing chain data. Explicit
 // empty chains (order:"" / chainReset) remain exact bypass and custom saved
 // orders stay verbatim.
@@ -89,6 +94,7 @@ struct DroneFxSettings {
     SignalChain chain = defaultDroneChain;
     EqSettings equalizer{};
     CompressorSettings compressor{};
+    ArpSettings arp{};
     DriveBank drives = defaultDriveBank();
     DelaySettings delay{};
     ReverbSettings reverb{};
@@ -107,6 +113,7 @@ inline bool validDroneFxSettings(const DroneFxSettings& fx) noexcept {
         if (i >= fx.chain.size && fx.chain.codes[i]) return false;
     if (fx.reverb.engine != ReverbEngine::convolution) return false;
     return validEqSettings(fx.equalizer) && validCompressorSettings(fx.compressor)
+        && validArpSettings(fx.arp)
         && validDriveBank(fx.drives) && validDelaySettings(fx.delay)
         && validReverbSettings(fx.reverb)
         && validDuskSettings(fx.dusk) && validZigZSettings(fx.zigZ)
@@ -849,6 +856,11 @@ public:
                   textureVoices(std::make_unique<TextureVoiceBank>()),
                   percussionVoices(std::make_unique<PercussionVoiceBank>()),
                   spectralFreeze(std::make_unique<DroneSpectralFreeze>()) {
+        // Arp graphs carry kilobytes of fixed Hann/automation storage; keep them
+        // in construction-time heap owners so DroneBank's stack footprint stays
+        // unchanged and test/Engine frames cannot overflow.
+        for (auto& runtime : fxRuntimes)
+            runtime.arp = std::make_unique<ArpDelayGraph>();
         (void)spectralFreeze->prepareStopped(defaultFreezeSource(48000.0));
     }
     ~DroneBank() { discardDelayReplacements(); discardReverbReplacements(); }
@@ -915,12 +927,16 @@ public:
             runtime.dusk.reset();
             runtime.zigZ.reset();
             runtime.griz.reset();
+            if (runtime.arpReady && runtime.arp) (void)runtime.arp->reset(droneArpSeed, 0);
+            runtime.arpActive = false;
+            runtime.arpBpm = -1;
             runtime.reverbActive = false;
             runtime.revision = 0xffffffffu;
             runtime.appliedChain = SignalChain{{}, 0};
             runtime.muted = false;
             runtime.forceApply = false;
         }
+        preparedArpValid.fill(false);
     }
     // Message owner only: exactly one writer. Publishes one complete snapshot.
     void publish(const Settings& settings) noexcept {
@@ -1077,6 +1093,12 @@ public:
     void setLoopSolo(bool active) noexcept { loopSolo = active; }
     Settings& messageSettings() noexcept { return snapshot.write(); }
     void publishMessageSettings() noexcept { snapshot.publish(); }
+    // Arp storage is prepared for the full shared 4 s ring capacity at prepare
+    // time; every live Arp control/tempo edit is setTarget-only and allocation
+    // free. A failed prepare stays honestly unavailable rather than bypassing.
+    bool canRenderArp(unsigned drone) const noexcept {
+        return drone < droneCapacity && preparedArpValid[drone];
+    }
     // Message owner only. The D ring is prepared storage: Delay::set refuses a
     // repeat-mode change or an exact count larger than the installed ring, and
     // the audio owner cannot allocate a replacement on the callback. The
@@ -1145,9 +1167,14 @@ public:
         discardDelayReplacement(drone);
         return false;
     }
-    // Native test-only deterministic failure seams; message owner only.
+    // Native test-only deterministic failure seams; message/prepare owner only.
     void injectNextDelayReplacementFailureForTest() noexcept { delayReplacementFailureForTest = true; }
     void injectNextReverbReplacementFailureForTest() noexcept { reverbReplacementFailureForTest = true; }
+    // Consumed by the next prepare() for this drone only; a failed Arp storage
+    // prepare leaves canRenderArp false without changing the seam permanently.
+    void injectNextArpPrepareFailureForTest(unsigned drone) noexcept {
+        if (drone < droneCapacity && drone < 32) arpPrepareFailureMaskForTest |= (1u << drone);
+    }
     // Message owner only. True once the audio owner adopted the candidate.
     bool delayReplacementRetired(unsigned drone) const noexcept {
         return drone < droneCapacity && delayReplacements[drone].state.load(std::memory_order_acquire) == 3;
@@ -1658,6 +1685,9 @@ private:
         Equalizer equalizer; bool eqReady = false;
         Compressor compressor; bool compReady = false;
         std::array<Drive, 3> drives{}; std::array<bool, 3> drivesReady{};
+        std::unique_ptr<ArpDelayGraph> arp;
+        bool arpReady = false, arpActive = false;
+        float arpBpm = -1;
         Delay delay; bool delayReady = false; double delayBpm = -1;
         Reverb reverb; bool reverbReady = false; bool reverbActive = false;
         Dusk dusk; bool duskReady = false;
@@ -1672,6 +1702,7 @@ private:
         if (!chain.size) return false;
         return (chain.contains('Q') && fx.equalizer.enabled)
             || (chain.contains('C') && fx.compressor.enabled)
+            || (chain.contains('A') && fx.arp.enabled)
             || (chain.contains('D') && fx.delay.enabled)
             || (chain.contains('B') && fx.reverb.enabled)
             || (chain.contains('K') && fx.dusk.enabled)
@@ -1690,6 +1721,8 @@ private:
         runtime.dusk.reset();
         runtime.zigZ.reset();
         runtime.griz.reset();
+        if (runtime.arpReady && runtime.arp) (void)runtime.arp->reset(droneArpSeed, 0);
+        runtime.arpActive = false;
         runtime.reverbActive = false;
     }
     void prepareFx() noexcept {
@@ -1707,6 +1740,21 @@ private:
             runtime.compReady = runtime.compressor.prepare(rate, fx.compressor.values);
             for (unsigned k = 0; k < 3; ++k)
                 runtime.drivesReady[k] = runtime.drives[k].prepare(rate, static_cast<DriveKind>(k), fx.drives[k]);
+            runtime.arpReady = false;
+            runtime.arpActive = false;
+            runtime.arpBpm = -1;
+            const bool failArpPrepare = d < 32 && (arpPrepareFailureMaskForTest & (1u << d)) != 0;
+            if (failArpPrepare) arpPrepareFailureMaskForTest &= ~(1u << d);
+            {
+                ArpRenderSettings rendered;
+                if (!failArpPrepare && runtime.arp && compileArpSettings(fx.arp, bpm, droneArpSeed, rendered)
+                    && runtime.arp->prepare(rate, rendered.values, rendered.seed, 0, rendered.voicing)) {
+                    runtime.arpReady = true;
+                    runtime.arpBpm = rendered.values[6];
+                    runtime.arpActive = fx.chain.contains('A') && fx.arp.enabled;
+                }
+            }
+            preparedArpValid[d] = runtime.arpReady;
             runtime.delayReady = runtime.delay.prepare(rate, fx.delay, bpm);
             // The message owner's mirror of the ring just installed. Kept in
             // step with the actual prepare result so a failed preparation can
@@ -1777,6 +1825,35 @@ private:
         if (runtime.compReady) (void)runtime.compressor.setTargets(fx.compressor.values);
         for (unsigned k = 0; k < 3; ++k)
             if (runtime.drivesReady[k]) (void)runtime.drives[k].set(fx.drives[k]);
+        if (runtime.arpReady && runtime.arp) {
+            ArpRenderSettings rendered;
+            if (compileArpSettings(fx.arp, bpm, droneArpSeed, rendered)) {
+                const float desiredBpm = arpBpmTarget();
+                auto targets = rendered.values;
+                const bool bpmChanged = runtime.arpBpm != desiredBpm;
+                // Drone A receives complete published snapshots (with revisions),
+                // not the loop path's per-gesture control mask. This intentionally
+                // simplifies loop arpRenderMask/arpPresetWrites: setTargets only
+                // retargets changed lanes, equal-value edits are no-ops, and only
+                // a changed tempo uses setBpmImmediate instead of replaying the
+                // loop's 50 ms BPM lane retarget on every parameter/preset gesture.
+                if (bpmChanged) targets[6] = runtime.arp->targets()[6];
+                (void)runtime.arp->setVoicing(rendered.voicing);
+                (void)runtime.arp->setTargets(targets);
+                if (bpmChanged) (void)runtime.arp->setBpmImmediate(desiredBpm);
+                runtime.arpBpm = desiredBpm;
+                const bool wantActive = fx.chain.contains('A') && fx.arp.enabled;
+                if (wantActive != runtime.arpActive) {
+                    (void)runtime.arp->reset(droneArpSeed, static_cast<std::uint64_t>(currentFrame));
+                    runtime.arpActive = wantActive;
+                }
+            } else {
+                if (runtime.arpActive)
+                    (void)runtime.arp->reset(droneArpSeed, static_cast<std::uint64_t>(currentFrame));
+                runtime.arpActive = false;
+                runtime.arpBpm = -1;
+            }
+        }
         if (runtime.delayReady) {
             auto next = fx.delay;
             if (!fx.chain.contains('D')) next.enabled = false;
@@ -1863,6 +1940,25 @@ private:
                 runtime.equalizer.process(&left, &right, &left, &right, 1);
             } else if (code == 'C' && fx.compressor.enabled && runtime.compReady) {
                 runtime.compressor.process(&left, &right, 2, &left, &right, 1);
+            } else if (code == 'A' && fx.arp.enabled) {
+                if (runtime.arpReady && runtime.arpActive && runtime.arp) {
+                    const float desiredBpm = arpBpmTarget();
+                    if (runtime.arpBpm != desiredBpm) {
+                        (void)runtime.arp->setBpmImmediate(desiredBpm);
+                        runtime.arpBpm = desiredBpm;
+                    }
+                    const float inLeft[1]{left}, inRight[1]{right};
+                    float outLeft[1]{}, outRight[1]{};
+                    if (runtime.arp->process(inLeft, inRight, 2, outLeft, outRight, 1)) {
+                        left = outLeft[0]; right = outRight[0];
+                    } else {
+                        left = 0; right = 0;
+                    }
+                } else {
+                    // An enabled A whose prepared storage is unavailable must
+                    // never silently bypass to dry audio.
+                    left = 0; right = 0;
+                }
             } else if (code == 'D' && fx.delay.enabled && runtime.delayReady) {
                 // Keep a synchronized delay aligned with the current tempo; the
                 // kernel keeps its own smoothed read position.
@@ -2228,6 +2324,9 @@ private:
     // Two candidates allow one drone's Delay and Reverb to be staged together
     // without opening an unbounded allocation window.
     static constexpr unsigned maxPendingReplacements = 2;
+    float arpBpmTarget() const noexcept {
+        return static_cast<float>(std::clamp(bpm, 30.0, 300.0));
+    }
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
     double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
@@ -2244,6 +2343,7 @@ private:
     std::array<FxRuntime, droneCapacity> fxRuntimes{};
     // Message-owner mirror of the D storage installed by the last prepare. Only
     // the thread that runs prepare() writes it; the audio owner never touches it.
+    std::array<bool, droneCapacity> preparedArpValid{};
     std::array<DelaySettings, droneCapacity> preparedDelay{};
     std::array<bool, droneCapacity> preparedDelayValid{};
     std::array<ReverbSettings, droneCapacity> preparedReverb{};
@@ -2251,6 +2351,7 @@ private:
     std::array<DelayReplacement, droneCapacity> delayReplacements{};
     std::array<ReverbReplacement, droneCapacity> reverbReplacements{};
     bool delayReplacementFailureForTest = false, reverbReplacementFailureForTest = false;
+    std::uint32_t arpPrepareFailureMaskForTest = 0;
     unsigned replacementCount = 0; // Message-owned; bounded candidate budget.
     // True once prepare() has installed the audio generation's effects storage
     // from the published state. False before the first prepare: a restored
