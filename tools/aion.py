@@ -993,6 +993,9 @@ def main(argv=None):
     drone_user_apply.add_argument('preset_id', type=int)
     drone_user_delete = drone_commands.add_parser('user-preset-delete', help='Delete a saved user drone synth preset')
     drone_user_delete.add_argument('preset_id', type=int)
+    drone_user_rename = drone_commands.add_parser('user-preset-rename', help='Rename a saved user drone synth preset while keeping its IDs and sound')
+    drone_user_rename.add_argument('preset_id', type=int)
+    drone_user_rename.add_argument('name')
     drone_freeze = drone_commands.add_parser('freeze', help='Spectral freeze on DroneId 0: bounded loop/sampler capture start, stop, clear or status')
     freeze_commands = drone_freeze.add_subparsers(dest='freeze_action', required=True)
     freeze_start = freeze_commands.add_parser('start', help='Capture an immutable loop or sampler region and sustain it through DroneId 0')
@@ -1598,6 +1601,18 @@ def main(argv=None):
                     return {'ok': False, 'error': 'Invalid user preset id'}
                 request = {'operation': 'drone', 'action': 'userPresetDelete',
                            'presetId': args.preset_id,
+                           'expectedLibraryRevision': library_revision,
+                           'generation': status['generation'],
+                           'expiresAt': int(time.time() * 1000) + 4000}
+            elif args.drone_action == 'user-preset-rename':
+                library_revision = status.get('droneUserPresetRevision')
+                if (not isinstance(library_revision, int) or isinstance(library_revision, bool)
+                        or library_revision < 0):
+                    return {'ok': False, 'error': 'User preset revision unavailable; refresh state'}
+                if args.preset_id < 1:
+                    return {'ok': False, 'error': 'Invalid user preset id'}
+                request = {'operation': 'drone', 'action': 'userPresetRename',
+                           'presetId': args.preset_id, 'name': args.name,
                            'expectedLibraryRevision': library_revision,
                            'generation': status['generation'],
                            'expiresAt': int(time.time() * 1000) + 4000}

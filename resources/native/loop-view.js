@@ -450,12 +450,19 @@ const effectColors = {
         return {state:known?raw:'',stateKey,label,color};
     };
     window.AionLiveDroneState=drone=>liveDroneState(drone?.state,!!drone?.isRecording);
+    const liveDroneModelNames=['Analog','Kick','Snare','Metal','Texture'];
+    const liveDroneModelName=value=>{
+        const numeric=Number(value);
+        return Number.isInteger(numeric)&&numeric>=0&&numeric<liveDroneModelNames.length
+            ?liveDroneModelNames[numeric]:'Analog';
+    };
     window.AionLiveDroneMarkup=drone=>{
         const escape=SamplerManager.escapeHTML;
         const id=Number.isInteger(drone?.id)?drone.id:0;
         const info=liveDroneState(drone?.state,!!drone?.isRecording),key=String(id+1);
         const name=String(drone?.name||`Drone ${key}`);
-        return `<div class="synth-instance-wrapper" data-state="${info.stateKey}" id="live-drone-inst-${id}" style="border: 1px solid ${info.color}; margin-bottom: 5px; height: 120px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;">
+        const modelName=liveDroneModelName(drone?.params?.model);
+        return `<div class="synth-instance-wrapper" data-state="${info.stateKey}" id="live-drone-inst-${id}" style="border: 1px solid ${info.color}; margin-bottom: 5px; min-height: 120px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden;">
             <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;">
                 <div class="loop-header" style="display:flex; justify-content:space-between; align-items:center; padding: 8px; min-height: 44px; background: rgba(0,20,20,0.6); border-bottom: 1px dashed ${info.color}; cursor: pointer;">
                     <div style="display:flex; align-items:center; gap: 8px; overflow: hidden; flex: 1;">
@@ -464,7 +471,13 @@ const effectColors = {
                     </div>
                     <span class="live-state-text" style="color: ${info.color}; font-size: 10px; font-weight:bold; pointer-events:none;">${info.label}</span>
                 </div>
-                <div style="padding: 4px; display: flex; justify-content: flex-start; flex-direction: column; min-height: 24px;">
+                <div style="padding: 4px; display: flex; justify-content: flex-start; flex-direction: column; gap: 3px; min-height: 24px; min-width: 0;">
+                    <div style="display:flex;align-items:center;gap:4px;min-width:0;">
+                        <span style="font-size:9px;color:#888;font-weight:bold;">PRST:</span>
+                        <select id="live-drone-preset-${id}" data-live-drone-preset="${id}" style="flex:1;min-width:0;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" title="Recall a drone synth preset (synth parameters only; notes, chain and transport stay)" aria-label="Drone ${key} Preset"><option value="">-- PRESET --</option></select>
+                        <span data-live-drone-model="${id}" style="font-size:9px;color:#0ff;white-space:nowrap;">${modelName}</span>
+                    </div>
+                    <div data-live-drone-controls="${id}" style="display:flex;gap:4px;align-items:flex-end;min-width:0;" aria-label="Drone ${key} performance controls"></div>
                     <div id="live-drone-fx-toggles_${id}" data-drone-fx-links role="group" aria-label="Drone ${key} effects" style="display:flex; flex-wrap:wrap; gap:5px; margin-top:2px;"></div>
                 </div>
             </div>

@@ -314,6 +314,23 @@ class CliDiscoveryTests(unittest.TestCase):
                 self.assertEqual(request['generation'], 55)
                 self.assertGreater(request['expiresAt'], int(time.time() * 1000))
                 calls.clear()
+                renamed = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-rename', '1', 'My Lead Renamed'])
+                self.assertTrue(renamed['ok'], renamed)
+                self.assertEqual(len(calls), 2, calls)
+                request = calls[1]
+                self.assertEqual((request['operation'], request['action']), ('drone', 'userPresetRename'))
+                self.assertEqual((request['presetId'], request['name']), (1, 'My Lead Renamed'))
+                self.assertEqual(request['expectedLibraryRevision'], 8)
+                self.assertEqual(request['generation'], 55)
+                self.assertIsInstance(request['expiresAt'], int)
+                self.assertGreater(request['expiresAt'], int(time.time() * 1000))
+                calls.clear()
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'drone', 'user-preset-rename', '0', 'Bad'])
+                self.assertFalse(refused['ok'], refused)
+                self.assertEqual(len(calls), 1, 'invalid rename preset id sends only the snapshot read')
+                calls.clear()
                 refused = API.main(['--root', directory, '--instance', 'healthy',
                                     'drone', 'user-preset-save', '4', 'Outside'])
                 self.assertFalse(refused['ok'], refused)

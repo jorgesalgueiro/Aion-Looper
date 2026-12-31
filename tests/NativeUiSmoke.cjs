@@ -1009,7 +1009,14 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    // recall preserving notes/CLR/FX/unrelated params, rapid ordering, fail-closed
    // unknown selection status and reload persistence.
    const synthPresetBefore=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0];return {order:d.signalChain,chain:d.chain,steps:d.steps,gates:d.gates,vels:d.vels,revision:s.droneParamRevisions[0],catalog:s.dronePresets};})()`);
-   assert.equal(synthPresetBefore.catalog.length,23,'native snapshot exposes the 23 factory synth presets once');
+   assert.equal(synthPresetBefore.catalog.length,43,'native snapshot exposes 23 analog plus 20 model-specific factory synth presets once');
+   const analogCatalog=synthPresetBefore.catalog.filter(entry=>Number(entry.model)===0);
+   assert.equal(analogCatalog.length,23,'23 analog factory presets keep model 0');
+   assert.deepEqual(analogCatalog.slice(0,7).map(entry=>entry.name),['Init','Goth Pad','Witch Lead','Summit Drone','Cinematic','Deep Space','Anxiety'],'Ambient/Drone order is exact');
+   assert.deepEqual(analogCatalog.slice(7,18).map(entry=>entry.name),['Dark Kick','Syn Tom','Indus Cymbal','Metal Crash','Noise Hat','Industrial Snare','Data Stream','Happy Kick','Happy Snare','Happy Hihat','Happy Tom'],'Rhythm/Perc order is exact');
+   assert.deepEqual(analogCatalog.slice(18,22).map(entry=>entry.name),['Cold Bass','Doppelganger','Acid Rain','Happy Pluck'],'Bass/Lead order is exact');
+   assert.equal(analogCatalog[22].name,'Broken Circuit','FX/Other analog preset is exact');
+   assert(analogCatalog.every(entry=>entry.group===['Ambient/Drone','Ambient/Drone','Ambient/Drone','Ambient/Drone','Ambient/Drone','Ambient/Drone','Ambient/Drone','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Rhythm/Perc','Bass/Lead','Bass/Lead','Bass/Lead','Bass/Lead','FX/Other'][analogCatalog.indexOf(entry)]),'analog group metadata matches exact reference membership');
    const brokenCatalog=synthPresetBefore.catalog.find(entry=>entry.name==='Broken Circuit');
    assert(brokenCatalog&&brokenCatalog.available&&brokenCatalog.params.envMod===-1000&&brokenCatalog.params.lfoRate===45,'native synth preset catalog keeps reference edge values');
    await setDroneSlider('drive',42);
@@ -1108,7 +1115,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(lastDialog&&lastDialog.type==='prompt'&&lastDialog.defaultPrompt===promptDefault,'SAVE prompt offers the drone name as default');
    let savedUserSynth=null;
    for(let n=0;n<120;++n){
-    savedUserSynth=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0],card=document.querySelector('#drone-instances-container [data-drone="0"]');const list=Array.isArray(s.droneUserPresets)?s.droneUserPresets:[];const entry=list.find(item=>item.name===${JSON.stringify(smokeUserSynthName)});return {entry:entry||null,count:list.length,synthPreset:d.synthPreset,revision:s.droneParamRevisions[0],libraryRevision:s.droneUserPresetRevision,selectorValue:card?.querySelector('[data-drone-preset]')?.value,selectorOptions:card?[...card.querySelectorAll('[data-drone-preset] option')].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled})):[],status:document.getElementById('native-status')?.textContent};})()`);
+    savedUserSynth=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0],card=document.querySelector('#drone-instances-container [data-drone="0"]');const list=Array.isArray(s.droneUserPresets)?s.droneUserPresets:[];const entry=list.find(item=>item.name===${JSON.stringify(smokeUserSynthName)});return {entry:entry||null,count:list.length,synthPreset:d.synthPreset,revision:s.droneParamRevisions[0],libraryRevision:s.droneUserPresetRevision,selectorValue:card?.querySelector('[data-drone-preset]')?.value,selectorOptions:card?[...card.querySelectorAll('[data-drone-preset] option')].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled,group:o.parentElement?.tagName==='OPTGROUP'?o.parentElement.label:''})):[],status:document.getElementById('native-status')?.textContent};})()`);
     if(savedUserSynth.entry&&savedUserSynth.synthPreset===smokeUserSynthName&&savedUserSynth.selectorValue===smokeUserSynthName&&savedUserSynth.revision>userSynthBefore.revision&&savedUserSynth.libraryRevision>userSynthBefore.libraryRevision)break;
     await delay(50);
    }
@@ -1117,7 +1124,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(savedUserSynth.revision>userSynthBefore.revision&&savedUserSynth.libraryRevision>userSynthBefore.libraryRevision,'SAVE advances drone parameter and library revisions');
    assert.equal(savedUserSynth.selectorValue,smokeUserSynthName,'PRST selector shows the remembered user preset name');
    const savedUnknownOption=savedUserSynth.selectorOptions.find(o=>o.value===smokeUserSynthName);
-   assert(savedUnknownOption&&savedUnknownOption.disabled&&savedUnknownOption.text==='[SAVED] '+smokeUserSynthName,'user preset name stays honest as a saved non-factory label');
+   assert(savedUnknownOption&&!savedUnknownOption.disabled&&savedUnknownOption.text===smokeUserSynthName&&savedUnknownOption.group==='User/Other','saved user preset appears enabled under the User/Other optgroup');
    droneChainSmoke.userPresetId=Number(savedUserSynth.entry.id);
    droneChainSmoke.userPresetName=smokeUserSynthName;
    // Mutate a visible synth slider; LOAD must restore it without touching notes/chain.
@@ -1171,6 +1178,148 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    }
    assert.equal(restoredFactory.synthPreset,'Broken Circuit','factory PRST can replace a remembered user preset label');
    droneChainSmoke.userSynthPresetPresent=true;
+   // Single MODEL dropdown, model-specific applicability, model-aware grouped
+   // presets, model user save/rename/recall and compact LIVE controls.
+   const waitModelUi = async(match,label)=>{
+    let observed=null;
+    for(let n=0;n<120;++n){
+     observed=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0],card=document.querySelector('#drone-instances-container [data-drone="0"]');const modelSel=card?.querySelector('[data-drone-select="model"]');const prst=card?.querySelector('[data-drone-preset]');const activePanel=card?.querySelector('[data-drone-panel]:not([hidden])');const groups=prst?[...prst.querySelectorAll('optgroup')].map(g=>({label:g.label,options:[...g.querySelectorAll('option')].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled}))})):[];return {model:Number(d.params.model),datasetModel:card?.dataset.droneModel??null,label:card?.querySelector('[data-drone-model-label]')?.textContent??null,modelValue:modelSel?.value??null,modelOptions:modelSel?[...modelSel.options].map(o=>o.textContent):[],modelSelectCount:card?card.querySelectorAll('[data-drone-select="model"]').length:0,panel:activePanel?Number(activePanel.dataset.dronePanel):null,panelVisible:!!activePanel&&activePanel.getBoundingClientRect().height>0,panels:card?[...card.querySelectorAll('[data-drone-panel]')].map(p=>({id:Number(p.dataset.dronePanel),hidden:p.hidden,height:p.getBoundingClientRect().height})):[],panelKeys:activePanel?[...activePanel.querySelectorAll('[data-drone-param],[data-drone-select]')].map(e=>e.dataset.droneParam||e.dataset.droneSelect):[],panelParams:activePanel?[...activePanel.querySelectorAll('[data-drone-param]')].map(e=>({key:e.dataset.droneParam,value:Number(e.value)})):[],groups,prstValue:prst?.value??null,synthPreset:d.synthPreset,params:d.params,steps:d.steps,chain:d.chain,userPresets:s.droneUserPresets||[]};})()`);
+     if(match(observed))return observed;
+     await delay(50);
+    }
+    assert.fail('Timed out: '+label+' '+JSON.stringify(observed));
+   };
+   const setMainModel=async value=>evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-select="model"]');s.value=${JSON.stringify(String(value))};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   const selectMainPreset=async value=>evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset]');if(![...s.options].some(o=>o.value===${JSON.stringify(value)}&&!o.disabled))throw Error('missing preset option '+${JSON.stringify(value)});s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   const initialModelUi=await waitModelUi(x=>x.model===0&&x.panel===0&&x.panelVisible&&x.groups.length===5,'initial analog model UI');
+   assert.deepEqual(initialModelUi.modelOptions,['Analog','Kick','Snare','Metal','Texture'],'single MODEL dropdown exposes exact model choices');
+   assert.equal(initialModelUi.modelSelectCount,1,'exactly one MODEL dropdown per drone card');
+   assert.equal(initialModelUi.modelValue,'0');
+   assert.deepEqual(initialModelUi.groups.map(g=>g.label),['Ambient/Drone','Rhythm/Perc','Bass/Lead','FX/Other','User/Other'],'analog PRST renders exact reference group order then populated User/Other');
+   assert.deepEqual(initialModelUi.groups.slice(0,4).map(g=>g.options.length),[7,11,4,1],'analog menu group membership counts are exact');
+   assert(initialModelUi.groups[1].options.some(o=>o.value==='Dark Kick')&&!initialModelUi.groups.slice(0,4).some(g=>g.options.some(o=>o.value==='Sub Kick')),'Dark Kick stays under Analog Rhythm/Perc while model presets are filtered out');
+   assert(initialModelUi.panels.every(p=>p.id===0?!p.hidden&&p.height>0:p.hidden&&p.height===0),'only Analog controls are visible in Analog');
+   const modelCases=[
+    {id:1,name:'Kick',group:'Kick',preset:'Sub Kick',param:'pitchAmount',value:'40'},
+    {id:2,name:'Snare',group:'Snare',preset:'Noise Snare',param:'noiseMix',value:'0.85'},
+    {id:3,name:'Metal',group:'Metal',preset:'Anvil Strike',param:'ampDecay',value:'0.42'},
+    {id:4,name:'Texture',group:'Texture',preset:'Granular Storm',param:'textureMorph',value:'0.58'}];
+   const beforeModelUiSteps=JSON.stringify(initialModelUi.steps),beforeModelUiChain=JSON.stringify(initialModelUi.chain);
+   for(const item of modelCases){
+    await setMainModel(item.id);
+    let state=await waitModelUi(x=>x.model===item.id&&x.datasetModel===String(item.id)&&x.panel===item.id&&x.panelVisible&&x.label===item.name&&x.groups.length===1&&x.groups[0].label===item.group,'model '+item.name+' controls');
+    assert.equal(state.modelValue,String(item.id));
+    assert(state.panels.every(p=>p.id===item.id?!p.hidden&&p.height>0:p.hidden&&p.height===0),'only '+item.name+' applicable controls are visible');
+    assert(state.groups[0].options.some(o=>o.value===item.preset&&!o.disabled),item.name+' preset menu lists '+item.preset);
+    assert(!state.groups[0].options.some(o=>o.value==='Init')&&!state.groups[0].options.some(o=>o.value==='Broken Circuit'),item.name+' menu filters out analog presets');
+    if(item.id===2)assert(state.panelKeys.includes('noiseMix')&&state.panelKeys.includes('modal')&&!state.panelKeys.includes('cutoff')&&!state.panelKeys.includes('lfoRate'),'Snare shows only body/noise controls');
+    if(item.id===4)assert(state.panelKeys.includes('textureMorph')&&state.panelKeys.includes('textureMotion')&&state.panelKeys.includes('textureGrain')&&!state.panelKeys.includes('cutoff'),'Texture shows morph/motion/grain and hides inapplicable controls');
+    await selectMainPreset(item.preset);
+    state=await waitModelUi(x=>x.model===item.id&&x.synthPreset===item.preset&&x.prstValue===item.preset&&Math.abs(Number(x.params[item.param])-Number(item.value))<1e-5&&x.panel===item.id&&Math.abs((x.panelParams.find(p=>p.key===item.param)?.value??NaN)-Number(item.value))<1e-5,'model preset '+item.preset);
+    assert.equal(JSON.stringify(state.steps),beforeModelUiSteps,'model preset recall preserves notes');
+    assert.equal(JSON.stringify(state.chain),beforeModelUiChain,'model preset recall preserves FX chain');
+    const activeValue=await evaluate(`(()=>{const p=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-panel="${item.id}"] [data-drone-param="${item.param}"]');return p?Number(p.value):null;})()`);
+    assert(Math.abs(activeValue-Number(item.value))<1e-5,item.name+' active panel slider follows native value');
+   }
+   // Rapid model dropdown edits dispatch in order and settle on the last model.
+   await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-select="model"]');s.value='3';s.dispatchEvent(new Event('change',{bubbles:true}));s.value='4';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   await waitModelUi(x=>x.model===4&&x.panel===4&&x.panelVisible,'rapid model edits settle on Texture');
+   // Model-specific user sound save, rename and recall through the existing buttons.
+   await evaluate(`(()=>{const el=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-panel="4"] [data-drone-param="textureMorph"]');el.value='0.66';el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   const textureMutation=await waitModelUi(x=>Math.abs(Number(x.params.textureMorph)-0.66)<1e-5,'texture user preset fixture mutation');
+   const smokeModelUserStore='SMOKE MODEL STORE '+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+   const smokeModelUserRenamed=smokeModelUserStore+' R';
+   lastDialog=null;dialogQueue.push({accept:true,promptText:smokeModelUserStore});
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset-save]').click()`);
+   let savedModelUser=await waitModelUi(x=>x.userPresets.some(p=>p.name===smokeModelUserStore&&Number(p.model)===4)&&x.synthPreset===smokeModelUserStore&&x.prstValue===smokeModelUserStore&&x.groups.length===2&&x.groups[1].label==='User/Other'&&x.groups[1].options.some(o=>o.value===smokeModelUserStore&&!o.disabled),'model user preset save');
+   assert(savedModelUser.groups[1].label==='User/Other'&&savedModelUser.groups[0].label==='Texture','Texture model menu shows Texture factory group then User/Other');
+   const savedModelUserId=Number(savedModelUser.userPresets.find(p=>p.name===smokeModelUserStore).id);
+   lastDialog=null;dialogQueue.push({accept:true,promptText:smokeModelUserRenamed});
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset-rename]').click()`);
+   const renamedModelUser=await waitModelUi(x=>x.userPresets.some(p=>Number(p.id)===savedModelUserId&&p.name===smokeModelUserRenamed&&Number(p.model)===4)&&!x.userPresets.some(p=>p.name===smokeModelUserStore)&&x.synthPreset===smokeModelUserRenamed&&x.prstValue===smokeModelUserRenamed,'model user preset rename');
+   assert(lastDialog&&lastDialog.type==='prompt'&&lastDialog.message.includes('Rename Drone Preset'),'RENAME uses the shared native prompt path');
+   assert(renamedModelUser.groups[1].options.some(o=>o.value===smokeModelUserRenamed&&!o.disabled),'renamed model user preset stays selectable under User/Other');
+   await setMainModel(0);
+   let analogAfterModel=await waitModelUi(x=>x.model===0&&x.panel===0&&x.panelVisible&&x.groups.length===5,'switch back to Analog model');
+   assert(!analogAfterModel.groups.some(g=>g.options.some(o=>o.value===smokeModelUserRenamed)),'Analog menu filters out Texture user presets');
+   await setMainModel(4);
+   await waitModelUi(x=>x.model===4&&x.panel===4,'return to Texture model');
+   await evaluate(`(()=>{const el=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-panel="4"] [data-drone-param="textureMorph"]');el.value='0.33';el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   await waitModelUi(x=>Math.abs(Number(x.params.textureMorph)-0.33)<1e-5,'texture mutation before model user recall');
+   await selectMainPreset(smokeModelUserRenamed);
+   const recalledModelUser=await waitModelUi(x=>x.model===4&&x.synthPreset===smokeModelUserRenamed&&Math.abs(Number(x.params.textureMorph)-0.66)<1e-5&&x.panel===4,'model user preset recall restores model and sound');
+   assert(Math.abs(Number(recalledModelUser.steps[0]??0)-Number(JSON.parse(beforeModelUiSteps)[0]))<1e-9&&JSON.stringify(recalledModelUser.chain)===beforeModelUiChain,'model user preset recall preserves notes and FX');
+   // Compact LIVE card: instant model-aware preset recall and exactly three
+   // relevant controls; it has no duplicate model selector/buttons.
+   await evaluate(`document.querySelectorAll('.main-tab-btn')[3].click()`);
+   for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('ws-live')?.classList.contains('active')`))break;await delay(50);}
+   let liveDroneUi=null;
+   for(let n=0;n<120;++n){
+    liveDroneUi=await evaluate(`(()=>{const card=document.getElementById('live-drone-inst-0');if(!card)return null;const preset=card.querySelector('[data-live-drone-preset]');const controls=[...card.querySelectorAll('[data-live-drone-param]')].map(e=>e.dataset.liveDroneParam);const groups=preset?[...preset.querySelectorAll('optgroup')].map(g=>g.label):[];return {presetPresent:!!preset,presetValue:preset?.value??null,groups,hasRenamed:[...preset?.options||[]].some(o=>o.value===${JSON.stringify(smokeModelUserRenamed)}&&!o.disabled),selects:card.querySelectorAll('select').length,modelSelects:card.querySelectorAll('[data-drone-select="model"]').length,controls,model:card.querySelector('[data-live-drone-model]')?.textContent??null,cardHeight:card.getBoundingClientRect().height};})()`);
+    if(liveDroneUi&&liveDroneUi.presetPresent&&JSON.stringify(liveDroneUi.controls)===JSON.stringify(['textureMorph','textureMotion','textureGrain'])&&liveDroneUi.groups.includes('Texture')&&liveDroneUi.groups.includes('User/Other'))break;
+    await delay(50);
+   }
+   assert(liveDroneUi&&liveDroneUi.presetPresent&&liveDroneUi.selects===1&&liveDroneUi.modelSelects===0,'LIVE drone has one compact preset selector and no duplicate model controls: '+JSON.stringify(liveDroneUi));
+   assert.deepEqual(liveDroneUi.groups,['Ambient/Drone','Rhythm/Perc','Bass/Lead','FX/Other','Kick','Snare','Metal','Texture','User/Other'],'LIVE preset selector offers every model and user group in order');
+   assert(!!liveDroneUi.hasRenamed,'LIVE preset selector exposes renamed model user presets for instant recall');
+   assert.deepEqual(liveDroneUi.controls,['textureMorph','textureMotion','textureGrain'],'LIVE shows three Texture performance controls');
+   assert.equal(liveDroneUi.model,'Texture');assert(liveDroneUi.cardHeight>=100,'LIVE drone card remains compact but fully visible');
+   await evaluate(`(()=>{const s=document.querySelector('#live-drone-inst-0 [data-live-drone-preset]');s.value='Sub Kick';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   let liveKick=null;
+   for(let n=0;n<120;++n){
+    liveKick=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const card=document.getElementById('live-drone-inst-0');return {model:Number(s.drones[0].params.model),preset:s.drones[0].synthPreset,controls:[...card.querySelectorAll('[data-live-drone-param]')].map(e=>e.dataset.liveDroneParam),modelLabel:card.querySelector('[data-live-drone-model]')?.textContent??null,presetValue:card.querySelector('[data-live-drone-preset]')?.value??null};})()`);
+    if(liveKick.model===1&&liveKick.preset==='Sub Kick'&&JSON.stringify(liveKick.controls)===JSON.stringify(['strike','pitchAmount','ampDecay'])&&liveKick.modelLabel==='Kick'&&liveKick.presetValue==='Sub Kick')break;
+    await delay(50);
+   }
+   assert.equal(liveKick.model,1,'LIVE preset recall switches the shared native model');assert.equal(liveKick.preset,'Sub Kick');
+   assert.deepEqual(liveKick.controls,['strike','pitchAmount','ampDecay'],'LIVE controls update to the recalled drum model');
+   await evaluate(`(()=>{const el=document.querySelector('#live-drone-inst-0 [data-live-drone-param="strike"]');el.value='0.77';el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   let liveStrike=null;
+   for(let n=0;n<80;++n){liveStrike=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {model:Number(s.drones[0].params.model),strike:Number(s.drones[0].params.strike)};})()`);if(liveStrike.model===1&&Math.abs(liveStrike.strike-0.77)<1e-5)break;await delay(50);}
+   assert(Math.abs(liveStrike.strike-0.77)<1e-5,'LIVE performance control reaches the shared native drone parameter');
+   let strikeSynced=null;
+   for(let n=0;n<80;++n){
+    strikeSynced=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const card=document.querySelector('#drone-instances-container [data-drone="0"]');return {native:Number(s.droneParamRevisions[0]),browser:Number(card?.dataset.droneParamRevision)};})()`);
+    if(strikeSynced.browser===strikeSynced.native)break;
+    await delay(50);
+   }
+   assert.equal(strikeSynced.browser,strikeSynced.native,'browser snapshot catches up before LIVE analog preset recall');
+   // Selecting an Analog factory preset from the LIVE selector while the drone
+   // is in a non-Analog model must switch the shared model, MODEL dropdown,
+   // model label, visible panel and compact LIVE controls back to Analog.
+   await evaluate(`(()=>{const s=document.querySelector('#live-drone-inst-0 [data-live-drone-preset]');if(![...s.options].some(o=>o.value==='Broken Circuit'&&!o.disabled))throw Error('LIVE preset selector lacks Analog Broken Circuit');s.value='Broken Circuit';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   let liveAnalog=null;
+   for(let n=0;n<120;++n){
+    liveAnalog=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0],live=document.getElementById('live-drone-inst-0'),card=document.querySelector('#drone-instances-container [data-drone="0"]');const panel0=card?.querySelector('[data-drone-panel="0"]');const modelSel=card?.querySelector('[data-drone-select="model"]');return {model:Number(d.params.model),preset:d.synthPreset,envMod:Number(d.params.envMod),lfoRate:Number(d.params.lfoRate),liveModel:live?.querySelector('[data-live-drone-model]')?.textContent??null,liveControls:live?[...live.querySelectorAll('[data-live-drone-param]')].map(e=>e.dataset.liveDroneParam):[],liveControlValues:live?Object.fromEntries([...live.querySelectorAll('[data-live-drone-param]')].map(e=>[e.dataset.liveDroneParam,Number(e.value)])):{},livePreset:live?.querySelector('[data-live-drone-preset]')?.value??null,mainModel:modelSel?.value??null,mainLabel:card?.querySelector('[data-drone-model-label]')?.textContent??null,mainDatasetModel:card?.dataset.droneModel??null,panel0Hidden:panel0?panel0.hidden:null,panel0Display:panel0?.style.display??null,otherPanelsHidden:card?[...card.querySelectorAll('[data-drone-panel]')].filter(p=>p.dataset.dronePanel!=='0').every(p=>p.hidden&&p.style.display==='none'):null,mainPreset:card?.querySelector('[data-drone-preset]')?.value??null};})()`);
+    if(liveAnalog.model===0&&liveAnalog.preset==='Broken Circuit'&&Math.abs(liveAnalog.envMod+1000)<1e-6&&Math.abs(liveAnalog.lfoRate-45)<1e-6&&liveAnalog.liveModel==='Analog'&&JSON.stringify(liveAnalog.liveControls)===JSON.stringify(['cutoff','res','drive'])&&Math.abs(liveAnalog.liveControlValues.cutoff-1400)<1e-5&&liveAnalog.livePreset==='Broken Circuit'&&liveAnalog.mainModel==='0'&&liveAnalog.mainLabel==='Analog'&&liveAnalog.mainDatasetModel==='0'&&liveAnalog.panel0Hidden===false&&liveAnalog.panel0Display===''&&liveAnalog.otherPanelsHidden===true&&liveAnalog.mainPreset==='Broken Circuit')break;
+    await delay(50);
+   }
+   assert.equal(liveAnalog.model,0,'LIVE Analog factory preset recall from non-Analog model resets native model: '+JSON.stringify(liveAnalog));
+   assert.equal(liveAnalog.preset,'Broken Circuit','LIVE Analog factory preset recall records the exact preset');
+   assert(Math.abs(liveAnalog.envMod+1000)<1e-6&&Math.abs(liveAnalog.lfoRate-45)<1e-6,'LIVE Analog factory preset recall applies expected analog parameters');
+   assert.equal(liveAnalog.liveModel,'Analog','LIVE card model label switches to Analog');
+   assert.deepEqual(liveAnalog.liveControls,['cutoff','res','drive'],'LIVE compact controls switch to the Analog performance controls');
+   assert.equal(liveAnalog.livePreset,'Broken Circuit','LIVE preset selector shows the accepted Analog preset');
+   assert.equal(liveAnalog.mainModel,'0','main MODEL dropdown switches to Analog');
+   assert.equal(liveAnalog.mainLabel,'Analog','main model label switches to Analog');
+   assert.equal(liveAnalog.mainDatasetModel,'0','drone card model metadata switches to Analog');
+   assert(liveAnalog.panel0Hidden===false&&liveAnalog.panel0Display===''&&liveAnalog.otherPanelsHidden,'main card makes only the Analog panel active');
+   assert.equal(liveAnalog.mainPreset,'Broken Circuit','main PRST selector follows the LIVE Analog recall');
+   // Cleanup: delete temporary model user preset and restore Analog state used
+   // by the reload regression below.
+   assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drone',action:'userPresetDelete',presetId:${savedModelUserId},expectedLibraryRevision:s.droneUserPresetRevision,generation:s.generation,expiresAt:Date.now()+3000});})()`)).ok,'temporary model user preset cleaned up');
+   await setMainModel(0);
+   await evaluate(`document.querySelectorAll('.main-tab-btn')[1].click()`);
+   for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('ws-drone')?.classList.contains('active')`))break;await delay(50);}
+   const restoredAnalogUi=await waitModelUi(x=>x.model===0&&x.panel===0&&x.panelVisible&&x.modelValue==='0'&&x.label==='Analog'&&x.panels.every(p=>p.id===0?!p.hidden&&p.height>0:p.hidden&&p.height===0),'restore Analog model for reload regression');
+   assert.equal(restoredAnalogUi.synthPreset,'Broken Circuit','returning to drone workspace keeps the LIVE-recalled Analog preset');
+   assert.equal(restoredAnalogUi.modelValue,'0','MODEL dropdown remains Analog after returning to the workspace');
+   assert.equal(restoredAnalogUi.panel,0,'Analog panel is visible in the active drone workspace');
+   await selectMainPreset('Broken Circuit');
+   await waitModelUi(x=>x.model===0&&x.synthPreset==='Broken Circuit','restore Broken Circuit factory preset');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'param',id:0,key:'drive',value:42})`)).ok,'restore drive fixture');
+   assert((await evaluate(`AionNative.request({operation:'drone',action:'param',id:0,key:'pan',value:0.4})`)).ok,'restore pan fixture');
+   await waitModelUi(x=>Math.abs(Number(x.params.drive)-42)<1e-5&&Math.abs(Number(x.params.pan)-0.4)<1e-5,'restored analog fixtures');
   }
  // Dedicated manual page: real WebView2 pointer/keyboard open, language tabs and return.
  {
@@ -1714,7 +1863,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   let persistedDronePreset=null;
   for(let n=0;n<120;++n){
    persistedDronePreset=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const card=document.querySelector('#drone-instances-container [data-drone="0"]');const select=card?.querySelector('[data-drone-chain-preset]');const option=select?[...select.options].find(o=>o.value===${JSON.stringify(droneChainSmoke.userValue)}):null;const prst=card?.querySelector('[data-drone-preset]');const prstOptions=prst?[...prst.options].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled})):[];return {order:s.drones[0].signalChain,chainOrder:s.drones[0].chain?.order,chainField:card?.querySelector('[data-drone-chain]')?.value,hasB:!!card?.querySelector('[data-drone-fx-links] [data-drone-fx-link="B"]'),bToggle:!!card?.querySelector('[data-drone-fx-links] [data-drone-fx="B"]'),unavailableB:!!card?.querySelector('[data-drone-fx-links] [data-drone-fx-unavailable="B"]'),option:option?{value:option.value,text:option.textContent,disabled:option.disabled}:null,selectValue:select?.value,selectDisabled:select?.disabled,placeholder:select?.options?.[0]?.textContent,synthPreset:s.drones[0].synthPreset,envMod:s.drones[0].params.envMod,fmAmt:s.drones[0].params.fmAmt,lfoRate:s.drones[0].params.lfoRate,drive:s.drones[0].params.drive,pan:s.drones[0].params.pan,prstValue:prst?.value,prstDisabled:prst?.disabled,prstPlaceholder:prstOptions[0],prstOptions};})()`);
-   if(persistedDronePreset.order==='BQ'&&persistedDronePreset.option&&persistedDronePreset.chainField==='BQ'&&persistedDronePreset.hasB&&persistedDronePreset.bToggle&&!persistedDronePreset.unavailableB&&persistedDronePreset.selectValue===''&&persistedDronePreset.placeholder==='-- CHAIN --'&&persistedDronePreset.synthPreset==='Broken Circuit'&&persistedDronePreset.prstValue==='Broken Circuit'&&persistedDronePreset.prstOptions.length===24)break;
+   if(persistedDronePreset.order==='BQ'&&persistedDronePreset.option&&persistedDronePreset.chainField==='BQ'&&persistedDronePreset.hasB&&persistedDronePreset.bToggle&&!persistedDronePreset.unavailableB&&persistedDronePreset.selectValue===''&&persistedDronePreset.placeholder==='-- CHAIN --'&&persistedDronePreset.synthPreset==='Broken Circuit'&&persistedDronePreset.prstValue==='Broken Circuit'&&persistedDronePreset.prstOptions.length===25)break;
    await delay(50);
   }
   assert.equal(persistedDronePreset.order,'BQ','reload keeps recalled user chain order in native drone state');
@@ -1730,11 +1879,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(persistedDronePreset.prstValue,'Broken Circuit','reloaded PRST selector shows the remembered factory preset');
   assert.equal(persistedDronePreset.prstDisabled,false,'reloaded PRST selector stays enabled');
   assert.equal(persistedDronePreset.prstPlaceholder.value,'');assert.equal(persistedDronePreset.prstPlaceholder.text,'-- PRESET --');assert(!persistedDronePreset.prstPlaceholder.disabled,'reloaded PRST keeps its placeholder');
-  assert.equal(persistedDronePreset.prstOptions.length,24,'reloaded PRST lists placeholder plus every factory preset');
+  assert.equal(persistedDronePreset.prstOptions.length,25,'reloaded PRST lists placeholder, every analog factory preset and populated User/Other');
   assert(persistedDronePreset.prstOptions.some(o=>o.value==='Broken Circuit'&&!o.disabled),'reloaded PRST exposes the recalled factory preset');
+  assert(persistedDronePreset.prstOptions.some(o=>o.value===droneChainSmoke.userPresetName&&!o.disabled),'reloaded PRST exposes the saved user preset under User/Other');
   const persistedUserSynth=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const list=await AionNative.request({operation:'drone',action:'userPresetList'});return {snapshot:s.droneUserPresets||[],presets:list.presets||[],revision:s.droneUserPresetRevision};})()`);
   assert(persistedUserSynth.snapshot.some(p=>Number(p.id)===droneChainSmoke.userPresetId&&p.name===droneChainSmoke.userPresetName),'reload keeps saved user synth preset ID/name in the snapshot');
-  assert(persistedUserSynth.presets.some(p=>Number(p.id)===droneChainSmoke.userPresetId&&p.name===droneChainSmoke.userPresetName&&p.params&&Object.keys(p.params).length===26),'reload keeps saved user synth preset params in the native library');
+  assert(persistedUserSynth.presets.some(p=>Number(p.id)===droneChainSmoke.userPresetId&&p.name===droneChainSmoke.userPresetName&&p.params&&Object.keys(p.params).length===38&&Number(p.model)===0),'reload keeps saved model-aware user synth preset params in the native library');
   const cleaned=await evaluate(`(async()=>{const t=${JSON.stringify({presetId:droneChainSmoke.presetId,originalLoopChain:droneChainSmoke.originalLoopChain,originalDrone0Chain:droneChainSmoke.originalDrone0Chain})};const s=await AionNative.request({operation:'snapshot'});const a=await AionNative.request({operation:'mixer',action:'deleteChainPreset',presetId:t.presetId,generation:s.generation});const b=t.originalDrone0Chain?await AionNative.request({operation:'drone',action:'chainSet',id:0,order:t.originalDrone0Chain}):await AionNative.request({operation:'drone',action:'chainReset',id:0});const c=await AionNative.request({operation:'signalChain',action:'set',track:19,order:t.originalLoopChain,generation:s.generation,expiresAt:Date.now()+3000});return {a:a.ok,b:b.ok,c:c.ok};})()`);
   assert(cleaned.a&&cleaned.b&&cleaned.c,'smoke drone preset fixture cleaned up');
   await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset]');s.value='';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);

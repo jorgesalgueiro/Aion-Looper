@@ -2215,7 +2215,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(event.target?.closest?.('input,select,button,textarea,a,label,canvas'))return;
                 droneUi.togglePlay(id);
             });
-            return {id,root,header,strong:root.querySelector('strong'),name:root.querySelector('.loop-header span:not(.live-state-text)'),state:root.querySelector('.live-state-text')};
+            const preset=root.querySelector('[data-live-drone-preset]');
+            if(preset)preset.addEventListener('change',event=>{
+                droneUi.handlePresetSelect(id,event.target);
+            });
+            return {id,root,header,strong:root.querySelector('strong'),name:root.querySelector('.loop-header span:not(.live-state-text)'),state:root.querySelector('.live-state-text'),preset,controlsHost:root.querySelector('[data-live-drone-controls]'),modelLabel:root.querySelector('[data-live-drone-model]'),controlsModel:null,controlInputs:new Map()};
         }
         function syncLiveDroneCards(s){
             const container=document.getElementById('live-drones-container');
@@ -2248,6 +2252,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 entry.strong.style.color=info.color;
                 entry.name.style.color=info.color;
                 entry.name.textContent=d.name||`Drone ${liveDroneId(d)+1}`;
+                if(typeof droneUi.refreshLiveCard==='function')droneUi.refreshLiveCard(d,entry,s);
                 droneUi.renderLinks(d,entry.root);
             }
         }
@@ -3040,7 +3045,151 @@ body.aion-manual-page-open #native-manual-page{display:block}
             };
             // The reference GET selector copies the chosen drone into this one.
             const copyRequest = (source, destination) => ({ action: 'copy', id: source, target: destination });
-            return { waveNames, waveLabels, noiseNames, noiseLabels, filterNames, filterLabels, rhythmNames, scaleNames, clamp, noteName, stepPitch, dragValue, fxTarget, fxEnabled, fxToggle, copyRequest, stateInfo };
+            // One shared model catalog for the main rack MODEL dropdown and the
+            // compact LIVE panel. Only real existing DroneParam controls are
+            // exposed; the model switch never invents a second DSP path.
+            const modelNames = ['Analog', 'Kick', 'Snare', 'Metal', 'Texture'];
+            const normalizeModel = value => {
+                if (typeof value === 'string') {
+                    const text = value.trim().toLowerCase();
+                    const direct = modelNames.findIndex(name => name.toLowerCase() === text);
+                    if (direct >= 0) return direct;
+                    const alias = { noise: 2, metallic: 3, modal: 3, graintable: 4, grain: 4, wavetable: 4 }[text];
+                    if (alias !== undefined) return alias;
+                    if (!text) return 0;
+                }
+                const number = Number(value);
+                return Number.isInteger(number) && number >= 0 && number < modelNames.length ? number : 0;
+            };
+            const rangeControl = (key, label, min, max, step) => ({ type: 'range', key, label, min, max, step });
+            const selectControl = (key, label, names, labels) => ({ type: 'select', key, label, names, labels });
+            const noiseSelect = () => selectControl('noiseType', 'Noise', noiseNames, noiseLabels);
+            const modelGroups = modelId => {
+                const model = normalizeModel(modelId);
+                if (model === 1) return [
+                    { title: 'LEVEL', controls: [
+                        rangeControl('volume', 'Level', 0, 2, 0.01),
+                        rangeControl('pan', 'Pan', -1, 1, 0.1),
+                        rangeControl('drive', 'Drive', 0, 100, 1)
+                    ] },
+                    { title: 'KICK BODY', controls: [
+                        rangeControl('strike', 'Strike', 0, 1, 0.01),
+                        rangeControl('pitchAmount', 'Pitch', 0, 48, 1),
+                        rangeControl('pitchDecay', 'P.Decay', 0.001, 2, 0.001),
+                        rangeControl('ampDecay', 'AmpDecay', 0.005, 5, 0.005)
+                    ] },
+                    { title: 'TONE / MOTION', controls: [
+                        rangeControl('tone', 'Tone', 0, 1, 0.01),
+                        rangeControl('brightness', 'Bright', 0, 1, 0.01),
+                        rangeControl('variation', 'Var', 0, 1, 0.01)
+                    ] }
+                ];
+                if (model === 2) return [
+                    { title: 'LEVEL', controls: [
+                        rangeControl('volume', 'Level', 0, 2, 0.01),
+                        rangeControl('pan', 'Pan', -1, 1, 0.1),
+                        rangeControl('drive', 'Drive', 0, 100, 1)
+                    ] },
+                    { title: 'SNARE BODY', controls: [
+                        rangeControl('strike', 'Strike', 0, 1, 0.01),
+                        rangeControl('pitchAmount', 'Pitch', 0, 48, 1),
+                        rangeControl('pitchDecay', 'P.Decay', 0.001, 2, 0.001),
+                        rangeControl('ampDecay', 'AmpDecay', 0.005, 5, 0.005),
+                        rangeControl('modal', 'Body', 0, 1, 0.01)
+                    ] },
+                    { title: 'NOISE', controls: [
+                        noiseSelect(),
+                        rangeControl('noiseMix', 'Noise Mix', 0, 1, 0.01)
+                    ] },
+                    { title: 'TONE / MOTION', controls: [
+                        rangeControl('tone', 'Tone', 0, 1, 0.01),
+                        rangeControl('brightness', 'Bright', 0, 1, 0.01),
+                        rangeControl('variation', 'Var', 0, 1, 0.01)
+                    ] }
+                ];
+                if (model === 3) return [
+                    { title: 'LEVEL', controls: [
+                        rangeControl('volume', 'Level', 0, 2, 0.01),
+                        rangeControl('pan', 'Pan', -1, 1, 0.1),
+                        rangeControl('drive', 'Drive', 0, 100, 1)
+                    ] },
+                    { title: 'STRUCK METAL', controls: [
+                        rangeControl('strike', 'Strike', 0, 1, 0.01),
+                        rangeControl('pitchAmount', 'Pitch', 0, 48, 1),
+                        rangeControl('pitchDecay', 'P.Decay', 0.001, 2, 0.001),
+                        rangeControl('ampDecay', 'AmpDecay', 0.005, 5, 0.005),
+                        rangeControl('modal', 'Body', 0, 1, 0.01)
+                    ] },
+                    { title: 'TONE / MOTION', controls: [
+                        rangeControl('tone', 'Tone', 0, 1, 0.01),
+                        rangeControl('brightness', 'Bright', 0, 1, 0.01),
+                        rangeControl('variation', 'Var', 0, 1, 0.01)
+                    ] }
+                ];
+                if (model === 4) return [
+                    { title: 'LEVEL', controls: [
+                        rangeControl('volume', 'Level', 0, 2, 0.01),
+                        rangeControl('pan', 'Pan', -1, 1, 0.1),
+                        rangeControl('drive', 'Drive', 0, 100, 1)
+                    ] },
+                    { title: 'TEXTURE', controls: [
+                        rangeControl('textureMorph', 'Morph', 0, 1, 0.01),
+                        rangeControl('textureMotion', 'Motion', 0, 1, 0.01),
+                        rangeControl('textureGrain', 'Grain', 0, 1, 0.01)
+                    ] },
+                    { title: 'TONE', controls: [
+                        rangeControl('tone', 'Tone', 0, 1, 0.01),
+                        rangeControl('brightness', 'Bright', 0, 1, 0.01),
+                        rangeControl('variation', 'Var', 0, 1, 0.01)
+                    ] },
+                    { title: 'ADSR', controls: [
+                        rangeControl('attack', 'Attack', 0.001, 2, 0.001),
+                        rangeControl('decay', 'Decay', 0.001, 5, 0.001),
+                        rangeControl('sustain', 'Sustain', 0, 1, 0.01),
+                        rangeControl('release', 'Release', 0.001, 5, 0.001)
+                    ] }
+                ];
+                return [];
+            };
+            const modelPanelKeys = modelId => {
+                const model = normalizeModel(modelId);
+                if (model === 0) return [
+                    'osc1Type', 'osc2Type', 'subType', 'volume', 'pan', 'detune', 'unison', 'subMix', 'fmAmt',
+                    'filterType', 'drive', 'cutoff', 'res', 'envMod', 'punch',
+                    'lfoRate', 'lfoDepth', 'vibratoRate', 'vibratoDepth', 'glide',
+                    'noiseType', 'noiseMix', 'attack', 'decay', 'sustain', 'release'
+                ];
+                return modelGroups(model).flatMap(group => group.controls.map(control => control.key));
+            };
+            const liveControls = modelId => {
+                const model = normalizeModel(modelId);
+                if (model === 1) return [
+                    rangeControl('strike', 'Strike', 0, 1, 0.01),
+                    rangeControl('pitchAmount', 'Pitch', 0, 48, 1),
+                    rangeControl('ampDecay', 'Decay', 0.005, 5, 0.005)
+                ];
+                if (model === 2) return [
+                    rangeControl('strike', 'Strike', 0, 1, 0.01),
+                    rangeControl('tone', 'Tone', 0, 1, 0.01),
+                    rangeControl('ampDecay', 'Decay', 0.005, 5, 0.005)
+                ];
+                if (model === 3) return [
+                    rangeControl('strike', 'Strike', 0, 1, 0.01),
+                    rangeControl('modal', 'Body', 0, 1, 0.01),
+                    rangeControl('ampDecay', 'Decay', 0.005, 5, 0.005)
+                ];
+                if (model === 4) return [
+                    rangeControl('textureMorph', 'Morph', 0, 1, 0.01),
+                    rangeControl('textureMotion', 'Motion', 0, 1, 0.01),
+                    rangeControl('textureGrain', 'Grain', 0, 1, 0.01)
+                ];
+                return [
+                    rangeControl('cutoff', 'Cutoff', 20, 20000, 10),
+                    rangeControl('res', 'Res', 0, 30, 1),
+                    rangeControl('drive', 'Drive', 0, 100, 1)
+                ];
+            };
+            return { waveNames, waveLabels, noiseNames, noiseLabels, filterNames, filterLabels, rhythmNames, scaleNames, modelNames, clamp, noteName, stepPitch, dragValue, fxTarget, fxEnabled, fxToggle, copyRequest, stateInfo, normalizeModel, modelGroups, modelPanelKeys, liveControls };
         }
         // DRONE_UI_MODEL_END
         function createDroneUi() {
@@ -3051,9 +3200,26 @@ body.aion-manual-page-open #native-manual-page{display:block}
             const escapeAttr = value => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             const format = value => Number.isFinite(Number(value)) ? String(Math.round(Number(value) * 1000) / 1000) : '0';
             const current = id => snapshot?.drones?.[id];
-            const send = request => rpc({ operation: 'drone', ...request })
-                .then(reply => { if (!reply.ok) throw Error(reply.error || 'Drone command failed'); return reply; })
-                .catch(e => notify(e.message));
+            // Transport, mixer, step/copy and FX-unrelated drone commands are
+            // immediate: they must never wait behind a slow preset RPC. Model and
+            // sound-preset edits stay serialized through enqueueSynthPresetWork.
+            const send = request => {
+                const generation = snapshot?.generation;
+                const run = async () => {
+                    const payload = typeof request === 'function' ? request() : request;
+                    const reply = await rpc({ operation: 'drone', ...payload });
+                    if (!reply?.ok) throw Error(reply?.error || 'Drone command failed');
+                    if (payload && Number.isInteger(payload.id)
+                        && Number.isSafeInteger(Number(reply.paramRevision)) && Number(reply.paramRevision) >= 0)
+                        noteParamRevision(payload.id, generation, Number(reply.paramRevision));
+                    return reply;
+                };
+                return run().catch(error => {
+                    const failure = String(error?.message ?? error);
+                    notify(failure);
+                    return { ok: false, error: failure };
+                });
+            };
             const togglePlay = id => send({ action: 'toggle', id });
             const setVolume = (id, value) => send({ action: 'param', id, key: 'volume', value });
             const toggleMute = id => {
@@ -3069,7 +3235,8 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     notify(failure);
                     return Promise.resolve({ ok: false, error: failure });
                 }
-                return send({ action: 'solo', id, generation: snapshot.generation, expiresAt: Date.now() + 3000 });
+                // Stamp expiry when the request actually dispatches.
+                return send(() => ({ action: 'solo', id, generation: snapshot.generation, expiresAt: Date.now() + 3000 }));
             };
             // Drone targets provision the SAME regular panels as loop/input FX.
             const droneFxByLetter = window.AionTrackFx.index(window.AionTrackFx.trackSupportedLetters);
@@ -3158,61 +3325,118 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 const value=current(id)?.synthPreset;
                 return typeof value==='string'?value:'';
             };
-            const droneSynthPresetCatalog=source=>{
-                const entries=[],seen=new Set();
+            const droneSynthPresetCatalog=(source,options={})=>{
+                const entries=[],factoryNames=new Set(),usedValues=new Set();
+                const filterModel=options&&options.model!==undefined&&options.model!==null
+                    ?model.normalizeModel(options.model):null;
                 const list=Array.isArray(source?.dronePresets)?source.dronePresets:[];
                 for(const preset of list){
-                    if(!preset||typeof preset.name!=='string'||!preset.name||seen.has(preset.name))continue;
+                    if(!preset||typeof preset.name!=='string'||!preset.name||factoryNames.has(preset.name))continue;
                     if(!preset.params||typeof preset.params!=='object'||Array.isArray(preset.params))continue;
-                    seen.add(preset.name);
+                    factoryNames.add(preset.name);usedValues.add(preset.name);
+                    const modelId=model.normalizeModel(preset.model!==undefined?preset.model:preset.params.model);
+                    if(filterModel!==null&&modelId!==filterModel)continue;
+                    const group=typeof preset.group==='string'&&preset.group?preset.group:model.modelNames[modelId];
                     const available=preset.available!==false;
                     const reason=typeof preset.reason==='string'?preset.reason:'';
-                    entries.push({value:preset.name,name:preset.name,group:typeof preset.group==='string'?preset.group:'',
-                        available,label:preset.name,
-                        title:available?(typeof preset.group==='string'&&preset.group?`${preset.group} factory preset`:'Factory drone preset'):
+                    entries.push({kind:'factory',value:preset.name,name:preset.name,group,
+                        model:modelId,modelName:model.modelNames[modelId],available,label:preset.name,
+                        title:available?(group?`${group} factory preset`:'Factory drone preset'):
                             `Unavailable: ${reason||'unsupported parameters'}`});
+                }
+                const users=Array.isArray(source?.droneUserPresets)?source.droneUserPresets:[];
+                const seenIds=new Set(),seenUserNames=new Set();
+                for(const preset of users){
+                    if(!preset||!Number.isInteger(preset.id)||preset.id<1||preset.id>0xfffffffe
+                        ||seenIds.has(preset.id))continue;
+                    const name=typeof preset.name==='string'?preset.name:'';
+                    if(!name||seenUserNames.has(name))continue;
+                    seenIds.add(preset.id);seenUserNames.add(name);
+                    const modelId=model.normalizeModel(preset.model!==undefined?preset.model:preset.params?.model);
+                    if(filterModel!==null&&modelId!==filterModel)continue;
+                    // A loaded legacy user preset may share a factory name. Keep
+                    // both entries; disambiguate only the colliding user value.
+                    let value=name;
+                    if(factoryNames.has(name)||usedValues.has(value))value=`user:${preset.id}`;
+                    while(usedValues.has(value))value+=':';
+                    usedValues.add(value);
+                    entries.push({kind:'user',id:preset.id,value,name,group:'User/Other',
+                        model:modelId,modelName:model.modelNames[modelId],available:true,label:name,
+                        title:`${model.modelNames[modelId]} user synth preset`});
                 }
                 return entries;
             };
-            const syncDroneSynthPresetOptions=(select,entries,selected,catalogPart)=>{
+            const syncDroneSynthPresetOptions=(select,entries,selected,catalogPart,selectedModel)=>{
                 const saved=typeof selected==='string'?selected:'';
-                const known=entries.some(entry=>entry.value===saved);
-                const unknown=saved&&!known?saved:'';
-                const key=(catalogPart??JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title,entry.available])))+(unknown?'|'+unknown:'');
+                const candidates=saved?entries.filter(entry=>entry.value===saved||entry.name===saved):[];
+                let match=candidates[0]??null;
+                if(candidates.length>1&&selectedModel!==undefined&&selectedModel!==null){
+                    const currentModel=model.normalizeModel(selectedModel);
+                    match=candidates.find(entry=>entry.model===currentModel)??match;
+                }
+                const unknown=saved&&!match?saved:'';
+                const key=(catalogPart??JSON.stringify(entries.map(entry=>
+                    [entry.kind??'factory',entry.id??'',entry.value,entry.label,entry.group,entry.model,entry.title,entry.available])))
+                    +(unknown?'|'+unknown:'');
                 if(select.dataset.catalogKey!==key){
                     select.dataset.catalogKey=key;
                     const placeholder=document.createElement('option');
                     placeholder.value='';placeholder.textContent='-- PRESET --';
-                    select.replaceChildren(placeholder);
+                    const nodes=[placeholder],groups=new Map();
                     for(const entry of entries){
                         const option=document.createElement('option');
                         option.value=entry.value;option.textContent=entry.label;
                         option.title=entry.title;option.disabled=!entry.available;
-                        select.append(option);
+                        option.dataset.presetKind=entry.kind??'factory';
+                        option.dataset.presetName=entry.name??entry.label??'';
+                        option.dataset.presetModel=String(entry.model??'');
+                        if(entry.group){
+                            let group=groups.get(entry.group);
+                            if(!group){
+                                group=document.createElement('optgroup');
+                                group.label=entry.group;
+                                groups.set(entry.group,group);
+                                nodes.push(group);
+                            }
+                            group.append(option);
+                        }else nodes.push(option);
                     }
                     if(unknown){
                         const option=document.createElement('option');
                         option.value=unknown;option.textContent='[SAVED] '+unknown;
-                        option.title='Saved preset name is not in this factory catalog; choose a factory preset';
+                        option.title='Saved preset name is not in this catalog; choose a listed preset';
                         option.disabled=true;
-                        select.append(option);
+                        nodes.push(option);
                     }
+                    select.replaceChildren(...nodes);
                 }
                 select.disabled=entries.length===0;
                 const title=entries.length
-                    ?'Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)'
-                    :'Factory drone synth presets are unavailable in this snapshot';
+                    ?'Recall a drone synth preset (synth parameters only; notes, chain and transport stay)'
+                    :'Drone synth presets are unavailable in this snapshot';
                 if(select.title!==title)select.title=title;
                 if(document.activeElement!==select){
-                    if(saved&&(known||unknown))select.value=saved;
+                    if(match)select.value=match.value;
+                    else if(unknown)select.value=unknown;
                     else select.value='';
                 }
                 return true;
+            };
+            const restoreDroneSynthPresetSelection=(id,select)=>{
+                const saved=currentPresetName(id);
+                if(!saved){select.value='';return;}
+                const options=Array.from(select.options||[]);
+                const candidates=options.filter(option=>option?.dataset?.presetName===saved||option?.value===saved);
+                const currentModel=model.normalizeModel(current(id)?.params?.model);
+                const match=(candidates.length>1?candidates.find(option=>Number(option.dataset?.presetModel)===currentModel):null)
+                    ||candidates[0]||options.find(option=>option?.value===saved);
+                select.value=match?match.value:saved;
             };
             const applyDroneSynthPreset=(id,value)=>{
                 const choice=droneSynthPresetCatalog(snapshot).find(entry=>entry.value===value);
                 if(!choice){const error='Unknown factory drone preset';notify(error);return Promise.resolve({ok:false,error});}
                 if(!choice.available){notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
+                if(choice.kind==='user')return applyDroneUserSynthPreset(id,choice.id);
                 const generation=snapshot?.generation;
                 return enqueueSynthPresetWork(async()=>{
                     if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
@@ -3248,6 +3472,17 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     return reply;
                 });
             };
+            const setDroneModel=(id,value)=>{
+                const generation=snapshot?.generation;
+                return enqueueSynthPresetWork(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const reply=await rpc({ operation:'drone', action:'param', id, key:'model', value });
+                    if(!reply?.ok)throw Error(reply?.error||'Drone model rejected');
+                    if(Number.isSafeInteger(Number(reply.paramRevision))&&Number(reply.paramRevision)>=0)
+                        noteParamRevision(id,generation,Number(reply.paramRevision));
+                    return reply;
+                });
+            };
             const noteUserPresetRevision=(generation,revision)=>{
                 if(!Number.isSafeInteger(revision)||revision<0)return false;
                 if(userPresetRevisionState.generation===generation
@@ -3274,7 +3509,8 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     const name=typeof preset.name==='string'?preset.name:'';
                     if(!name||seenNames.has(name))continue;
                     seenIds.add(preset.id);seenNames.add(name);
-                    entries.push({id:preset.id,value:String(preset.id),name,label:name});
+                    const modelId=model.normalizeModel(preset.model!==undefined?preset.model:preset.params?.model);
+                    entries.push({id:preset.id,value:String(preset.id),name,label:name,model:modelId,modelName:model.modelNames[modelId]});
                 }
                 return entries;
             };
@@ -3332,6 +3568,29 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     return reply;
                 });
             };
+            const renameDroneUserSynthPreset=(presetId,name)=>{
+                if(!Number.isSafeInteger(presetId)||presetId<1){
+                    const error='Unknown user drone preset';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                const generation=snapshot?.generation;
+                return enqueueSynthPresetWork(async()=>{
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const expectedLibrary=currentUserPresetRevision();
+                    if(!Number.isSafeInteger(expectedLibrary)||expectedLibrary<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    if(!alive||snapshot?.generation!==generation)throw Error('Drone session changed; retry the edit');
+                    const request={operation:'drone',action:'userPresetRename',presetId,name,
+                        expectedLibraryRevision:expectedLibrary,
+                        generation,expiresAt:Date.now()+3000};
+                    const reply=await rpc(request);
+                    if(!reply?.ok)throw Error(reply?.error||'Drone user preset rename rejected');
+                    if(!Number.isSafeInteger(Number(reply.libraryRevision))||Number(reply.libraryRevision)<0)
+                        throw Error('User preset revision unavailable; refresh state');
+                    noteUserPresetRevision(generation,Number(reply.libraryRevision));
+                    return reply;
+                });
+            };
             const promptSaveDroneSynthPreset=id=>{
                 const proposed=String(current(id)?.name||'User Drone');
                 const entered=window.prompt('Save Drone Preset\nEnter a name for the current synth parameters:',proposed);
@@ -3360,6 +3619,52 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 }
                 return applyDroneUserSynthPreset(id,choice.id);
             };
+            const promptRenameDroneSynthPreset=id=>{
+                const catalog=droneUserPresetCatalog(snapshot);
+                if(!catalog.length){
+                    const error='No saved user drone presets';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                const currentName=currentPresetName(id);
+                let chosen=catalog.find(entry=>entry.name===currentName);
+                if(!chosen&&catalog.length===1)chosen=catalog[0];
+                if(!chosen){
+                    const listText=catalog.map(entry=>`${entry.id}: ${entry.name}`).join('; ');
+                    const entered=window.prompt(`Rename Drone Preset\nSaved: ${listText}\nEnter the saved preset name:`,currentName);
+                    if(entered===null)return Promise.resolve({ok:false,cancelled:true});
+                    chosen=catalog.find(entry=>entry.name===entered);
+                    if(!chosen){
+                        const error='Unknown user drone preset';notify(error);
+                        return Promise.resolve({ok:false,error});
+                    }
+                }
+                const entered=window.prompt('Rename Drone Preset\nEnter a new name for this saved synth preset:',chosen.name);
+                if(entered===null)return Promise.resolve({ok:false,cancelled:true});
+                if(!String(entered).trim()){
+                    const error='Enter a drone preset name';notify(error);
+                    return Promise.resolve({ok:false,error});
+                }
+                return renameDroneUserSynthPreset(chosen.id,String(entered));
+            };
+            const selectPresetOption=(id,select)=>{
+                const value=select.value;
+                if(!value){
+                    if(currentPresetName(id)){
+                        const result=clearDroneSynthPreset(id);
+                        result.then(reply=>{
+                            if(!reply?.ok&&select.value==='')restoreDroneSynthPresetSelection(id,select);
+                        });
+                        return result;
+                    }
+                    select.value='';
+                    return Promise.resolve({ok:true});
+                }
+                const result=applyDroneSynthPreset(id,value);
+                result.then(reply=>{
+                    if(!reply?.ok&&select.value===value)restoreDroneSynthPresetSelection(id,select);
+                });
+                return result;
+            };
             const droneFxTarget=(id,meta,mount)=>droneFx.target(id,meta,mount);
             const renderDroneFx=d=>droneFx.renderPanels(d.id,d,{
                 name:d.name||`Drone ${d.id+1}`,
@@ -3381,6 +3686,15 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 `<div class="control-group"><label>${label} <span data-drone-value="${key}">${format(value)}</span></label><input type="range" data-drone-param="${key}" min="${minimum}" max="${maximum}" step="${step}" value="${value}" aria-label="${label}"></div>`;
             const select = (key, label, names, labels, value) =>
                 `<label>${label} <select data-drone-select="${key}" aria-label="${label}">${names.map((name, i) => `<option value="${name}" ${i === Number(value) ? 'selected' : ''}>${labels ? labels[i] : name}</option>`).join('')}</select></label>`;
+            const modelControl = (control, p) => control.type === 'select'
+                ? select(control.key, control.label, control.names, control.labels, Number(p[control.key]))
+                : slider(control.key, control.label, control.min, control.max, control.step, p[control.key]);
+            const modelPanelHtml = (modelId, p, activeModel) => {
+                const groups = model.modelGroups(modelId);
+                if (!groups.length) return '';
+                const style = activeModel === modelId ? '' : ' style="display:none;" hidden';
+                return `<div class="drone-grid" data-drone-panel="${modelId}"${style}>${groups.map(group => `<div class="knob-group"><h5>${group.title}</h5>${group.controls.map(control => modelControl(control, p)).join('')}</div>`).join('')}</div>`;
+            };
             const stepHtml = (d, index) => {
                 const gate = Number(d.gates[index]) > 0.5, value = model.clamp(d.steps[index], 0, 1), velocity = model.clamp(d.vels[index], 0, 1);
                 return `<div class="drone-step ${gate ? '' : 'muted'}" data-drone-step="${index}" tabindex="0" title="Step ${index + 1}: ${model.noteName(model.stepPitch(value))} | Drag ↕ note · Drag ↔ volume · Click gate | Shift+Wheel note · Ctrl+Wheel volume · Dbl-click reset">
@@ -3390,6 +3704,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             };
             const cardHtml = d => {
                 const p = d.params;
+                const activeModel = model.normalizeModel(p.model);
                 const info = model.stateInfo(d.state);
                 const rateOptions = [[1, '1/1'], [2, '1/2'], [3, '1/3 (T)'], [4, '1/4'], [6, '1/6 (T)'], [8, '1/8'], [12, '1/12 (T)'], [16, '1/16'], [24, '1/24 (T)'], [32, '1/32']];
                 const chain = d.chain || {};
@@ -3412,6 +3727,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                             <button type="button" class="std-btn small" data-drone-export style="width:40px;height:20px;padding:0;" title="Save Dry/Wet WAV (wet at the chosen file, dry beside it as .dry.wav)">WAV</button>
                             <button type="button" class="std-btn small" data-drone-preset-save style="width:40px;height:20px;padding:0;" title="Save current drone synth parameters as a named user preset">SAVE</button>
                             <button type="button" class="std-btn small" data-drone-preset-load style="width:40px;height:20px;padding:0;" title="Load a saved user drone synth preset by name">LOAD</button>
+                            <button type="button" class="std-btn small" data-drone-preset-rename style="width:52px;height:20px;padding:0;" title="Rename the current saved user drone synth preset">RENAME</button>
                             <select data-drone-copy style="width:50px;height:20px;font-size:9px;background:#000;color:#ff0;border:1px solid #333;margin-left:2px;" aria-label="Complete copy from another drone"><option value="">&#8592; GET</option>${copyOptions}</select>
                             ${unavailable('MIDI', 'MIDI learn', 'style="width:35px;height:20px;margin-left:5px;"')}
                             ${unavailable('REC', 'Drone recording', 'style="width:35px;height:20px;"')}
@@ -3432,7 +3748,12 @@ body.aion-manual-page-open #native-manual-page{display:block}
                             <button type="button" class="std-btn btn-red small" style="width:35px;height:20px;padding:0;" data-drone-clear>CLR</button>
                         </div>
                     </div>
-                    <div class="drone-grid">
+                    <div class="drone-model-row" style="display:flex;align-items:center;gap:6px;padding:4px 8px;background:#000500;border-bottom:1px solid #222;flex-wrap:wrap;">
+                        <span style="font-size:9px;color:#888;font-weight:bold;">MODEL:</span>
+                        <select data-drone-select="model" style="height:20px;font-size:9px;background:#000;color:#0ff;border:1px solid #333;" title="Select the drone synthesis model" aria-label="Drone Model">${model.modelNames.map((name, i) => `<option value="${i}" ${activeModel === i ? 'selected' : ''}>${name}</option>`).join('')}</select>
+                        <span data-drone-model-label style="font-size:9px;color:#0ff;">${model.modelNames[activeModel]}</span>
+                    </div>
+                    <div class="drone-grid" data-drone-panel="0"${activeModel === 0 ? '' : ' style="display:none;" hidden'}>
                         <div class="knob-group"><h5>OSC MIX</h5>
                             ${select('osc1Type', 'Osc 1', model.waveNames, model.waveLabels, d.params.osc1Type)}
                             ${select('osc2Type', 'Osc 2', model.waveNames, model.waveLabels, d.params.osc2Type)}
@@ -3468,6 +3789,10 @@ body.aion-manual-page-open #native-manual-page{display:block}
                             ${slider('release', 'Release', 0.001, 5, 0.001, p.release)}
                         </div>
                     </div>
+                    ${modelPanelHtml(1, p, activeModel)}
+                    ${modelPanelHtml(2, p, activeModel)}
+                    ${modelPanelHtml(3, p, activeModel)}
+                    ${modelPanelHtml(4, p, activeModel)}
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
                         <button type="button" data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Go to FX Controls">FX CHAIN:</button>
@@ -3502,16 +3827,22 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     input.addEventListener('input', () => {
                         const target = current(id); const key = input.dataset.droneParam;
                         if (target) target.params[key] = Number(input.value);
-                        const out = root.querySelector(`[data-drone-value="${key}"]`); if (out) out.textContent = format(input.value);
+                        const out = input.parentElement?.querySelector(`[data-drone-value="${key}"]`)
+                            || root.querySelector(`[data-drone-value="${key}"]`);
+                        if (out) out.textContent = format(input.value);
                         send({ action: 'param', id, key, value: Number(input.value) });
                     });
                 });
                 root.querySelectorAll('[data-drone-select]').forEach(control => {
                     control.addEventListener('change', () => {
                         const key = control.dataset.droneSelect;
-                        const enumKey = ['osc1Type', 'osc2Type', 'subType', 'noiseType', 'filterType'].includes(key);
+                        const enumKey = ['osc1Type', 'osc2Type', 'subType', 'noiseType', 'filterType', 'model'].includes(key);
                         const value = enumKey ? control.selectedIndex : (['rate', 'scale', 'stepsCount'].includes(key) ? Number(control.value) : control.value);
-                        send({ action: 'param', id, key, value });
+                        if (key === 'model') {
+                            // Keep a fast model choice ordered behind any pending
+                            // preset recall so the final UI action wins.
+                            setDroneModel(id, value);
+                        } else send({ action: 'param', id, key, value });
                     });
                 });
                 root.querySelector('[data-drone-generate]').addEventListener('click', () => send({ action: 'generate', id, rhythm: root.querySelector('[data-drone-rhythm]').value }));
@@ -3539,27 +3870,17 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 });
                 const preset = root.querySelector('[data-drone-preset]');
                 preset.addEventListener('change', event => {
-                    const select = event.target;
-                    const value = select.value;
-                    if (!value) {
-                        if (currentPresetName(id)) {
-                            const result = clearDroneSynthPreset(id);
-                            result.then(reply => {
-                                if (!reply?.ok && select.value === '') select.value = currentPresetName(id);
-                            });
-                        } else select.value = '';
-                        return;
-                    }
-                    const result = applyDroneSynthPreset(id, value);
-                    result.then(reply => {
-                        if (!reply?.ok && select.value === value) select.value = currentPresetName(id);
-                    });
+                    selectPresetOption(id, event.target);
                 });
                 root.querySelector('[data-drone-preset-save]').addEventListener('click', () => {
                     promptSaveDroneSynthPreset(id);
                 });
                 root.querySelector('[data-drone-preset-load]').addEventListener('click', () => {
                     promptLoadDroneSynthPreset(id);
+                });
+                const rename = root.querySelector('[data-drone-preset-rename]');
+                if (rename) rename.addEventListener('click', () => {
+                    promptRenameDroneSynthPreset(id);
                 });
                 const steps = root.querySelector('[data-drone-steps]');
                 const drag = { active: null };
@@ -3669,8 +3990,10 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(typeof userPresetRevision==='number'&&Number.isSafeInteger(userPresetRevision)&&userPresetRevision>=0)
                     noteUserPresetRevision(snapshot?.generation,userPresetRevision);
                 const presetCatalog = droneChainPresetCatalog(snapshot);
-                const synthPresetCatalog = droneSynthPresetCatalog(snapshot);
-                const synthPresetCatalogKey = JSON.stringify(synthPresetCatalog.map(entry=>[entry.value,entry.label,entry.title,entry.available]));
+                const synthPresetCatalogAll = droneSynthPresetCatalog(snapshot);
+                const synthPresetCatalogByModel = [0,1,2,3,4].map(m => synthPresetCatalogAll.filter(entry => entry.model === m));
+                const synthPresetCatalogKeys = synthPresetCatalogByModel.map(entries =>
+                    JSON.stringify(entries.map(entry => [entry.kind??'factory',entry.id??'',entry.value,entry.label,entry.group,entry.model,entry.title,entry.available])));
                 list.forEach((d, i) => {
                     const entry = entries[i]; if (!entry || entry.id !== d.id) return;
                     const snapshotRevision=snapshot?.droneParamRevisions?.[d.id];
@@ -3679,6 +4002,15 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     entry.root.dataset.droneUserPresetRevision=typeof userPresetRevision==='number'?String(userPresetRevision):'';
                     const p = d.params;
                     if (document.activeElement !== entry.name) entry.name.value = d.name;
+                    const activeModel = model.normalizeModel(p.model);
+                    entry.root.dataset.droneModel = String(activeModel);
+                    entry.root.querySelectorAll('[data-drone-panel]').forEach(panel => {
+                        const active = Number(panel.dataset.dronePanel) === activeModel;
+                        panel.hidden = !active;
+                        panel.style.display = active ? '' : 'none';
+                    });
+                    const modelLabel = entry.root.querySelector('[data-drone-model-label]');
+                    if (modelLabel) modelLabel.textContent = model.modelNames[activeModel];
                     const info = model.stateInfo(d.state);
                     entry.state.textContent = info.label;
                     entry.state.style.color = info.color;
@@ -3690,12 +4022,18 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     entry.root.style.boxShadow = info.state === 'playing' ? `0 0 4px ${info.color}` : 'none';
                     entry.root.querySelectorAll('[data-drone-param]').forEach(input => {
                         const key = input.dataset.droneParam;
-                        if (document.activeElement !== input) { input.value = p[key]; const out = entry.root.querySelector(`[data-drone-value="${key}"]`); if (out) out.textContent = format(p[key]); }
+                        if (document.activeElement !== input) {
+                            input.value = p[key];
+                            const out = input.parentElement?.querySelector(`[data-drone-value="${key}"]`)
+                                || entry.root.querySelector(`[data-drone-value="${key}"]`);
+                            if (out) out.textContent = format(p[key]);
+                        }
                     });
                     entry.root.querySelectorAll('[data-drone-select]').forEach(control => {
                         const key = control.dataset.droneSelect;
                         if (document.activeElement === control) return;
                         if (['osc1Type', 'osc2Type', 'subType', 'noiseType', 'filterType'].includes(key)) control.selectedIndex = Number(p[key]);
+                        else if (key === 'model') control.value = String(activeModel);
                         else if (key === 'scale') control.value = d.scale;
                         else if (key === 'stepsCount') control.value = d.stepsCount;
                         else control.value = p[key];
@@ -3708,7 +4046,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         entry.solo.setAttribute('aria-pressed', String(soloed));
                     }
                     syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);
-                    syncDroneSynthPresetOptions(entry.preset, synthPresetCatalog, d.synthPreset, synthPresetCatalogKey);
+                    syncDroneSynthPresetOptions(entry.preset, synthPresetCatalogByModel[activeModel] || [], d.synthPreset, synthPresetCatalogKeys[activeModel], activeModel);
                     renderDroneFx(d);renderDroneLinks(d,entry.root);
                     if (entry.stepCount !== d.stepsCount) {
                         entry.steps.innerHTML = Array.from({ length: d.stepsCount }, (_, n) => stepHtml(d, n)).join('');
@@ -3726,7 +4064,69 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     }
                 });
             };
-            return { refresh, request:send, togglePlay, setVolume, toggleMute, toggleSolo, renderLinks:renderDroneLinks, openFx:openDroneFx };
+            let liveCatalogSource = null, liveCatalogEntries = [], liveCatalogKey = '';
+            const liveCatalogFor = source => {
+                if (source === liveCatalogSource) return { entries: liveCatalogEntries, key: liveCatalogKey };
+                liveCatalogSource = source;
+                liveCatalogEntries = droneSynthPresetCatalog(source);
+                liveCatalogKey = JSON.stringify(liveCatalogEntries.map(entry =>
+                    [entry.kind??'factory',entry.id??'',entry.value,entry.label,entry.group,entry.model,entry.title,entry.available]));
+                return { entries: liveCatalogEntries, key: liveCatalogKey };
+            };
+            const rebuildLiveControls = (entry, id, p, activeModel) => {
+                const host = entry.controlsHost;
+                if (!host) return;
+                host.textContent = '';
+                entry.controlInputs = new Map();
+                for (const spec of model.liveControls(activeModel)) {
+                    const wrapper = document.createElement('label');
+                    wrapper.style.cssText = 'display:flex;flex-direction:column;flex:1;min-width:0;font-size:8px;color:#888;line-height:1.1;';
+                    const caption = document.createElement('span');
+                    caption.style.cssText = 'display:flex;justify-content:space-between;gap:2px;';
+                    const name = document.createElement('span'); name.textContent = spec.label;
+                    const value = document.createElement('span'); value.dataset.liveDroneValue = spec.key;
+                    value.textContent = format(p[spec.key]);
+                    caption.append(name, value);
+                    const input = document.createElement('input');
+                    input.type = 'range'; input.min = String(spec.min); input.max = String(spec.max); input.step = String(spec.step);
+                    input.value = String(p[spec.key]); input.dataset.liveDroneParam = spec.key;
+                    input.style.cssText = 'width:100%;height:14px;margin:0;accent-color:#0ff;';
+                    input.setAttribute('aria-label', `Drone ${id + 1} ${spec.label}`);
+                    input.addEventListener('input', () => {
+                        const target = current(id), key = spec.key, number = Number(input.value);
+                        if (target) target.params[key] = number;
+                        value.textContent = format(number);
+                        send({ action: 'param', id, key, value: number });
+                    });
+                    wrapper.append(caption, input);
+                    host.append(wrapper);
+                    entry.controlInputs.set(spec.key, { input, value });
+                }
+                entry.controlsModel = activeModel;
+            };
+            const refreshLiveCard = (d, entry, source) => {
+                if (!d || !entry) return;
+                const p = d.params || {};
+                const id = Number.isInteger(entry.id) ? entry.id : Number.isInteger(d.id) ? d.id : 0;
+                const activeModel = model.normalizeModel(p.model);
+                if (entry.controlsModel !== activeModel) rebuildLiveControls(entry, id, p, activeModel);
+                else if (entry.controlInputs) {
+                    for (const [key, control] of entry.controlInputs) {
+                        if (document.activeElement === control.input) continue;
+                        control.input.value = p[key];
+                        if (control.value) control.value.textContent = format(p[key]);
+                    }
+                }
+                const root = entry.root;
+                const modelLabel = entry.modelLabel || root?.querySelector?.('[data-live-drone-model]');
+                if (modelLabel) modelLabel.textContent = model.modelNames[activeModel];
+                const preset = entry.preset || root?.querySelector?.('[data-live-drone-preset]');
+                if (preset) {
+                    const catalog = liveCatalogFor(source);
+                    syncDroneSynthPresetOptions(preset, catalog.entries, d.synthPreset, catalog.key, activeModel);
+                }
+            };
+            return { refresh, request:send, togglePlay, setVolume, setParam:(id,key,value)=>send({action:'param',id,key,value}), toggleMute, toggleSolo, renderLinks:renderDroneLinks, openFx:openDroneFx, handlePresetSelect:selectPresetOption, refreshLiveCard, setDroneModel };
         }
         const droneUi = createDroneUi();
         // Reference sampler pads (resources/ui/Modules/loopTracks.js markup)

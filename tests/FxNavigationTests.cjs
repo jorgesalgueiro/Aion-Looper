@@ -365,16 +365,19 @@ module.exports=(async()=>{
  let rpcHandler=async request=>({ok:false,error:'unexpected '+request.action});
  const requests=[],errors=[];
  const context={window:{},document,console,Promise,Map,Set,Number,JSON,Array,Object,String,Math,
-  get snapshot(){return snapshot;},alive:true,
+  get snapshot(){return snapshot;},alive:true,enabled:()=>true,
   current:id=>snapshot.drones[id],notify:message=>errors.push(String(message)),
+  model:{modelNames:['Analog','Kick','Snare','Metal','Texture'],
+   normalizeModel:value=>{if(typeof value==='string'){const i=['Analog','Kick','Snare','Metal','Texture'].findIndex(n=>n.toLowerCase()===value.trim().toLowerCase());if(i>=0)return i;}const n=Number(value);return Number.isInteger(n)&&n>=0&&n<5?n:0;}},
   equalizer:{registerScope(){},selectScope(){return true;}},
   rpc:request=>{requests.push(JSON.parse(JSON.stringify(request)));return rpcHandler(request);}};
  vm.createContext(context);
  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8'),context);
  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/reverb.js'),'utf8'),context);
- const begin=text.indexOf('            // Drone targets provision'),end=text.indexOf('            const slider =',begin);
+ const begin=text.indexOf('            const current = id => snapshot?.drones?.[id];',text.indexOf('function createDroneUi()'));
+ const end=text.indexOf('            const slider =',begin);
  assert(begin>=0&&end>begin);
- vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions,droneUserPresetCatalog,saveDroneSynthPreset,applyDroneUserSynthPreset,promptSaveDroneSynthPreset,promptLoadDroneSynthPreset,noteUserPresetRevision,currentUserPresetRevision,droneExportFilename,droneExportRequest,requestDroneExport};',context);
+ vm.runInContext(text.slice(begin,end)+'\nthis.presetFx={send,togglePlay,setVolume,toggleMute,toggleSolo,setDroneModel,restoreDroneSynthPresetSelection,droneFxRequest,droneChainPresetCatalog,syncDroneChainPresetOptions,applyDroneChainPreset,droneFxByLetter,droneSynthPresetCatalog,syncDroneSynthPresetOptions,applyDroneSynthPreset,clearDroneSynthPreset,noteParamRevision,currentParamRevision,paramRevisions,droneUserPresetCatalog,saveDroneSynthPreset,applyDroneUserSynthPreset,renameDroneUserSynthPreset,promptSaveDroneSynthPreset,promptLoadDroneSynthPreset,promptRenameDroneSynthPreset,selectPresetOption,noteUserPresetRevision,currentUserPresetRevision,droneExportFilename,droneExportRequest,requestDroneExport};',context);
  const api=context.presetFx;
  const catalog=api.droneChainPresetCatalog(snapshot);
  const byValue=Object.fromEntries(catalog.map(entry=>[entry.value,entry]));
@@ -488,18 +491,51 @@ module.exports=(async()=>{
  const presetSelect=makeOption('select');
  assert.equal(api.syncDroneSynthPresetOptions(presetSelect,synthEntries,''),true);
  assert.equal(presetSelect.disabled,false);
- assert.equal(presetSelect.title,'Recall a factory drone synth preset (synth parameters only; notes, chain and transport stay)');
- assert.equal(presetSelect.children.length,synthEntries.length+1);
+ assert.equal(presetSelect.title,'Recall a drone synth preset (synth parameters only; notes, chain and transport stay)');
+ const flattenPresetOptions=select=>select.children.flatMap(child=>child.tag==='optgroup'?child.children:[child]);
  assert.equal(presetSelect.children[0].textContent,'-- PRESET --');assert.equal(presetSelect.children[0].value,'');assert.equal(presetSelect.children[0].disabled,false);
- assert.equal(presetSelect.children.find(option=>option.value==='Future Unsupported').disabled,true);
+ assert.deepEqual(presetSelect.children.slice(1).map(group=>[group.tag,group.label,group.children.map(option=>option.value)]),
+  [['optgroup','Ambient/Drone',['Init']],['optgroup','Bass/Lead',['Cold Bass']],['optgroup','FX/Other',['Broken Circuit','Future Unsupported']]],
+  'factory preset catalog renders real optgroups in native catalog group order');
+ assert.equal(flattenPresetOptions(presetSelect).length,synthEntries.length+1);
+ assert.equal(flattenPresetOptions(presetSelect).find(option=>option.value==='Future Unsupported').disabled,true);
  assert.equal(presetSelect.value,'');
  api.syncDroneSynthPresetOptions(presetSelect,synthEntries,'');
- assert.equal(presetSelect.children.length,synthEntries.length+1,'unchanged catalog keeps the same options');
+ assert.equal(presetSelect.children.length,4,'unchanged catalog keeps the same optgroup nodes');
  const unknownSelect=makeOption('select');
  api.syncDroneSynthPresetOptions(unknownSelect,synthEntries,'Future User Preset');
- const savedOption=unknownSelect.children.find(option=>option.value==='Future User Preset');
+ const savedOption=flattenPresetOptions(unknownSelect).find(option=>option.value==='Future User Preset');
  assert(savedOption&&savedOption.disabled&&savedOption.textContent==='[SAVED] Future User Preset','unknown saved preset name is shown honestly');
  assert.equal(unknownSelect.value,'Future User Preset');
+ // Model-aware catalogs keep native catalog group metadata and order:
+ // analog groups stay intact, model presets group by model, user presets last.
+ const modeledSnapshot={generation:7,dronePresets:[
+  {name:'Init',group:'Ambient/Drone',model:0,params:{model:'analog'},available:true},
+  {name:'Cold Bass',group:'Bass/Lead',model:0,params:{model:'analog'},available:true},
+  {name:'Sub Kick',group:'Kick',model:1,params:{model:'kick'},available:true},
+  {name:'Noise Snare',group:'Snare',model:2,params:{model:'snare'},available:true},
+  {name:'Anvil Strike',group:'Metal',model:3,params:{model:'metallic'},available:true},
+  {name:'Granular Storm',group:'Texture',model:4,params:{model:'texture'},available:true}],
+  droneUserPresets:[{id:1,name:'My Kick',model:1},{id:2,name:'My Lead',model:0},{id:3,name:'My Texture',model:4}]};
+ const plainValue=value=>JSON.parse(JSON.stringify(value));
+ const analogModeled=api.droneSynthPresetCatalog(modeledSnapshot,{model:0});
+ assert.deepEqual(plainValue(analogModeled.map(entry=>[entry.value,entry.group,entry.model])),
+  [['Init','Ambient/Drone',0],['Cold Bass','Bass/Lead',0],['My Lead','User/Other',0]],
+  'analog model catalog filters model presets and lists User/Other last');
+ const kickModeled=api.droneSynthPresetCatalog(modeledSnapshot,{model:1});
+ assert.deepEqual(plainValue(kickModeled.map(entry=>[entry.value,entry.group,entry.kind])),
+  [['Sub Kick','Kick','factory'],['My Kick','User/Other','user']],
+  'Kick model catalog contains Kick factory presets then Kick user presets');
+ const allModeled=api.droneSynthPresetCatalog(modeledSnapshot);
+ assert.deepEqual(plainValue([...new Set(Array.from(allModeled,entry=>entry.group))]),
+  ['Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','User/Other'],
+  'full catalog preserves group order and appends user presets under User/Other');
+ const modeledSelect=makeOption('select');
+ api.syncDroneSynthPresetOptions(modeledSelect,allModeled,'My Texture');
+ assert.deepEqual(plainValue(modeledSelect.children.map(child=>child.tag==='optgroup'?child.label:child.value)),
+  ['','Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','User/Other']);
+ assert.equal(modeledSelect.value,'My Texture');
+ assert.equal(flattenPresetOptions(modeledSelect).find(option=>option.value==='My Texture').disabled,false,'user preset is selectable in User/Other');
  const legacySelect=makeOption('select');
  assert.equal(api.droneSynthPresetCatalog({generation:7}).length,0,'missing catalog stays honestly unavailable');
  api.syncDroneSynthPresetOptions(legacySelect,[],'');
@@ -699,7 +735,287 @@ module.exports=(async()=>{
  promptSaveItem.resolve({ok:true,preset:{id:5,name:' New Patch '},paramRevision:22,libraryRevision:8});
  assert.equal((await saveByName).ok,true);
  assert.equal(api.currentParamRevision(0),22);assert.equal(api.currentUserPresetRevision(),8);
- console.log('PASS: drone card SAVE/LOAD user synth preset library uses shared ordered revision-fenced save/apply requests, prompt name/list feedback and fail-closed status');
+ // Rename user preset shares the same serialized worker and library revision.
+ requests.length=0;errors.length=0;
+ let pendingRename=[];
+ rpcHandler=request=>new Promise((resolve,reject)=>pendingRename.push({request,resolve,reject}));
+ const waitRename=async label=>{
+  for(let n=0;n<20&&!pendingRename.length;++n)await Promise.resolve();
+  assert(pendingRename.length,'pending '+label);
+  return pendingRename.shift();
+ };
+ const renameWork=api.renameDroneUserSynthPreset(1,'My Lead Renamed');
+ const renameItem=await waitRename('user preset rename');
+ assert.equal(renameItem.request.operation,'drone');assert.equal(renameItem.request.action,'userPresetRename');
+ assert.equal(renameItem.request.presetId,1);assert.equal(renameItem.request.name,'My Lead Renamed');
+ assert.equal(renameItem.request.expectedLibraryRevision,8);
+ assert.equal(renameItem.request.generation,11);
+ assert(Number.isInteger(renameItem.request.expiresAt)&&renameItem.request.expiresAt>Date.now()-50&&renameItem.request.expiresAt<=Date.now()+3000);
+ renameItem.resolve({ok:true,preset:{id:1,name:'My Lead Renamed'},libraryRevision:9});
+ assert.equal((await renameWork).ok,true);
+ assert.equal(api.currentUserPresetRevision(),9);
+ // Confirming the current user preset name is accepted as a no-op with the
+ // unchanged library revision and without touching the drone sound revision.
+ const sameNameWork=api.renameDroneUserSynthPreset(1,'My Lead Renamed');
+ const sameNameItem=await waitRename('same-name user preset rename');
+ assert.equal(sameNameItem.request.operation,'drone');assert.equal(sameNameItem.request.action,'userPresetRename');
+ assert.equal(sameNameItem.request.presetId,1);assert.equal(sameNameItem.request.name,'My Lead Renamed');
+ assert.equal(sameNameItem.request.expectedLibraryRevision,9);
+ sameNameItem.resolve({ok:true,preset:{id:1,name:'My Lead Renamed'},libraryRevision:9});
+ const sameNameReply=await sameNameWork;
+ assert.equal(sameNameReply.ok,true);
+ assert.equal(api.currentUserPresetRevision(),9,'same-name rename keeps the unchanged library revision');
+ assert.equal(api.currentParamRevision(0),22,'same-name rename leaves the drone sound revision unchanged');
+ const staleRename=api.renameDroneUserSynthPreset(1,'Stale Rename');
+ const staleRenameItem=await waitRename('stale user preset rename');
+ staleRenameItem.resolve({ok:false,error:'User presets changed; refresh state before retrying'});
+ const staleRenameReply=await staleRename;
+ assert.equal(staleRenameReply.ok,false);
+ assert(errors.at(-1).includes('User presets changed'),'stale user rename surfaces status feedback');
+ const malformedRename=api.renameDroneUserSynthPreset(1,'Bad Reply');
+ const malformedRenameItem=await waitRename('malformed user rename');
+ malformedRenameItem.resolve({ok:true,preset:{id:1,name:'Bad Reply'}});
+ const malformedRenameReply=await malformedRename;
+ assert.equal(malformedRenameReply.ok,false);
+ assert(malformedRenameReply.error.includes('revision unavailable'));
+ const invalidRename=await api.renameDroneUserSynthPreset(0,'No Id');
+ assert.equal(invalidRename.ok,false);assert(errors.at(-1).includes('Unknown user drone preset'));
+ snapshot={generation:12,audioReady:true,
+  drones:[{id:0,name:'Night',synthPreset:'My Lead Renamed',params:{}}],
+  droneParamRevisions:[22],droneUserPresetRevision:10,
+  droneUserPresets:[{id:1,name:'My Lead Renamed',model:0},{id:2,name:'Bright',model:0}]};
+ api.paramRevisions.clear();
+ let renamePrompt='',renameDefault='';
+ context.window.prompt=(message,value)=>{renamePrompt=message;renameDefault=value;return 'Renamed Final';};
+ requests.length=0;errors.length=0;
+ const promptRename=api.promptRenameDroneSynthPreset(0);
+ const promptRenameItem=await waitRename('prompt rename');
+ assert(renamePrompt.includes('Rename Drone Preset')&&renameDefault==='My Lead Renamed');
+ assert.equal(promptRenameItem.request.action,'userPresetRename');
+ assert.equal(promptRenameItem.request.presetId,1);assert.equal(promptRenameItem.request.name,'Renamed Final');
+ assert.equal(promptRenameItem.request.expectedLibraryRevision,10);assert.equal(promptRenameItem.request.generation,12);
+ promptRenameItem.resolve({ok:true,preset:{id:1,name:'Renamed Final'},libraryRevision:11});
+ assert.equal((await promptRename).ok,true);
+ assert.equal(api.currentUserPresetRevision(),11);
+ context.window.prompt=()=> '   ';
+ const beforeBlankRename=requests.length;
+ const blankRename=await api.promptRenameDroneSynthPreset(0);
+ assert.equal(blankRename.ok,false);assert(errors.at(-1).includes('Enter a drone preset name'));
+ assert.equal(requests.length,beforeBlankRename,'blank rename sends no request');
+ context.window.prompt=()=>null;
+ const cancelledRename=await api.promptRenameDroneSynthPreset(0);
+ assert.equal(cancelledRename.cancelled,true);
+ console.log('PASS: drone card SAVE/LOAD/RENAME user synth preset library uses shared ordered revision-fenced save/apply/rename requests, prompt name/list feedback and fail-closed status');
+
+ // Legacy factory-name collisions: both the factory preset and the loaded user
+ // preset remain in grouped main/LIVE catalogs with distinct option values,
+ // deterministic remembered-label selection, and exact native request routing.
+ {
+  const collisionSnapshot={generation:14,audioReady:true,
+   drones:[{id:0,name:'Night',synthPreset:'Sub Kick',params:{model:0}}],
+   droneParamRevisions:[30],droneUserPresetRevision:4,
+   dronePresets:[
+    {name:'Cold Bass',group:'Bass/Lead',model:0,params:{model:'analog'},available:true},
+    {name:'Sub Kick',group:'Kick',model:1,params:{model:'kick'},available:true},
+    {name:'Noise Snare',group:'Snare',model:2,params:{model:'snare'},available:true}],
+   droneUserPresets:[
+    {id:7,name:'Sub Kick',model:0},
+    {id:12,name:'Noise Snare',model:0},
+    {id:13,name:'My Lead',model:0}]};
+  snapshot=collisionSnapshot;
+  const allCollision=api.droneSynthPresetCatalog(snapshot);
+  assert.deepEqual(plainValue(allCollision.map(entry=>[entry.kind,entry.name,entry.value,entry.group,entry.model])),
+   [['factory','Cold Bass','Cold Bass','Bass/Lead',0],
+    ['factory','Sub Kick','Sub Kick','Kick',1],
+    ['factory','Noise Snare','Noise Snare','Snare',2],
+    ['user','Sub Kick','user:7','User/Other',0],
+    ['user','Noise Snare','user:12','User/Other',0],
+    ['user','My Lead','My Lead','User/Other',0]],
+   'LIVE full catalog exposes colliding factory and user presets with distinct option values');
+  const analogCollision=api.droneSynthPresetCatalog(snapshot,{model:0});
+  assert.deepEqual(plainValue(analogCollision.map(entry=>[entry.kind,entry.name,entry.value])),
+   [['factory','Cold Bass','Cold Bass'],['user','Sub Kick','user:7'],['user','Noise Snare','user:12'],['user','My Lead','My Lead']],
+   'main Analog model catalog keeps colliding legacy user presets');
+  const kickCollision=api.droneSynthPresetCatalog(snapshot,{model:1});
+  assert.deepEqual(plainValue(kickCollision.map(entry=>[entry.kind,entry.name,entry.value])),
+   [['factory','Sub Kick','Sub Kick']],
+   'main Kick model catalog keeps the factory preset without dropping or duplicating the Analog user entry');
+  const collisionSelect=makeOption('select');
+  api.syncDroneSynthPresetOptions(collisionSelect,analogCollision,'Sub Kick',undefined,0);
+  assert.equal(collisionSelect.value,'user:7','main Analog select resolves the remembered legacy name to the colliding user option');
+  const liveCollisionSelect=makeOption('select');
+  api.syncDroneSynthPresetOptions(liveCollisionSelect,allCollision,'Sub Kick',undefined,0);
+  assert.equal(liveCollisionSelect.value,'user:7','LIVE select resolves the colliding label by current Analog model');
+  api.syncDroneSynthPresetOptions(liveCollisionSelect,allCollision,'Sub Kick',undefined,1);
+  assert.equal(liveCollisionSelect.value,'Sub Kick','LIVE select resolves the colliding label to factory for Kick model');
+  api.syncDroneSynthPresetOptions(liveCollisionSelect,allCollision,'Noise Snare',undefined,0);
+  assert.equal(liveCollisionSelect.value,'user:12','LIVE select resolves the Snare collision to the legacy user preset by model');
+  const liveCollisionOptions=flattenPresetOptions(liveCollisionSelect);
+  assert(liveCollisionOptions.find(option=>option.value==='Sub Kick'&&option.dataset.presetKind==='factory'&&option.textContent==='Sub Kick'),
+   'factory option remains exposed with its plain value');
+  assert(liveCollisionOptions.find(option=>option.value==='user:7'&&option.dataset.presetKind==='user'&&option.textContent==='Sub Kick'&&!option.disabled),
+   'colliding legacy user option remains exposed and selectable');
+  assert(liveCollisionOptions.find(option=>option.value==='user:12'&&option.dataset.presetKind==='user'&&option.textContent==='Noise Snare'&&!option.disabled),
+   'colliding legacy Snare user option remains exposed and selectable');
+  // Post-rename collision state: the factory-labelled model-2 drone keeps
+  // selecting factory Noise Snare while the renamed Analog user preset selects
+  // its own user entry in both main and LIVE PRST catalogs.
+  const renamedSnapshot={generation:15,audioReady:true,
+   drones:[
+    {id:0,name:'Night',synthPreset:'Noise Snare',params:{model:2}},
+    {id:1,name:'Other',synthPreset:'Legacy Snare Renamed',params:{model:0}}],
+   droneParamRevisions:[31,22],droneUserPresetRevision:5,
+   dronePresets:collisionSnapshot.dronePresets,
+   droneUserPresets:[
+    {id:7,name:'Sub Kick',model:0},
+    {id:12,name:'Legacy Snare Renamed',model:0},
+    {id:13,name:'My Lead',model:0}]};
+  const renamedMainSnare=makeOption('select');
+  api.syncDroneSynthPresetOptions(renamedMainSnare,
+   api.droneSynthPresetCatalog(renamedSnapshot,{model:2}),'Noise Snare',undefined,2);
+  assert.equal(renamedMainSnare.value,'Noise Snare','main model-2 select keeps factory Noise Snare after user rename');
+  const renamedMainSnareOptions=flattenPresetOptions(renamedMainSnare);
+  assert(renamedMainSnareOptions.some(option=>option.value==='Noise Snare'&&option.dataset.presetKind==='factory'&&option.textContent==='Noise Snare'&&!option.disabled),
+   'main model-2 catalog exposes the factory Noise Snare entry after user rename');
+  assert(!renamedMainSnareOptions.some(option=>option.dataset.presetKind==='user'),
+   'main model-2 catalog omits Analog user presets after rename');
+  const renamedLive=makeOption('select');
+  const renamedLiveAll=api.droneSynthPresetCatalog(renamedSnapshot);
+  api.syncDroneSynthPresetOptions(renamedLive,renamedLiveAll,'Noise Snare',undefined,2);
+  assert.equal(renamedLive.value,'Noise Snare','LIVE model-2 select keeps factory Noise Snare after user rename');
+  api.syncDroneSynthPresetOptions(renamedLive,renamedLiveAll,'Legacy Snare Renamed',undefined,0);
+  assert.equal(renamedLive.value,'Legacy Snare Renamed','LIVE Analog select resolves the renamed user preset');
+  const renamedLiveOptions=flattenPresetOptions(renamedLive);
+  assert(renamedLiveOptions.some(option=>option.value==='Legacy Snare Renamed'&&option.dataset.presetKind==='user'&&option.textContent==='Legacy Snare Renamed'&&!option.disabled),
+   'LIVE catalog exposes the renamed user preset as a selectable user option');
+  const renamedMainAnalog=makeOption('select');
+  api.syncDroneSynthPresetOptions(renamedMainAnalog,
+   api.droneSynthPresetCatalog(renamedSnapshot,{model:0}),'Legacy Snare Renamed',undefined,0);
+  assert.equal(renamedMainAnalog.value,'Legacy Snare Renamed','main Analog select resolves the renamed user preset');
+  const collisionUserCatalog=api.droneUserPresetCatalog(snapshot);
+  assert.deepEqual(plainValue(collisionUserCatalog.map(entry=>[entry.id,entry.name])),
+   [[7,'Sub Kick'],[12,'Noise Snare'],[13,'My Lead']],
+   'prompt user catalog keeps colliding legacy names by stable ID');
+  requests.length=0;errors.length=0;
+  let collisionPending=[];
+  rpcHandler=request=>new Promise((resolve,reject)=>collisionPending.push({request,resolve,reject}));
+  const waitCollision=async label=>{
+   for(let n=0;n<20&&!collisionPending.length;++n)await Promise.resolve();
+   assert(collisionPending.length,'pending '+label);
+   return collisionPending.shift();
+  };
+  const collisionUserApply=api.applyDroneSynthPreset(0,'user:7');
+  const collisionUserItem=await waitCollision('collision user preset apply');
+  assert.equal(collisionUserItem.request.action,'userPresetApply');
+  assert.equal(collisionUserItem.request.presetId,7);
+  assert.equal(collisionUserItem.request.expectedRevision,30);
+  assert.equal(collisionUserItem.request.expectedLibraryRevision,4);
+  collisionUserItem.resolve({ok:true,preset:{id:7,name:'Sub Kick'},paramRevision:31,libraryRevision:4});
+  assert.equal((await collisionUserApply).ok,true);
+  const collisionFactoryApply=api.applyDroneSynthPreset(0,'Sub Kick');
+  const collisionFactoryItem=await waitCollision('collision factory preset apply');
+  assert.equal(collisionFactoryItem.request.action,'synthPreset');
+  assert.equal(collisionFactoryItem.request.preset,'Sub Kick');
+  assert.equal(collisionFactoryItem.request.expectedRevision,31);
+  collisionFactoryItem.resolve({ok:true,preset:'Sub Kick',paramRevision:32});
+  assert.equal((await collisionFactoryApply).ok,true);
+  assert.deepEqual(requests.map(request=>request.action),['userPresetApply','synthPreset'],
+   'colliding options route exactly to user ID apply and factory name recall');
+  console.log('PASS: colliding legacy user presets and same-named factory presets stay in grouped main/LIVE PRST catalogs with distinct deterministic routing');
+ }
+
+ // Delayed-queue regression: a slow preset RPC keeps model/preset edits
+ // serialized but must not block immediate play/stop, volume, mute, solo, copy
+ // or FX commands; solo expiry is stamped at dispatch.
+ {
+  snapshot={generation:15,audioReady:true,
+   drones:[
+    {id:0,name:'Night',synthPreset:'',muted:false,signalChain:'Q',chain:chain(),params:{model:0,volume:0.4}},
+    {id:1,name:'Other',synthPreset:'',muted:false,signalChain:'Q',chain:chain(),params:{model:0,volume:0.4}}],
+   droneParamRevisions:[40,40],droneUserPresetRevision:0,
+   dronePresets:[
+    {name:'Cold Bass',group:'Bass/Lead',model:0,params:{model:'analog'},available:true},
+    {name:'Broken Circuit',group:'FX/Other',model:0,params:{model:'analog'},available:true}]};
+  requests.length=0;errors.length=0;
+  let delayedPending=[];
+  rpcHandler=request=>new Promise((resolve,reject)=>delayedPending.push({request,resolve,reject}));
+  const waitDelayed=async predicate=>{
+   for(let n=0;n<40;++n){
+    const index=delayedPending.findIndex(item=>predicate(item.request));
+    if(index>=0)return delayedPending.splice(index,1)[0];
+    await Promise.resolve();
+   }
+   assert.fail('missing delayed request '+JSON.stringify(delayedPending.map(item=>item.request)));
+  };
+  const firstPreset=api.applyDroneSynthPreset(0,'Cold Bass');
+  const firstPresetItem=await waitDelayed(request=>request.action==='synthPreset');
+  assert.equal(firstPresetItem.request.preset,'Cold Bass');
+  assert.equal(firstPresetItem.request.expectedRevision,40);
+  const queuedPreset=api.applyDroneSynthPreset(0,'Broken Circuit');
+  const queuedModel=api.setDroneModel(0,3);
+  assert.equal(delayedPending.length,0,'rapid preset/model edits remain serialized behind the in-flight preset');
+  const immediatePlay=api.togglePlay(0);
+  const immediateVolume=api.setVolume(0,0.75);
+  const immediateMute=api.toggleMute(0);
+  const soloStarted=Date.now();
+  const immediateSolo=api.toggleSolo(0);
+  const immediateCopy=api.send({action:'copy',id:1,target:0});
+  const fxEdit=api.droneFxRequest(0,api.droneFxByLetter.get('Q'),'enable',{enabled:true});
+  const immediatePlayItem=await waitDelayed(request=>request.action==='toggle');
+  const immediateVolumeItem=await waitDelayed(request=>request.action==='param'&&request.key==='volume');
+  const immediateMuteItem=await waitDelayed(request=>request.action==='mute');
+  const immediateSoloItem=await waitDelayed(request=>request.action==='solo');
+  const immediateCopyItem=await waitDelayed(request=>request.action==='copy');
+  const fxReadItem=await waitDelayed(request=>request.action==='chainGet');
+  assert.equal(immediatePlayItem.request.id,0);
+  assert.equal(immediateVolumeItem.request.value,0.75);
+  assert.equal(immediateMuteItem.request.value,true);
+  assert.equal(immediateCopyItem.request.id,1);assert.equal(immediateCopyItem.request.target,0);
+  assert.equal(immediateSoloItem.request.id,0);
+  assert.equal(immediateSoloItem.request.generation,15);
+  assert(Number.isInteger(immediateSoloItem.request.expiresAt)
+   &&immediateSoloItem.request.expiresAt>=soloStarted+3000-50
+   &&immediateSoloItem.request.expiresAt<=Date.now()+3000,
+   'queued solo expiry is stamped at dispatch, not before a slow preset wait');
+  assert.equal(delayedPending.filter(item=>item.request.action==='synthPreset').length,0,
+   'second preset choice stays queued until the first resolves');
+  // FX read/edit proceeds through its own track queue while the preset RPC is pending.
+  fxReadItem.resolve({ok:true,chain:{...chain(),order:'Q'},chainRevision:12});
+  const fxEditItem=await waitDelayed(request=>request.action==='chainSet');
+  assert.equal(fxEditItem.request.effect,'equalizer');
+  assert.equal(fxEditItem.request.enabled,true);
+  fxEditItem.resolve({ok:true,chain:{...chain(),order:'Q',equalizer:{enabled:true,preset:0,values:Array(24).fill(0)}},chainRevision:13});
+  assert.equal((await fxEdit).ok,true,'FX command completes while the preset RPC remains pending');
+  immediatePlayItem.resolve({ok:true});
+  immediateVolumeItem.resolve({ok:true});
+  immediateMuteItem.resolve({ok:true});
+  immediateSoloItem.resolve({ok:true});
+  immediateCopyItem.resolve({ok:true});
+  assert.equal((await immediatePlay).ok,true);
+  assert.equal((await immediateVolume).ok,true);
+  assert.equal((await immediateMute).ok,true);
+  assert.equal((await immediateSolo).ok,true);
+  assert.equal((await immediateCopy).ok,true);
+  // Now resolve the first preset; the serialized second preset runs with the
+  // updated revision, then the queued model edit runs and advances it.
+  firstPresetItem.resolve({ok:true,preset:'Cold Bass',paramRevision:41});
+  assert.equal((await firstPreset).ok,true);
+  const secondPresetItem=await waitDelayed(request=>request.action==='synthPreset');
+  assert.equal(secondPresetItem.request.preset,'Broken Circuit');
+  assert.equal(secondPresetItem.request.expectedRevision,41,'rapid queued preset uses the first accepted revision');
+  assert.equal(delayedPending.filter(item=>item.request.key==='model').length,0,'model edit still waits behind the queued preset');
+  secondPresetItem.resolve({ok:true,preset:'Broken Circuit',paramRevision:42});
+  assert.equal((await queuedPreset).ok,true);
+  const modelItem=await waitDelayed(request=>request.action==='param'&&request.key==='model');
+  assert.equal(modelItem.request.value,3);
+  modelItem.resolve({ok:true,paramRevision:43});
+  assert.equal((await queuedModel).ok,true);
+  assert.equal(api.currentParamRevision(0),43);
+  assert.deepEqual(requests.map(request=>request.action),
+   ['synthPreset','toggle','param','mute','solo','copy','chainGet','chainSet','synthPreset','param'],
+   'immediate commands overtake the pending preset while preset/model edits stay in order');
+  console.log('PASS: delayed drone preset RPC does not block play/volume/mute/solo/copy/FX, stamps solo expiry at dispatch and preserves rapid preset/model ordering');
+ }
 
  // Existing drone card WAV control: shared native export request, bounded
  // filename/expiry, unavailable/busy guards and fail-closed rejection feedback.

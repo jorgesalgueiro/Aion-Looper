@@ -1689,7 +1689,7 @@ public:
     // are never reused after deletion; names are unique UTF-8 user labels.
     inline static constexpr std::size_t droneSynthPresetCapacity=32;
     inline static constexpr std::size_t droneSynthPresetNameBytes=64;
-    inline static constexpr std::size_t droneSynthPresetParamCount=26;
+    inline static constexpr std::size_t droneSynthPresetParamCount=38;
     struct DroneSynthPresetModel {
         std::uint32_t id=0;
         std::string name;

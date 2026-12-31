@@ -690,7 +690,8 @@ and LIVE mixer controls (no new widget or DSP path).
 ### Native drone percussion models
 
 Dedicated percussion synthesis is available through the same shared `drone`
-request and CLI without new visible controls or layout changes:
+request, CLI and the single per-drone `MODEL` dropdown (`Analog`, `Kick`,
+`Snare`, `Metal`, `Texture`):
 
 ```sh
 python tools/aion.py drone param 0 model kick
@@ -741,7 +742,65 @@ do not change existing presets.
 
 `DroneState` v6 persists the appended texture parameters while v1-v5 states and
 projects load the neutral analog defaults; malformed or out-of-range values
-reject atomically. No visible controls or layout changed.
+reject atomically.
+
+### Drone model dropdown, model-aware presets and user library
+
+Every drone card and its compact LIVE card reuse the existing ASCII synth panel
+and per-track transport/FX links. The rack card exposes one `MODEL` dropdown
+per drone; there are no duplicate model buttons or fake controls. Selecting a
+model shows only applicable existing engine parameters: Analog keeps all
+original controls, Kick/Snare/Metal expose strike, pitch, body/modal, decay,
+tone, brightness, drive and variation where the model uses them (Snare adds
+noise type/mix), and Texture exposes morph, motion, grain, tone, brightness,
+drive, variation and ADSR. NOTES, gates, velocities, CLR, copy, tuning, scale,
+rate, FX chain/settings and other tracks stay independent of sound presets.
+Changing or recalling a sound preset never touches the FX chain or full
+presets. The compact LIVE card carries one preset selector and exactly three
+model-relevant performance controls (Analog: cutoff/res/drive; Kick:
+strike/pitch/decay; Snare: strike/tone/decay; Metal: strike/body/decay;
+Texture: morph/motion/grain).
+
+The native catalog exposes the original 23 analog factory presets first, with
+their exact names, values, order and group metadata (`Ambient/Drone` 7,
+`Rhythm/Perc` 11, `Bass/Lead` 4, `FX/Other` 1; `Dark Kick` and all original
+percussion presets remain Analog), followed by model-specific factory presets
+(grouped `Kick`, `Snare`, `Metal`, `Texture`). Each catalog entry reports
+`model` (0..4) and `modelName`. The PRST menu renders real `<optgroup>` menus
+in catalog order and appends `User/Other` when populated; user presets retain
+their model rather than being mixed with factory names.
+
+User presets capture the full sound (model + all percussion/texture and analog
+sound parameters; notes, sequence timing/scale, transport and FX are excluded).
+Legacy 26-value `DroneState` v6 user presets load as Analog and remain
+applicable; new saves write all 38 values with the same stable IDs, bounded
+capacity and exact state roundtrip. A pre-change saved user preset whose name
+matches one of the added factory names (for example `Sub Kick` or `Noise
+Snare`) still loads with its exact ID, name, 26-value Analog sound and
+remembered drone label, and survives project/host saves. Native lists and the
+grouped PRST catalogs expose it under `User/Other` alongside the same-named
+factory preset as a distinct selectable entry (user entries use a stable
+`user:<id>` option value only when their label collides); applying either uses
+the exact factory name or user ID. New `userPresetSave` and a rename to a
+different factory name still reject the collision atomically, while confirming
+an unchanged legacy name is a no-op. `userPresetList`, `userPresetSave`,
+`userPresetApply`, `userPresetDelete` and `userPresetRename` share the native
+revision/time/generation fences:
+
+```sh
+python tools/aion.py drone preset 0 "Sub Kick"
+python tools/aion.py drone user-preset-save 0 "My Kick"
+python tools/aion.py drone user-preset-apply 0 1
+python tools/aion.py drone user-preset-rename 1 "My Kick Renamed"
+python tools/aion.py drone user-preset-delete 1
+```
+
+The existing SAVE/LOAD controls and the RENAME button use the same shared
+path; rename keeps the stable ID and sound parameters, updates remembered drone
+labels and advances only the library revision. Native catalog/model metadata is
+also exposed through `drone presets`, `drone get` and the snapshot
+(`droneUserPresets` entries include `model`); no audio callback allocates or
+locks, and OS/device listening checks remain separate.
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the

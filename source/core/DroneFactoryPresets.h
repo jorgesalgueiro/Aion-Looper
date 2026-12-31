@@ -544,6 +544,140 @@ inline constexpr DroneFactoryPresetParam dronePresetBrokenCircuit[] = {
     {"osc2Type", "triangle", 1},
 };
 
+// Model-specific factory sounds. The original 23 reference presets above stay
+// verbatim in exact order and remain Analog; these appended entries carry an
+// explicit model parameter and a per-model group via the native catalog.
+inline constexpr DroneFactoryPresetParam dronePresetPulseKick[] = {
+    {"model", "kick", 1}, {"volume", nullptr, 0.9}, {"pan", nullptr, 0}, {"drive", nullptr, 12},
+    {"strike", nullptr, 0.62}, {"pitchAmount", nullptr, 26}, {"pitchDecay", nullptr, 0.028},
+    {"ampDecay", nullptr, 0.32}, {"tone", nullptr, 0.52}, {"brightness", nullptr, 0.55},
+    {"variation", nullptr, 0.15}, {"noiseMix", nullptr, 0.02},
+};
+inline constexpr DroneFactoryPresetParam dronePresetSubKick[] = {
+    {"model", "kick", 1}, {"volume", nullptr, 0.95}, {"pan", nullptr, 0}, {"drive", nullptr, 6},
+    {"strike", nullptr, 0.35}, {"pitchAmount", nullptr, 40}, {"pitchDecay", nullptr, 0.045},
+    {"ampDecay", nullptr, 0.75}, {"tone", nullptr, 0.28}, {"brightness", nullptr, 0.35},
+    {"variation", nullptr, 0.08}, {"noiseMix", nullptr, 0.0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetIndustrialKick[] = {
+    {"model", "kick", 1}, {"volume", nullptr, 0.88}, {"pan", nullptr, 0}, {"drive", nullptr, 55},
+    {"strike", nullptr, 0.85}, {"pitchAmount", nullptr, 22}, {"pitchDecay", nullptr, 0.018},
+    {"ampDecay", nullptr, 0.24}, {"tone", nullptr, 0.78}, {"brightness", nullptr, 0.8},
+    {"variation", nullptr, 0.45}, {"noiseMix", nullptr, 0.08}, {"noiseType", "white", 0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetTightKick[] = {
+    {"model", "kick", 1}, {"volume", nullptr, 0.85}, {"pan", nullptr, 0}, {"drive", nullptr, 18},
+    {"strike", nullptr, 0.72}, {"pitchAmount", nullptr, 30}, {"pitchDecay", nullptr, 0.012},
+    {"ampDecay", nullptr, 0.14}, {"tone", nullptr, 0.66}, {"brightness", nullptr, 0.65},
+    {"variation", nullptr, 0.12}, {"noiseMix", nullptr, 0.02},
+};
+inline constexpr DroneFactoryPresetParam dronePresetWarehouseKick[] = {
+    {"model", "kick", 1}, {"volume", nullptr, 0.92}, {"pan", nullptr, 0}, {"drive", nullptr, 35},
+    {"strike", nullptr, 0.55}, {"pitchAmount", nullptr, 34}, {"pitchDecay", nullptr, 0.032},
+    {"ampDecay", nullptr, 0.48}, {"tone", nullptr, 0.46}, {"brightness", nullptr, 0.5},
+    {"variation", nullptr, 0.3}, {"noiseMix", nullptr, 0.02},
+};
+inline constexpr DroneFactoryPresetParam dronePresetNoiseSnare[] = {
+    {"model", "snare", 2}, {"volume", nullptr, 0.85}, {"pan", nullptr, 0}, {"drive", nullptr, 15},
+    {"strike", nullptr, 0.7}, {"pitchAmount", nullptr, 18}, {"pitchDecay", nullptr, 0.025},
+    {"ampDecay", nullptr, 0.22}, {"tone", nullptr, 0.58}, {"brightness", nullptr, 0.65},
+    {"variation", nullptr, 0.2}, {"modal", nullptr, 0.45}, {"noiseMix", nullptr, 0.85},
+    {"noiseType", "white", 0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetIndustrialSnareModel[] = {
+    {"model", "snare", 2}, {"volume", nullptr, 0.88}, {"pan", nullptr, 0}, {"drive", nullptr, 50},
+    {"strike", nullptr, 0.82}, {"pitchAmount", nullptr, 24}, {"pitchDecay", nullptr, 0.018},
+    {"ampDecay", nullptr, 0.28}, {"tone", nullptr, 0.72}, {"brightness", nullptr, 0.8},
+    {"variation", nullptr, 0.4}, {"modal", nullptr, 0.6}, {"noiseMix", nullptr, 0.9},
+    {"noiseType", "white", 0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetRimShot[] = {
+    {"model", "snare", 2}, {"volume", nullptr, 0.8}, {"pan", nullptr, 0}, {"drive", nullptr, 10},
+    {"strike", nullptr, 0.9}, {"pitchAmount", nullptr, 14}, {"pitchDecay", nullptr, 0.01},
+    {"ampDecay", nullptr, 0.09}, {"tone", nullptr, 0.85}, {"brightness", nullptr, 0.75},
+    {"variation", nullptr, 0.22}, {"modal", nullptr, 0.25}, {"noiseMix", nullptr, 0.45},
+    {"noiseType", "white", 0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetDeepSnare[] = {
+    {"model", "snare", 2}, {"volume", nullptr, 0.86}, {"pan", nullptr, 0}, {"drive", nullptr, 22},
+    {"strike", nullptr, 0.6}, {"pitchAmount", nullptr, 20}, {"pitchDecay", nullptr, 0.035},
+    {"ampDecay", nullptr, 0.34}, {"tone", nullptr, 0.42}, {"brightness", nullptr, 0.45},
+    {"variation", nullptr, 0.25}, {"modal", nullptr, 0.7}, {"noiseMix", nullptr, 0.7},
+    {"noiseType", "brown", 2},
+};
+inline constexpr DroneFactoryPresetParam dronePresetTapeSnare[] = {
+    {"model", "snare", 2}, {"volume", nullptr, 0.82}, {"pan", nullptr, 0}, {"drive", nullptr, 30},
+    {"strike", nullptr, 0.65}, {"pitchAmount", nullptr, 16}, {"pitchDecay", nullptr, 0.03},
+    {"ampDecay", nullptr, 0.2}, {"tone", nullptr, 0.5}, {"brightness", nullptr, 0.55},
+    {"variation", nullptr, 0.5}, {"modal", nullptr, 0.5}, {"noiseMix", nullptr, 0.75},
+    {"noiseType", "pink", 1},
+};
+inline constexpr DroneFactoryPresetParam dronePresetIronBell[] = {
+    {"model", "metallic", 3}, {"volume", nullptr, 0.78}, {"pan", nullptr, 0}, {"drive", nullptr, 8},
+    {"strike", nullptr, 0.45}, {"pitchAmount", nullptr, 14}, {"pitchDecay", nullptr, 0.03},
+    {"ampDecay", nullptr, 1.6}, {"tone", nullptr, 0.62}, {"brightness", nullptr, 0.55},
+    {"variation", nullptr, 0.15}, {"modal", nullptr, 0.7},
+};
+inline constexpr DroneFactoryPresetParam dronePresetFoundryPlate[] = {
+    {"model", "metallic", 3}, {"volume", nullptr, 0.8}, {"pan", nullptr, 0}, {"drive", nullptr, 25},
+    {"strike", nullptr, 0.7}, {"pitchAmount", nullptr, 8}, {"pitchDecay", nullptr, 0.02},
+    {"ampDecay", nullptr, 0.85}, {"tone", nullptr, 0.72}, {"brightness", nullptr, 0.65},
+    {"variation", nullptr, 0.3}, {"modal", nullptr, 0.88},
+};
+inline constexpr DroneFactoryPresetParam dronePresetAnvilStrike[] = {
+    {"model", "metallic", 3}, {"volume", nullptr, 0.88}, {"pan", nullptr, 0}, {"drive", nullptr, 35},
+    {"strike", nullptr, 0.95}, {"pitchAmount", nullptr, 18}, {"pitchDecay", nullptr, 0.015},
+    {"ampDecay", nullptr, 0.42}, {"tone", nullptr, 0.82}, {"brightness", nullptr, 0.85},
+    {"variation", nullptr, 0.28}, {"modal", nullptr, 0.6},
+};
+inline constexpr DroneFactoryPresetParam dronePresetScrapMetal[] = {
+    {"model", "metallic", 3}, {"volume", nullptr, 0.75}, {"pan", nullptr, 0}, {"drive", nullptr, 48},
+    {"strike", nullptr, 0.8}, {"pitchAmount", nullptr, 12}, {"pitchDecay", nullptr, 0.025},
+    {"ampDecay", nullptr, 0.6}, {"tone", nullptr, 0.68}, {"brightness", nullptr, 0.7},
+    {"variation", nullptr, 0.85}, {"modal", nullptr, 0.95},
+};
+inline constexpr DroneFactoryPresetParam dronePresetMoonGong[] = {
+    {"model", "metallic", 3}, {"volume", nullptr, 0.8}, {"pan", nullptr, 0}, {"drive", nullptr, 12},
+    {"strike", nullptr, 0.5}, {"pitchAmount", nullptr, 10}, {"pitchDecay", nullptr, 0.04},
+    {"ampDecay", nullptr, 2.4}, {"tone", nullptr, 0.48}, {"brightness", nullptr, 0.45},
+    {"variation", nullptr, 0.2}, {"modal", nullptr, 0.9},
+};
+inline constexpr DroneFactoryPresetParam dronePresetFrozenCloud[] = {
+    {"model", "texture", 4}, {"volume", nullptr, 0.35}, {"pan", nullptr, 0}, {"drive", nullptr, 4},
+    {"tone", nullptr, 0.45}, {"brightness", nullptr, 0.45}, {"attack", nullptr, 0.8},
+    {"decay", nullptr, 1.5}, {"sustain", nullptr, 0.85}, {"release", nullptr, 2.2},
+    {"textureMorph", nullptr, 0.25}, {"textureMotion", nullptr, 0.22}, {"textureGrain", nullptr, 0.55},
+    {"variation", nullptr, 0.15},
+};
+inline constexpr DroneFactoryPresetParam dronePresetGlassChoir[] = {
+    {"model", "texture", 4}, {"volume", nullptr, 0.32}, {"pan", nullptr, 0}, {"drive", nullptr, 6},
+    {"tone", nullptr, 0.78}, {"brightness", nullptr, 0.65}, {"attack", nullptr, 0.35},
+    {"decay", nullptr, 1.0}, {"sustain", nullptr, 0.8}, {"release", nullptr, 1.8},
+    {"textureMorph", nullptr, 0.72}, {"textureMotion", nullptr, 0.18}, {"textureGrain", nullptr, 0.28},
+    {"variation", nullptr, 0.1},
+};
+inline constexpr DroneFactoryPresetParam dronePresetTapeDrift[] = {
+    {"model", "texture", 4}, {"volume", nullptr, 0.4}, {"pan", nullptr, 0}, {"drive", nullptr, 18},
+    {"tone", nullptr, 0.38}, {"brightness", nullptr, 0.35}, {"attack", nullptr, 0.12},
+    {"decay", nullptr, 0.8}, {"sustain", nullptr, 0.7}, {"release", nullptr, 1.2},
+    {"textureMorph", nullptr, 0.45}, {"textureMotion", nullptr, 0.48}, {"textureGrain", nullptr, 0.7},
+    {"variation", nullptr, 0.4},
+};
+inline constexpr DroneFactoryPresetParam dronePresetGranularStorm[] = {
+    {"model", "texture", 4}, {"volume", nullptr, 0.38}, {"pan", nullptr, 0}, {"drive", nullptr, 28},
+    {"tone", nullptr, 0.62}, {"brightness", nullptr, 0.78}, {"attack", nullptr, 0.05},
+    {"decay", nullptr, 0.5}, {"sustain", nullptr, 0.65}, {"release", nullptr, 0.9},
+    {"textureMorph", nullptr, 0.58}, {"textureMotion", nullptr, 0.85}, {"textureGrain", nullptr, 0.2},
+    {"variation", nullptr, 0.65},
+};
+inline constexpr DroneFactoryPresetParam dronePresetDustMotes[] = {
+    {"model", "texture", 4}, {"volume", nullptr, 0.3}, {"pan", nullptr, 0}, {"drive", nullptr, 8},
+    {"tone", nullptr, 0.52}, {"brightness", nullptr, 0.5}, {"attack", nullptr, 0.45},
+    {"decay", nullptr, 1.2}, {"sustain", nullptr, 0.55}, {"release", nullptr, 1.5},
+    {"textureMorph", nullptr, 0.15}, {"textureMotion", nullptr, 0.65}, {"textureGrain", nullptr, 0.88},
+    {"variation", nullptr, 0.55},
+};
+
 inline constexpr DroneFactoryPreset droneFactoryPresets[] = {
     {"Init", "Ambient/Drone", dronePresetInit, sizeof(dronePresetInit) / sizeof(dronePresetInit[0])},
     {"Goth Pad", "Ambient/Drone", dronePresetGothPad, sizeof(dronePresetGothPad) / sizeof(dronePresetGothPad[0])},
@@ -568,6 +702,26 @@ inline constexpr DroneFactoryPreset droneFactoryPresets[] = {
     {"Acid Rain", "Bass/Lead", dronePresetAcidRain, sizeof(dronePresetAcidRain) / sizeof(dronePresetAcidRain[0])},
     {"Happy Pluck", "Bass/Lead", dronePresetHappyPluck, sizeof(dronePresetHappyPluck) / sizeof(dronePresetHappyPluck[0])},
     {"Broken Circuit", "FX/Other", dronePresetBrokenCircuit, sizeof(dronePresetBrokenCircuit) / sizeof(dronePresetBrokenCircuit[0])},
+    {"Pulse Kick", "Kick", dronePresetPulseKick, sizeof(dronePresetPulseKick) / sizeof(dronePresetPulseKick[0])},
+    {"Sub Kick", "Kick", dronePresetSubKick, sizeof(dronePresetSubKick) / sizeof(dronePresetSubKick[0])},
+    {"Industrial Kick", "Kick", dronePresetIndustrialKick, sizeof(dronePresetIndustrialKick) / sizeof(dronePresetIndustrialKick[0])},
+    {"Tight Kick", "Kick", dronePresetTightKick, sizeof(dronePresetTightKick) / sizeof(dronePresetTightKick[0])},
+    {"Warehouse Kick", "Kick", dronePresetWarehouseKick, sizeof(dronePresetWarehouseKick) / sizeof(dronePresetWarehouseKick[0])},
+    {"Noise Snare", "Snare", dronePresetNoiseSnare, sizeof(dronePresetNoiseSnare) / sizeof(dronePresetNoiseSnare[0])},
+    {"Industrial Clang", "Snare", dronePresetIndustrialSnareModel, sizeof(dronePresetIndustrialSnareModel) / sizeof(dronePresetIndustrialSnareModel[0])},
+    {"Rim Shot", "Snare", dronePresetRimShot, sizeof(dronePresetRimShot) / sizeof(dronePresetRimShot[0])},
+    {"Deep Snare", "Snare", dronePresetDeepSnare, sizeof(dronePresetDeepSnare) / sizeof(dronePresetDeepSnare[0])},
+    {"Tape Snare", "Snare", dronePresetTapeSnare, sizeof(dronePresetTapeSnare) / sizeof(dronePresetTapeSnare[0])},
+    {"Iron Bell", "Metal", dronePresetIronBell, sizeof(dronePresetIronBell) / sizeof(dronePresetIronBell[0])},
+    {"Foundry Plate", "Metal", dronePresetFoundryPlate, sizeof(dronePresetFoundryPlate) / sizeof(dronePresetFoundryPlate[0])},
+    {"Anvil Strike", "Metal", dronePresetAnvilStrike, sizeof(dronePresetAnvilStrike) / sizeof(dronePresetAnvilStrike[0])},
+    {"Scrap Metal", "Metal", dronePresetScrapMetal, sizeof(dronePresetScrapMetal) / sizeof(dronePresetScrapMetal[0])},
+    {"Moon Gong", "Metal", dronePresetMoonGong, sizeof(dronePresetMoonGong) / sizeof(dronePresetMoonGong[0])},
+    {"Frozen Cloud", "Texture", dronePresetFrozenCloud, sizeof(dronePresetFrozenCloud) / sizeof(dronePresetFrozenCloud[0])},
+    {"Glass Choir", "Texture", dronePresetGlassChoir, sizeof(dronePresetGlassChoir) / sizeof(dronePresetGlassChoir[0])},
+    {"Tape Drift", "Texture", dronePresetTapeDrift, sizeof(dronePresetTapeDrift) / sizeof(dronePresetTapeDrift[0])},
+    {"Granular Storm", "Texture", dronePresetGranularStorm, sizeof(dronePresetGranularStorm) / sizeof(dronePresetGranularStorm[0])},
+    {"Dust Motes", "Texture", dronePresetDustMotes, sizeof(dronePresetDustMotes) / sizeof(dronePresetDustMotes[0])},
 };
 inline constexpr std::size_t droneFactoryPresetCount = sizeof(droneFactoryPresets) / sizeof(droneFactoryPresets[0]);
 

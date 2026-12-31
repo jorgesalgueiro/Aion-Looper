@@ -33,6 +33,10 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(drone.includes('A &quot;B&quot; &lt;tag&gt;'), 'drone names are escaped text');
   assert(drone.includes('id="live-drone-fx-toggles_15"'), 'drone card retains the regular FX link container');
   assert(drone.includes('data-drone-fx-links'), 'drone card shares the common chain-link target');
+  assert(drone.includes('data-live-drone-preset="15"'), 'drone card exposes compact instant preset recall');
+  assert(drone.includes('data-live-drone-controls="15"'), 'drone card exposes the compact three-control host');
+  assert(drone.includes('-- PRESET --'), 'LIVE preset selector keeps the ASCII placeholder');
+  assert(drone.includes('>Analog<'), 'LIVE card displays the current model name');
   assert(!/\son(?:click|change|input)=/i.test(drone), 'drone card contains no inline browser handler');
 
   // Reference DroneSynth.getStateColor/getStateKey semantics: recording marks
@@ -214,11 +218,15 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   });
   const rows = new Map([[7, makeEntry()], [8, makeEntry()]]);
   const links = [];
-  const droneUi = { renderLinks: (d, root) => links.push([d.id, root]) };
+  const liveCards = [];
+  const droneUi = { renderLinks: (d, root) => links.push([d.id, root]), refreshLiveCard: (d, entry, source) => liveCards.push([d.id, entry, source]) };
   const refreshLiveDrones = refresh(rows, d => d.id, context.window, droneUi);
   const quoted = 'A "B" <tag> & C';
-  refreshLiveDrones({ drones: [{ id: 7, name: quoted, state: 'playing' }, { id: 8, state: 'paused' }] });
+  const liveSnapshot = { drones: [{ id: 7, name: quoted, state: 'playing' }, { id: 8, state: 'paused' }] };
+  refreshLiveDrones(liveSnapshot);
 
+  assert.equal(liveCards.length, 2, 'refresh delegates each LIVE drone card to the shared model/preset/control adapter');
+  assert.equal(liveCards[0][0], 7); assert.equal(liveCards[0][2], liveSnapshot);
   assert.equal(rows.get(7).name.textContent, quoted, 'refresh writes raw drone name to textContent without HTML entities');
   assert.equal(rows.get(8).name.textContent, 'Drone 9', 'refresh keeps the one-based fallback name');
   assert.equal(rows.get(7).state.textContent, 'PLAYING', 'known refresh state label is unchanged');
@@ -238,6 +246,8 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   const samplerCard = looper.slice(looper.indexOf('        function createLiveSamplerCard('), looper.indexOf('        function syncLiveSamplerCards('));
   const liveHelpers = looper.slice(looper.indexOf('        function liveDroneId('), looper.indexOf('        function refresh() {'));
   assert(droneCard.includes('droneUi.togglePlay(id)'), 'LIVE drone card uses the shared native drone transport adapter');
+  assert(droneCard.includes('droneUi.handlePresetSelect(id,event.target)'), 'LIVE drone preset recall uses the shared model-aware preset owner');
+  assert(droneCard.includes('controlsHost:root.querySelector(\'[data-live-drone-controls]\')'), 'LIVE drone card binds the compact controls host');
   assert(droneCard.includes("event.target?.closest?.('input,select,button,textarea,a,label,canvas')"), 'LIVE drone header ignores nested controls');
   assert(samplerCard.includes('samplerUi.togglePlay(id)'), 'LIVE sampler card uses the shared native sampler request path');
   assert(!samplerCard.includes('keydown'), 'LIVE sampler card invents no keyboard behavior');

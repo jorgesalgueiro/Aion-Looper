@@ -4191,12 +4191,54 @@ static int droneProcessorTests(int block) {
             return {};
         };
         const auto catalog=synthCatalog();
-        check(catalog.size()==23,"Factory drone synth catalog exposes all 23 reference presets");
+        const char* const analogOrder[]={
+            "Init","Goth Pad","Witch Lead","Summit Drone","Cinematic","Deep Space","Anxiety",
+            "Dark Kick","Syn Tom","Indus Cymbal","Metal Crash","Noise Hat","Industrial Snare",
+            "Data Stream","Happy Kick","Happy Snare","Happy Hihat","Happy Tom",
+            "Cold Bass","Doppelganger","Acid Rain","Happy Pluck","Broken Circuit"};
+        const char* const analogGroups[]={
+            "Ambient/Drone","Ambient/Drone","Ambient/Drone","Ambient/Drone","Ambient/Drone","Ambient/Drone","Ambient/Drone",
+            "Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc",
+            "Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc",
+            "Bass/Lead","Bass/Lead","Bass/Lead","Bass/Lead","FX/Other"};
+        check(catalog.size()==43,"Factory drone synth catalog keeps 23 analog plus 20 model-specific presets");
         for(int i=0;i<catalog.size();++i){
-            check(static_cast<bool>(catalog[i]["available"]),"Every reference factory drone preset is applicable");
+            check(static_cast<bool>(catalog[i]["available"]),"Every factory drone preset is applicable");
             check(catalog[i]["name"].isString()&&catalog[i]["group"].isString()&&catalog[i]["params"].isObject(),
                   "Catalog entry exposes name, group and exact reference params");
+            check(catalog[i]["model"].isInt()&&int(catalog[i]["model"])>=0&&int(catalog[i]["model"])<=4
+                  &&catalog[i]["modelName"].isString(),"Catalog entry exposes native model metadata");
         }
+        for(int i=0;i<23;++i){
+            check(catalog[i]["name"].toString()==analogOrder[i]
+                  &&catalog[i]["group"].toString()==analogGroups[i]
+                  &&int(catalog[i]["model"])==0
+                  &&catalog[i]["modelName"].toString()=="Analog",
+                  "All 23 analog presets keep exact reference order, group, name and Analog identity");
+        }
+        int groupCounts[4]={0,0,0,0};
+        const char* const analogGroupNames[]={"Ambient/Drone","Rhythm/Perc","Bass/Lead","FX/Other"};
+        for(int i=0;i<23;++i)
+            for(int g=0;g<4;++g)if(catalog[i]["group"].toString()==analogGroupNames[g])++groupCounts[g];
+        check(groupCounts[0]==7&&groupCounts[1]==11&&groupCounts[2]==4&&groupCounts[3]==1,
+              "Analog catalog group membership is exactly Ambient/Drone 7, Rhythm/Perc 11, Bass/Lead 4, FX/Other 1");
+        int modelCounts[4]={0,0,0,0};
+        for(int i=23;i<catalog.size();++i){
+            const int model=int(catalog[i]["model"]);
+            if(model>=1&&model<=4)++modelCounts[model-1];
+        }
+        check(modelCounts[0]>=1&&modelCounts[1]>=1&&modelCounts[2]>=1&&modelCounts[3]>=1,
+              "Every non-analog model exposes musical factory presets");
+        const auto subKickEntry=catalogEntry("Sub Kick");
+        const auto frozenEntry=catalogEntry("Frozen Cloud");
+        check(int(subKickEntry["model"])==1&&subKickEntry["group"].toString()=="Kick"
+              &&subKickEntry["params"]["model"].toString()=="kick"
+              &&std::abs(double(subKickEntry["params"]["pitchAmount"])-40.0)<1e-9,
+              "Kick factory presets use native Kick model metadata and parameters");
+        check(int(frozenEntry["model"])==4&&frozenEntry["group"].toString()=="Texture"
+              &&frozenEntry["params"]["model"].toString()=="texture"
+              &&std::abs(double(frozenEntry["params"]["textureMorph"])-0.25)<1e-9,
+              "Texture factory presets use native Texture model metadata and parameters");
         const auto initEntry=catalogEntry("Init");
         const auto brokenEntry=catalogEntry("Broken Circuit");
         const auto indusEntry=catalogEntry("Indus Cymbal");
@@ -4409,7 +4451,7 @@ static int droneProcessorTests(int block) {
         command(R"({"operation":"setParameter","id":"syncMode","value":0})");
         command(R"({"operation":"setParameter","id":"masterGain","value":1})");
         juce::MemoryBlock pcmState;p->getStateInformation(pcmState);
-        auto renderSynthPcm=[&](const char* presetName){
+        auto renderSynthPcm=[&](const char* presetName,int startModel=-1){
             const auto dir=recoveryDirectory.getChildFile("drone-synth-preset-pcm-"+juce::Uuid().toString());
             auto q=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
                 AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},dir);
@@ -4425,6 +4467,13 @@ static int droneProcessorTests(int block) {
                 r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
                 return q->request({r});
             };
+            if(startModel>=0){
+                auto* modelEdit=new juce::DynamicObject;
+                modelEdit->setProperty("operation","drone");modelEdit->setProperty("action","param");modelEdit->setProperty("id",0);
+                modelEdit->setProperty("key","model");modelEdit->setProperty("value",startModel);
+                check(static_cast<bool>(qRequest(juce::var(modelEdit))["ok"]),"Fresh processor selects non-Analog start model for PCM");
+                qSnap=q->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            }
             auto* edit=new juce::DynamicObject;
             edit->setProperty("operation","drone");edit->setProperty("action","synthPreset");edit->setProperty("id",0);
             edit->setProperty("preset",juce::String(presetName));
@@ -4453,8 +4502,103 @@ static int droneProcessorTests(int block) {
                 maxPresetDifference=std::max(maxPresetDifference,std::abs(static_cast<double>(initPcm[i])-brokenPcm[i]));
         check(initEnergy>1e-6&&brokenEnergy>1e-6,"Factory synth presets produce audible native stereo PCM");
         check(maxPresetDifference>1e-4,"Recalled factory synth parameters distinctly change audible PCM");
+        for(int startModel=1;startModel<=4;++startModel){
+            const auto analogFromModelPcm=renderSynthPcm("Broken Circuit",startModel);
+            double analogEnergy=0,modelDifference=0;
+            for(const float value:analogFromModelPcm)analogEnergy+=std::abs(static_cast<double>(value));
+            if(analogFromModelPcm.size()==brokenPcm.size())
+                for(std::size_t i=0;i<analogFromModelPcm.size();++i)
+                    modelDifference=std::max(modelDifference,std::abs(static_cast<double>(analogFromModelPcm[i])-static_cast<double>(brokenPcm[i])));
+            check(analogEnergy>1e-6&&modelDifference<1e-6,
+                  (juce::String("Analog factory recall from non-Analog model ")+juce::String(startModel)+" produces reference Analog PCM").toRawUTF8());
+        }
         std::cerr<<"AUDIT drone synth presets init="<<initEnergy<<" broken="<<brokenEnergy
                  <<" maxDifference="<<maxPresetDifference<<'\n';
+        // Model-aware factory recall switches native model and appended controls
+        // while retaining notes, sequence, chain and remembered preset name.
+        struct ModelFactoryCase { const char* preset; int model; const char* key; double value; };
+        const ModelFactoryCase modelFactories[]={
+            {"Sub Kick",1,"pitchAmount",40.0},
+            {"Noise Snare",2,"noiseMix",0.85},
+            {"Anvil Strike",3,"ampDecay",0.42},
+            {"Granular Storm",4,"attack",0.05}};
+        const auto beforeModelRecall=droneState(0);
+        for(const auto& item:modelFactories){
+            const auto r=recallSynth(item.preset);
+            check(static_cast<bool>(r["ok"]),(juce::String("Model factory preset recall accepted: ")+item.preset).toRawUTF8());
+            const auto state=droneState(0);
+            check(state["synthPreset"].toString()==item.preset
+                  &&static_cast<int>(state["params"]["model"])==item.model
+                  &&std::abs(double(state["params"][item.key])-item.value)<1e-5,
+                  (juce::String("Model factory preset applies model and parameters: ")+item.preset).toRawUTF8());
+            for(const auto* key:{"steps","gates","vels","chain","signalChain","fxMask","name","muted","playing"})
+                check(juce::JSON::toString(beforeModelRecall[key],false)==juce::JSON::toString(state[key],false),
+                      (juce::String("Model factory preset preserves drone ")+key).toRawUTF8());
+        }
+        const auto modelPcm=[&](const char* name){return renderSynthPcm(name);};
+        const auto kickPcm=modelPcm("Sub Kick");
+        const auto snarePcm=modelPcm("Noise Snare");
+        const auto metalPcm=modelPcm("Anvil Strike");
+        const auto texturePcm=modelPcm("Granular Storm");
+        const auto pcmEnergy=[](const std::vector<float>& samples){
+            double energy=0;for(const float v:samples)energy+=std::abs(double(v));return energy;};
+        const auto pcmDifference=[](const std::vector<float>& a,const std::vector<float>& b){
+            double difference=0;
+            if(a.size()==b.size())for(std::size_t i=0;i<a.size();++i)
+                difference=std::max(difference,std::abs(double(a[i])-double(b[i])));
+            return difference;};
+        check(pcmEnergy(kickPcm)>1e-6&&pcmEnergy(snarePcm)>1e-6
+              &&pcmEnergy(metalPcm)>1e-6&&pcmEnergy(texturePcm)>1e-6,
+              "Every model-specific factory preset produces audible native stereo PCM");
+        check(pcmDifference(kickPcm,snarePcm)>1e-4&&pcmDifference(kickPcm,metalPcm)>1e-4
+              &&pcmDifference(kickPcm,texturePcm)>1e-4&&pcmDifference(initPcm,kickPcm)>1e-4,
+              "Kick, Snare, Metal and Texture factory presets produce distinct audible output");
+        // Analog factory presets recalled from any non-Analog model must
+        // return the model to Analog, apply the exact reference parameters,
+        // preserve notes/velocities/chain/name/transport and produce audible
+        // PCM identical to the same preset recalled from Analog.
+        auto expectedCatalogValue=[&](const juce::String& key,const juce::var& value)->double {
+            if(!value.isString())return static_cast<double>(value);
+            const auto text=value.toString();
+            if(key=="filterType")
+                return text=="lowpass"?0.0:(text=="highpass"?1.0:(text=="bandpass"?2.0:3.0));
+            if(key=="noiseType")
+                return text=="white"?0.0:(text=="pink"?1.0:2.0);
+            return text=="sine"?0.0:(text=="triangle"?1.0:(text=="sawtooth"?2.0:(text=="square"?3.0:4.0)));
+        };
+        const auto beforeAnalogRecall=droneState(0);
+        const char* const preservedKeys[]={"steps","gates","vels","chain","signalChain","fxMask","name","muted","playing"};
+        for(int modelId=1;modelId<=4;++modelId){
+            for(int i=0;i<23;++i){
+                auto* modelEdit=new juce::DynamicObject;
+                modelEdit->setProperty("operation","drone");modelEdit->setProperty("action","param");modelEdit->setProperty("id",0);
+                modelEdit->setProperty("key","model");modelEdit->setProperty("value",modelId);
+                modelEdit->setProperty("generation",snap()["generation"]);
+                modelEdit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                check(static_cast<bool>(p->request({juce::var(modelEdit)})["ok"])
+                      &&static_cast<int>(droneState(0)["params"]["model"])==modelId,
+                      "Native drone selects non-Analog model before analog factory recall");
+                const auto presetName=catalog[i]["name"].toString();
+                const auto r=recallSynth(presetName);
+                const auto state=droneState(0);
+                check(static_cast<bool>(r["ok"])&&static_cast<int>(state["params"]["model"])==0
+                      &&state["synthPreset"].toString()==presetName,
+                      (juce::String("Analog factory preset resets non-Analog model to Analog: ")+presetName).toRawUTF8());
+                const auto* presetParams=catalog[i]["params"].getDynamicObject();
+                check(presetParams!=nullptr,"Analog catalog entry exposes reference params");
+                if(presetParams!=nullptr)
+                    for(const auto& property:presetParams->getProperties()){
+                        const auto key=property.name.toString();
+                        const auto actual=double(state["params"][key.toRawUTF8()]);
+                        const auto expected=expectedCatalogValue(key,property.value);
+                        check(std::abs(actual-expected)<1e-5,
+                              (juce::String("Analog factory preset applies expected ")+key+" from model "+juce::String(modelId)+": "+presetName).toRawUTF8());
+                    }
+                for(const auto* key:preservedKeys)
+                    check(juce::JSON::toString(beforeAnalogRecall[key],false)==juce::JSON::toString(state[key],false),
+                          (juce::String("Analog factory preset from non-Analog model preserves drone ")+key).toRawUTF8());
+            }
+        }
     }
     // User synth preset library: bounded stable-ID persistence, shared
     // save/apply/delete commands, atomic stale/expiry/malformed/capacity
@@ -4463,7 +4607,9 @@ static int droneProcessorTests(int block) {
         const char* const synthKeys[]={
             "volume","detune","unison","subMix","noiseMix","osc1Type","osc2Type","subType","noiseType",
             "cutoff","res","envMod","drive","attack","decay","sustain","release","punch","fmAmt",
-            "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","filterType"
+            "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","filterType",
+            "model","strike","pitchAmount","pitchDecay","ampDecay","tone","brightness","variation","modal",
+            "textureMorph","textureMotion","textureGrain"
         };
         auto userPresetList=[&](){return p->request({juce::JSON::parse(R"({"operation":"drone","action":"userPresetList"})")});};
         auto droneRevision=[&](int id){return static_cast<juce::int64>(snap()["droneParamRevisions"][id]);};
@@ -4557,8 +4703,8 @@ static int droneProcessorTests(int block) {
               &&snap()["droneUserPresets"][0]["name"].toString()=="My Lead Patch",
               "Snapshot lists saved user synth preset ID/name");
         const auto savedParams1=firstSave["preset"]["params"];
-        check(savedParams1.isObject()&&savedParams1.getDynamicObject()->getProperties().size()==26,
-              "Saved user synth preset captures exactly the bounded synth parameter set");
+        check(savedParams1.isObject()&&savedParams1.getDynamicObject()->getProperties().size()==38,
+              "Saved user synth preset captures model and all bounded synth parameters");
         for(const auto* key:synthKeys){
             check(savedParams1.getProperty(key,{}).isVoid()==false,
                   (juce::String("Saved user preset contains synth param ")+key).toRawUTF8());
@@ -4908,11 +5054,6 @@ static int droneProcessorTests(int block) {
         }
         {
             auto bad=fullTree.createCopy();
-            bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(0).setProperty("name","Init",nullptr);
-            expectMalformedTree(bad,"Factory-name collision in saved library rejected atomically");
-        }
-        {
-            auto bad=fullTree.createCopy();
             auto node=bad.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary").getChild(0);
             auto tokens=juce::StringArray::fromTokens(node.getProperty("params").toString()," ","");
             tokens.remove(static_cast<int>(tokens.size())-1);
@@ -4943,6 +5084,392 @@ static int droneProcessorTests(int block) {
             }
             lib.setProperty("nextPresetId","2000",nullptr);
             expectMalformedTree(bad,"Over-capacity saved user preset library rejected atomically");
+        }
+        // Model-aware user presets, legacy 26-value compatibility, rename and
+        // model/sound roundtrip. These run after the analog library regressions
+        // so the original analog save/apply/delete/capacity behavior is retained.
+        {
+            auto findListEntry=[&](const juce::String& name)->juce::var {
+                const auto list=userPresetList()["presets"];
+                for(int i=0;i<list.size();++i)if(list[i]["name"].toString()==name)return list[i];
+                return {};
+            };
+            const auto analogNamed=findListEntry("My Lead Patch");
+            check(analogNamed.isObject(),"Analog user preset fixture is present before model tests");
+            const auto analogPresetId=static_cast<juce::int64>(analogNamed["id"]);
+            // Legacy saved library entries with exactly 26 space-separated values
+            // load as Analog with neutral model controls and remain applicable.
+            {
+                auto legacyTree=fullTree.createCopy();
+                auto lib=legacyTree.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary");
+                check(lib.getNumChildren()>0,"Legacy library fixture has a stored preset");
+                auto node=lib.getChild(0);
+                auto tokens=juce::StringArray::fromTokens(node.getProperty("params").toString()," ","");
+                check(tokens.size()==38,"Current saved user preset stores 38 values");
+                juce::String legacyText;
+                for(int i=0;i<26;++i){if(i)legacyText+=' ';legacyText+=tokens[i];}
+                node.setProperty("params",legacyText,nullptr);
+                juce::MemoryBlock legacyBlock;p->copyXmlToBinary(*legacyTree.createXml(),legacyBlock);
+                p->setStateInformation(legacyBlock.getData(),static_cast<int>(legacyBlock.getSize()));pump();
+                const auto list=userPresetList()["presets"];
+                check(list.size()>0&&list[0]["params"]["model"].toString()=="0"
+                      &&list[0]["params"].getDynamicObject()->getProperties().size()==38,
+                      "Legacy 26-value saved user preset loads as Analog with default model controls");
+                const auto legacyName=list[0]["name"].toString();
+                const auto legacyId=static_cast<juce::int64>(list[0]["id"]);
+                const auto legacyApply=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("presetId",legacyId);
+                    o.setProperty("expectedRevision",droneRevision(0));
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(legacyApply["ok"])
+                      &&droneState(0)["synthPreset"].toString()==legacyName
+                      &&static_cast<int>(droneState(0)["params"]["model"])==0,
+                      "Legacy 26-value user preset applies as an Analog sound");
+                p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
+            }
+            // Rename keeps stable ID and sound, updates remembered drone labels,
+            // advances the library revision and rejects conflicts/stale edits.
+            {
+                const auto beforeRenameDrone=droneState(0);
+                const auto beforeParams=analogNamed["params"];
+                const auto renamedName=juce::String("Analog Lead Renamed");
+                const auto renameReply=droneEditRequest("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);
+                    o.setProperty("name",renamedName);
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(renameReply["ok"])
+                      &&static_cast<juce::int64>(renameReply["libraryRevision"])>0,
+                      "User preset rename accepted with fresh library revision");
+                const auto afterRenameDrone=droneState(0);
+                check(afterRenameDrone["synthPreset"].toString()==(""+(beforeRenameDrone["synthPreset"].toString()=="My Lead Patch"?renamedName:beforeRenameDrone["synthPreset"].toString())),
+                      "User preset rename updates affected remembered drone labels");
+                for(const auto* key:{"steps","gates","vels","chain","signalChain","fxMask","name","muted","playing"})
+                    check(juce::JSON::toString(beforeRenameDrone[key],false)==juce::JSON::toString(afterRenameDrone[key],false),
+                          (juce::String("User preset rename preserves drone ")+key).toRawUTF8());
+                const auto renamedEntry=findListEntry(renamedName);
+                check(renamedEntry.isObject()
+                      &&static_cast<juce::int64>(renamedEntry["id"])==analogPresetId
+                      &&juce::JSON::toString(renamedEntry["params"],false)==juce::JSON::toString(beforeParams,false),
+                      "User preset rename keeps stable ID and exact sound parameters");
+                const auto sameNameBefore=stateSignature();
+                const auto sameNameRevision=libraryRevision();
+                const auto sameNameReply=droneEditRequest("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);
+                    o.setProperty("name",renamedName);
+                    o.setProperty("expectedLibraryRevision",sameNameRevision);
+                });
+                check(static_cast<bool>(sameNameReply["ok"])
+                      &&static_cast<juce::int64>(sameNameReply["presetId"])==analogPresetId
+                      &&static_cast<juce::int64>(sameNameReply["libraryRevision"])==sameNameRevision
+                      &&sameNameBefore==stateSignature(),
+                      "Same-name user preset rename is a safe no-op without advancing sound or library state");
+                const auto sameNameEntry=findListEntry(renamedName);
+                check(sameNameEntry.isObject()
+                      &&static_cast<juce::int64>(sameNameEntry["id"])==analogPresetId
+                      &&juce::JSON::toString(sameNameEntry["params"],false)==juce::JSON::toString(beforeParams,false),
+                      "Same-name user preset rename keeps stable ID and exact sound parameters");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name",renamedName);
+                    o.setProperty("expectedLibraryRevision",libraryRevision()-1);
+                },"Stale same-name library revision rename rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name","Bright Lead");
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                },"Duplicate user preset rename rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name","Init");
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                },"Factory-name user preset rename rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name","Bad\nName");
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                },"Invalid user preset rename name rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",999);o.setProperty("name","Missing Preset");
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                },"Unknown user preset rename rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name","Stale Rename");
+                    o.setProperty("expectedLibraryRevision",libraryRevision()-1);
+                },"Stale library revision rename rejected atomically");
+                expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",analogPresetId);o.setProperty("name","Bad Revision");
+                    o.setProperty("expectedLibraryRevision","bad");
+                },"Malformed library revision rename rejected atomically");
+            }
+            // Saving with a non-analog model captures model and appended controls;
+            // applying restores model/sound while preserving notes, chain, name.
+            {
+                setDroneParam(0,"model",4);
+                setDroneParam(0,"textureMorph",0.82);
+                setDroneParam(0,"textureMotion",0.71);
+                setDroneParam(0,"textureGrain",0.19);
+                setDroneParam(0,"tone",0.44);
+                setDroneParam(0,"attack",0.07);
+                const auto modelSave=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("name","Texture User Model");
+                    o.setProperty("expectedRevision",droneRevision(0));
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(modelSave["ok"]),"Texture user synth preset save accepted");
+                const auto modelPresetId=static_cast<juce::int64>(modelSave["preset"]["id"]);
+                check(static_cast<int>(modelSave["preset"]["model"])==4
+                      &&static_cast<int>(modelSave["preset"]["params"]["model"])==4
+                      &&std::abs(double(modelSave["preset"]["params"]["textureMorph"])-0.82)<1e-6,
+                      "Saved model user preset captures model and texture sound controls");
+                check(snap()["droneUserPresets"][snap()["droneUserPresets"].size()-1]["model"]
+                          .toString()=="4",
+                      "Snapshot reports saved user preset model for menu grouping");
+                // Different live model/sound and notes/sequence to protect on recall.
+                setDroneParam(0,"model",1);
+                setDroneParam(0,"strike",0.11);
+                command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.25})");
+                command(R"({"operation":"drone","action":"name","id":0,"value":"Model Destination"})");
+                const auto beforeModelApply=droneState(0);
+                const auto modelApply=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("presetId",modelPresetId);
+                    o.setProperty("expectedRevision",droneRevision(0));
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(modelApply["ok"]),"Texture user synth preset apply accepted");
+                const auto afterModelApply=droneState(0);
+                check(static_cast<int>(afterModelApply["params"]["model"])==4
+                      &&std::abs(double(afterModelApply["params"]["textureMorph"])-0.82)<1e-6
+                      &&std::abs(double(afterModelApply["params"]["textureMotion"])-0.71)<1e-6
+                      &&std::abs(double(afterModelApply["params"]["textureGrain"])-0.19)<1e-6
+                      &&std::abs(double(afterModelApply["params"]["attack"])-0.07)<1e-6,
+                      "Model user preset restores model and sound parameters");
+                check(afterModelApply["synthPreset"].toString()=="Texture User Model"
+                      &&afterModelApply["name"].toString()=="Model Destination",
+                      "Model user preset restores its label and preserves drone name");
+                for(const auto* key:{"steps","gates","vels","chain","signalChain"})
+                    check(juce::JSON::toString(beforeModelApply[key],false)==juce::JSON::toString(afterModelApply[key],false),
+                          (juce::String("Model user preset preserves drone ")+key).toRawUTF8());
+                // Saved-state roundtrip keeps model values and user preset library.
+                juce::MemoryBlock modelRoundtrip;p->getStateInformation(modelRoundtrip);
+                const auto savedModelDrone=droneState(0);
+                const auto savedModelLibrary=userPresetList()["presets"];
+                p->setStateInformation(modelRoundtrip.getData(),static_cast<int>(modelRoundtrip.getSize()));pump();
+                check(juce::JSON::toString(savedModelDrone,false)==juce::JSON::toString(droneState(0),false)
+                      &&juce::JSON::toString(savedModelLibrary,false)==juce::JSON::toString(userPresetList()["presets"],false),
+                      "Model-aware drone and user preset library survive saved-state roundtrip");
+            }
+        }
+        // Pre-factory DroneState v6 compatibility: user presets whose names now
+        // collide with newly appended factory presets load with exact stable IDs,
+        // names, 26-value Analog sound/defaults and remembered drone labels.
+        // Both the factory and colliding user preset stay listable/applicable,
+        // save/reload preserves them, and new saves/renames still reject factory
+        // names atomically (same-name confirmation remains a safe no-op).
+        {
+            const char* const appendedDefaults[12]={
+                "model","strike","pitchAmount","pitchDecay","ampDecay","tone",
+                "brightness","variation","modal","textureMorph","textureMotion","textureGrain"};
+            const double appendedDefaultValues[12]={0,0.55,18.0,0.035,0.4,0.6,0.55,0.25,0.55,0.35,0.30,0.45};
+            auto first26Text=[&](const juce::String& text){
+                const auto tokens=juce::StringArray::fromTokens(text," ","");
+                check(tokens.size()==38,"Collision fixture starts from 38-value saved params");
+                juce::String result;
+                for(int i=0;i<26;++i){if(i)result+=' ';result+=tokens[i];}
+                return result;
+            };
+            auto collisionTree=fullTree.createCopy();
+            auto collisionRoot=collisionTree.getChildWithName("DroneState");
+            auto collisionLib=collisionRoot.getChildWithName("DroneSynthPresetLibrary");
+            const auto legacySubKick=first26Text(collisionLib.getChild(0).getProperty("params").toString());
+            const auto legacyNoiseSnare=first26Text(collisionLib.getChild(1).getProperty("params").toString());
+            while(collisionLib.getNumChildren()>0)collisionLib.removeChild(0,nullptr);
+            auto addLegacyPreset=[&](int id,const juce::String& name,const juce::String& params){
+                juce::ValueTree node("SynthPreset");
+                node.setProperty("id",juce::String(id),nullptr);
+                node.setProperty("name",name,nullptr);
+                node.setProperty("params",params,nullptr);
+                collisionLib.appendChild(node,nullptr);
+            };
+            addLegacyPreset(7,"Sub Kick",legacySubKick);
+            addLegacyPreset(12,"Noise Snare",legacyNoiseSnare);
+            collisionLib.setProperty("nextPresetId","13",nullptr);
+            collisionRoot.getChild(0).setProperty("synthPreset","Sub Kick",nullptr);
+            collisionRoot.getChild(1).setProperty("synthPreset","Noise Snare",nullptr);
+            juce::MemoryBlock collisionBlock;
+            p->copyXmlToBinary(*collisionTree.createXml(),collisionBlock);
+            p->setStateInformation(collisionBlock.getData(),static_cast<int>(collisionBlock.getSize()));pump();
+            const auto loadedDrones=snap()["drones"];
+            const auto loadedList=userPresetList();
+            const auto loadedPresets=loadedList["presets"];
+            check(droneState(0)["synthPreset"].toString()=="Sub Kick"
+                  &&droneState(1)["synthPreset"].toString()=="Noise Snare",
+                  "Legacy factory-colliding user presets preserve remembered drone labels on load");
+            check(static_cast<int>(snap()["droneUserPresets"].size())==2
+                  &&static_cast<juce::int64>(loadedPresets.size())==2
+                  &&static_cast<juce::int64>(loadedPresets[0]["id"])==7
+                  &&loadedPresets[0]["name"].toString()=="Sub Kick"
+                  &&static_cast<juce::int64>(loadedPresets[1]["id"])==12
+                  &&loadedPresets[1]["name"].toString()=="Noise Snare",
+                  "Legacy factory-colliding user presets load with exact stable IDs and names");
+            const juce::String legacyTexts[2]={legacySubKick,legacyNoiseSnare};
+            for(int index=0;index<2;++index){
+                const auto entry=loadedPresets[index];
+                const auto params=entry["params"];
+                check(static_cast<int>(entry["model"])==0
+                      &&params.isObject()
+                      &&params.getDynamicObject()->getProperties().size()==38,
+                      "Legacy factory-colliding user preset loads as 38-value Analog defaults");
+                const auto tokens=juce::StringArray::fromTokens(legacyTexts[index]," ","");
+                for(int p=0;p<26;++p)
+                    check(std::abs(double(params[synthKeys[p]])-tokens[p].getDoubleValue())<1e-6,
+                          (juce::String("Legacy colliding preset preserves legacy value ")+synthKeys[p]).toRawUTF8());
+                for(int p=0;p<12;++p)
+                    check(std::abs(double(params[appendedDefaults[p]])-appendedDefaultValues[p])<1e-6,
+                          (juce::String("Legacy colliding preset keeps default ")+appendedDefaults[p]).toRawUTF8());
+            }
+            bool hasFactorySubKick=false,hasFactoryNoiseSnare=false;
+            const auto loadedFactoryCatalog=snap()["dronePresets"];
+            for(int i=0;i<loadedFactoryCatalog.size();++i){
+                if(loadedFactoryCatalog[i]["name"].toString()=="Sub Kick")hasFactorySubKick=true;
+                if(loadedFactoryCatalog[i]["name"].toString()=="Noise Snare")hasFactoryNoiseSnare=true;
+            }
+            check(loadedFactoryCatalog.size()==43&&hasFactorySubKick&&hasFactoryNoiseSnare,
+                  "Factory catalog still exposes both same-named factory presets");
+            auto applyUserAndCheck=[&](juce::int64 presetId,const juce::String& expectedName,const juce::String& legacyText){
+                const auto beforeRevision=droneRevision(0);
+                const auto reply=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("presetId",presetId);
+                    o.setProperty("expectedRevision",beforeRevision);
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(reply["ok"]),"Legacy colliding user preset applies by stable ID");
+                const auto state=droneState(0);
+                const auto tokens=juce::StringArray::fromTokens(legacyText," ","");
+                check(state["synthPreset"].toString()==expectedName
+                      &&static_cast<int>(state["params"]["model"])==0
+                      &&std::abs(double(state["params"]["cutoff"])-tokens[9].getDoubleValue())<1e-6
+                      &&std::abs(double(state["params"]["volume"])-tokens[0].getDoubleValue())<1e-6
+                      &&std::abs(double(state["params"]["textureMorph"])-0.35)<1e-6,
+                      "Applying legacy colliding preset restores 26-value Analog sound and defaults");
+                return state;
+            };
+            applyUserAndCheck(7,"Sub Kick",legacySubKick);
+            // Recalling the same-named factory preset uses its exact model/params
+            // and leaves the colliding user library entry untouched.
+            const auto factorySubKick=droneEditRequest("synthPreset",[&](juce::DynamicObject& o){
+                o.setProperty("id",0);o.setProperty("preset","Sub Kick");
+                o.setProperty("expectedRevision",droneRevision(0));
+            });
+            check(static_cast<bool>(factorySubKick["ok"])
+                  &&static_cast<int>(droneState(0)["params"]["model"])==1
+                  &&std::abs(double(droneState(0)["params"]["pitchAmount"])-40.0)<1e-6
+                  &&droneState(0)["synthPreset"].toString()=="Sub Kick"
+                  &&static_cast<juce::int64>(userPresetList()["presets"].size())==2,
+                  "Same-named factory preset recalls its model without dropping the legacy user preset");
+            applyUserAndCheck(12,"Noise Snare",legacyNoiseSnare);
+            const auto factoryNoiseSnare=droneEditRequest("synthPreset",[&](juce::DynamicObject& o){
+                o.setProperty("id",0);o.setProperty("preset","Noise Snare");
+                o.setProperty("expectedRevision",droneRevision(0));
+            });
+            check(static_cast<bool>(factoryNoiseSnare["ok"])
+                  &&static_cast<int>(droneState(0)["params"]["model"])==2
+                  &&std::abs(double(droneState(0)["params"]["noiseMix"])-0.85)<1e-6
+                  &&droneState(0)["synthPreset"].toString()=="Noise Snare",
+                  "Same-named Snare factory preset recalls its model without dropping the legacy user preset");
+            // Save/reload preserves the exact IDs, names, params and labels.
+            const auto collisionListBeforeSave=userPresetList()["presets"];
+            const auto collisionDronesBeforeSave=snap()["drones"];
+            juce::MemoryBlock collisionSaved;p->getStateInformation(collisionSaved);
+            auto collisionSavedXml=p->getXmlFromBinary(collisionSaved.getData(),static_cast<int>(collisionSaved.getSize()));
+            check(collisionSavedXml!=nullptr,"Colliding legacy state saves as valid XML");
+            auto collisionSavedTree=juce::ValueTree::fromXml(*collisionSavedXml);
+            auto savedLib=collisionSavedTree.getChildWithName("DroneState").getChildWithName("DroneSynthPresetLibrary");
+            check(savedLib.getNumChildren()==2
+                  &&savedLib.getChild(0).getProperty("name").toString()=="Sub Kick"
+                  &&savedLib.getChild(1).getProperty("name").toString()=="Noise Snare"
+                  &&savedLib.getProperty("nextPresetId").toString()=="13",
+                  "Saved state preserves colliding legacy user preset IDs/names");
+            p->setStateInformation(collisionSaved.getData(),static_cast<int>(collisionSaved.getSize()));pump();
+            check(juce::JSON::toString(collisionListBeforeSave,false)==juce::JSON::toString(userPresetList()["presets"],false)
+                  &&juce::JSON::toString(collisionDronesBeforeSave,false)==juce::JSON::toString(snap()["drones"],false),
+                  "Colliding legacy presets and remembered labels survive save/load exactly");
+            const auto collisionLibrary=libraryRevision();
+            const auto collisionDroneRevision=droneRevision(0);
+            const auto collisionSignatureBefore=stateSignature();
+            for(const auto* factoryName:{"Sub Kick","Noise Snare"}){
+                const auto rejected=expectUserReject("userPresetSave",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("name",juce::String(factoryName));
+                    o.setProperty("expectedRevision",collisionDroneRevision);
+                    o.setProperty("expectedLibraryRevision",collisionLibrary);
+                },"New user preset save rejects factory-name collision");
+                check(rejected["error"].toString().contains("factory preset"),
+                      "Rejected factory-name save reports the collision policy");
+            }
+            const auto sameNameSubKick=droneEditRequest("userPresetRename",[&](juce::DynamicObject& o){
+                o.setProperty("presetId",7);o.setProperty("name","Sub Kick");
+                o.setProperty("expectedLibraryRevision",collisionLibrary);
+            });
+            check(static_cast<bool>(sameNameSubKick["ok"])
+                  &&static_cast<juce::int64>(sameNameSubKick["presetId"])==7
+                  &&static_cast<juce::int64>(sameNameSubKick["libraryRevision"])==collisionLibrary
+                  &&collisionSignatureBefore==stateSignature(),
+                  "Confirming an unchanged legacy colliding name is a safe no-op");
+            const auto renameToFactory=expectUserReject("userPresetRename",[&](juce::DynamicObject& o){
+                o.setProperty("presetId",7);o.setProperty("name","Noise Snare");
+                o.setProperty("expectedLibraryRevision",collisionLibrary);
+            },"Rename to a factory-name collision is rejected atomically");
+            check(renameToFactory["error"].toString().contains("factory preset"),
+                  "Rejected factory-name rename reports the collision policy");
+            const auto collisionDrone0Before=droneState(0);
+            const auto collisionDrone1Before=droneState(1);
+            const auto renameLegacy=droneEditRequest("userPresetRename",[&](juce::DynamicObject& o){
+                o.setProperty("presetId",12);o.setProperty("name","Legacy Snare Renamed");
+                o.setProperty("expectedLibraryRevision",collisionLibrary);
+            });
+            check(static_cast<bool>(renameLegacy["ok"])
+                  &&static_cast<juce::int64>(renameLegacy["presetId"])==12
+                  &&droneState(0)["synthPreset"].toString()=="Noise Snare"
+                  &&static_cast<int>(droneState(0)["params"]["model"])==2
+                  &&juce::JSON::toString(droneState(0),false)==juce::JSON::toString(collisionDrone0Before,false)
+                  &&droneState(1)["synthPreset"].toString()=="Legacy Snare Renamed"
+                  &&static_cast<int>(droneState(1)["params"]["model"])==0
+                  &&juce::JSON::toString(droneState(1)["params"],false)==juce::JSON::toString(collisionDrone1Before["params"],false)
+                  &&static_cast<juce::int64>(userPresetList()["presets"].size())==2
+                  &&userPresetList()["presets"][1]["name"].toString()=="Legacy Snare Renamed",
+                  "Renaming a legacy colliding preset relabels only matching-model drones and keeps the factory-labelled model-2 drone");
+            // Post-rename recall still resolves the factory name to the model-2
+            // synth and the renamed user preset to the Analog legacy sound.
+            const auto postRenameFactory=droneEditRequest("synthPreset",[&](juce::DynamicObject& o){
+                o.setProperty("id",0);o.setProperty("preset","Noise Snare");
+                o.setProperty("expectedRevision",droneRevision(0));
+            });
+            check(static_cast<bool>(postRenameFactory["ok"])
+                  &&droneState(0)["synthPreset"].toString()=="Noise Snare"
+                  &&static_cast<int>(droneState(0)["params"]["model"])==2,
+                  "Factory Snare recall stays on the model-2 drone after the colliding user preset is renamed");
+            const auto postRenameUser=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+                o.setProperty("id",1);o.setProperty("presetId",12);
+                o.setProperty("expectedRevision",droneRevision(1));
+                o.setProperty("expectedLibraryRevision",libraryRevision());
+            });
+            check(static_cast<bool>(postRenameUser["ok"])
+                  &&droneState(1)["synthPreset"].toString()=="Legacy Snare Renamed"
+                  &&static_cast<int>(droneState(1)["params"]["model"])==0,
+                  "Renamed legacy user preset applies its Analog sound and label by stable ID");
+            const auto renamedDrone0=droneState(0);
+            const auto renamedDrone1=droneState(1);
+            const auto renamedList=userPresetList()["presets"];
+            juce::MemoryBlock renamedSaved;p->getStateInformation(renamedSaved);
+            p->setStateInformation(renamedSaved.getData(),static_cast<int>(renamedSaved.getSize()));pump();
+            check(juce::JSON::toString(renamedDrone0,false)==juce::JSON::toString(droneState(0),false)
+                  &&juce::JSON::toString(renamedDrone1,false)==juce::JSON::toString(droneState(1),false)
+                  &&juce::JSON::toString(renamedList,false)==juce::JSON::toString(userPresetList()["presets"],false)
+                  &&droneState(0)["synthPreset"].toString()=="Noise Snare"
+                  &&static_cast<int>(droneState(0)["params"]["model"])==2
+                  &&droneState(1)["synthPreset"].toString()=="Legacy Snare Renamed"
+                  &&static_cast<int>(droneState(1)["params"]["model"])==0,
+                  "Post-rename factory/user labels, models and preset library survive save/reload");
+            p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
+            check(juce::JSON::toString(snap()["drones"],false)==juce::JSON::toString(fullDrones,false),
+                  "Restored full state after collision compatibility checks");
         }
         // Audible native PCM for two distinct saved user presets at 64/128 blocks.
         command(R"({"operation":"drone","action":"stopAll"})");
