@@ -1355,12 +1355,21 @@ python tools/aion.py input set --source hosted-instrument
 
 Live plugin state capture boundary: the opaque state stored in
 `HostedInstrumentState`, returned by `hosted get`, and saved with host/project
-state is captured only when the runtime is created by `load`, `setState`, host
-state restore or project open. Later live parameter/UI/MIDI changes inside the
-plugin are not recaptured into that blob, so saving a session does not preserve
-plugin-internal edits made after the last load/setState. Recapture is not done on
-the message thread while the instance is active on audio; a safe off-audio
-recapture path remains future work.
+state is captured when the runtime is created by `load`, `setState`, host state
+restore or project open, and is recaptured from the live plugin on host/project
+save. Recapture uses a bounded off-audio worker after the active InputId 0
+runtime is detached through lock-free audio activity gates, so the plugin's
+`getStateInformation` is never called from the audio callback or concurrently
+with `processBlock`. The existing runtime is returned to the pending handoff
+after capture; the audio source is silent only while the runtime is detached.
+A failed, unavailable, busy, superseded or timed-out (250 ms budget) recapture
+keeps the previous committed state intact instead of writing an empty, partial
+or oversized blob. Snapshot/`hosted get` expose `recaptureStatus`
+(`none`/`idle`/`captured`/`failed`/`timeout`/`busy`/`stale`), `recaptureError`
+and the existing `error` field for the reported failure. Generation, serial and
+publication-epoch guards reject stale results after rapid save/setState/load/
+unload or host generation changes. The XML `HostedInstrumentState` v1 schema and
+legacy states without that section are unchanged.
 
 Mutating hosted commands and mixer requests require the current audio
 `generation`; hosted commands also require a fresh `expiresAt` within five

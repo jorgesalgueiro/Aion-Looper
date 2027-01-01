@@ -20,6 +20,10 @@ inline constexpr std::size_t hostedManufacturerBytes=256;
 inline constexpr std::size_t hostedVersionBytes=64;
 inline constexpr std::size_t hostedInstrumentStateMaxBytes=384u*1024u;
 inline constexpr std::uint32_t hostedInstrumentStateVersion=1;
+// Bounded host/project save recapture budget. The active plugin is detached from
+// rendering for this short off-audio transaction; failure/timeout keeps the last
+// committed opaque state.
+inline constexpr double hostedInstrumentRecaptureTimeoutMs=250.0;
 struct HostedPluginIdentity {
     std::string format; // Canonical "VST3" or "LV2".
     std::string identifier; // Stable JUCE fileOrIdentifier path/URI, never a display index.

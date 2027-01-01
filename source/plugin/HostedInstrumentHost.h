@@ -4,12 +4,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -46,13 +50,70 @@ struct HostedRuntime {
     HostedRuntime& operator=(const HostedRuntime&)=delete;
 };
 class HostedInstrumentHost final : public HostedInstrumentSource, public HostedEffectSource {
+private:
+    struct StateCaptureMailbox {
+        enum RuntimeState : int {capturing=0,returned=1,superseded=2,adopted=3};
+        std::uint64_t serial=0;
+        std::uint64_t publicationEpoch=0;
+        HostedRuntime* detachedRuntime=nullptr; // Handed to the owned off-audio worker.
+        HostedRuntime* returnedRuntime=nullptr; // Owned after runtimeState becomes returned.
+        std::atomic<int> runtimeState{capturing};
+        std::atomic<bool> workerDone{false};
+        std::atomic<bool> resultAbandoned{false};
+        std::mutex resultMutex;
+        std::condition_variable resultReady;
+        bool captured=false;
+        std::vector<std::uint8_t> bytes;
+        juce::String error;
+        ~StateCaptureMailbox(){
+            if(runtimeState.load(std::memory_order_acquire)==returned&&returnedRuntime)
+                delete returnedRuntime;
+        }
+    };
+    struct StateCaptureWorker {
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::shared_ptr<StateCaptureMailbox> mailbox;
+        bool stop=false;
+    };
+    struct AudioActivityGuard {
+        std::atomic<int>* counter=nullptr;
+        AudioActivityGuard(std::atomic<int>& value,bool enabled) noexcept {
+            if(enabled){counter=&value;counter->fetch_add(1,std::memory_order_seq_cst);}
+        }
+        ~AudioActivityGuard(){
+            if(counter)counter->fetch_sub(1,std::memory_order_seq_cst);
+        }
+        AudioActivityGuard(const AudioActivityGuard&)=delete;
+        AudioActivityGuard& operator=(const AudioActivityGuard&)=delete;
+    };
 public:
     enum class Mode : std::uint8_t {instrument=0,effect=1};
     using TestFactory=std::function<std::unique_ptr<juce::AudioPluginInstance>(const HostedPluginIdentity&,juce::String&)>;
+    struct StateCaptureResult {
+        bool recaptured=false;
+        bool timedOut=false;
+        bool busy=false;
+        bool stale=false;
+        juce::String error;
+        std::vector<std::uint8_t> state;
+    };
     explicit HostedInstrumentHost(Mode hostMode=Mode::instrument) : mode(hostMode) {
         testFactory=nullptr;
     }
     ~HostedInstrumentHost() override {
+        if(mode==Mode::instrument){
+            std::lock_guard<std::recursive_mutex> lock(publicationMutex);
+            abandonStateCaptureLocked();
+            audioCaptureMailbox.store(nullptr,std::memory_order_seq_cst);
+            captureMailbox.reset();
+            for(auto& slot:retiredCaptureMailboxes)slot.reset();
+            if(captureWorker){
+                {std::lock_guard<std::mutex> workerLock(captureWorker->mutex);captureWorker->stop=true;}
+                captureWorker->ready.notify_all();
+                captureWorker.reset();
+            }
+        }
         disposeOwned(pending.exchange(nullptr,std::memory_order_acq_rel));
         disposeOwned(staged.exchange(nullptr,std::memory_order_acq_rel));
         HostedRuntime* panicked=panicResetHead.exchange(nullptr,std::memory_order_acq_rel);
@@ -100,6 +161,13 @@ public:
     // audio block resumes it with its settings/identity intact. A newer pending
     // publication always wins over the older panic-reset runtime.
     void servicePanicReset() noexcept {
+        if(mode==Mode::instrument&&!panicResetHead.load(std::memory_order_acquire))return;
+        std::unique_lock<std::recursive_mutex> lock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            lock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
         HostedRuntime* list=panicResetHead.exchange(nullptr,std::memory_order_acq_rel);
         while(list){
             HostedRuntime* next=list->nextPanicReset.load(std::memory_order_relaxed);
@@ -117,13 +185,12 @@ public:
         }
     }
     void publish(std::unique_ptr<HostedRuntime> runtime) noexcept {
-        HostedRuntime* next=runtime.release();
-        // A null runtime is an explicit unload/clear handoff, not the absence of
-        // a publication. Keep it distinct in the single pending handoff word.
-        if(next){next->chainEpoch=0;next->useStartBypass=false;next->clearToken=false;}
-        else next=clearPendingMarker();
-        HostedRuntime* previous=pending.exchange(next,std::memory_order_acq_rel);
-        disposeOwned(previous);
+        if(mode==Mode::instrument){
+            std::lock_guard<std::recursive_mutex> lock(publicationMutex);
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
+        publishOwned(runtime.release());
     }
     // Native test seam only; never exposed through IPC/state. Forces the
     // preallocated clear-token fallback used when HostedRuntime allocation fails.
@@ -133,7 +200,13 @@ public:
     // a failed/aborted transaction rolls back the staged handoff without touching
     // any earlier accepted pending publication.
     void publishRuntime(std::unique_ptr<HostedRuntime> runtime,bool bypass,std::uint64_t epoch) noexcept {
-        if(!runtime){publishClear(epoch);return;}
+        std::unique_lock<std::recursive_mutex> lock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            lock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
+        if(!runtime){publishClearImpl(epoch);return;}
         auto* next=runtime.release();
         next->chainEpoch=epoch;
         next->useStartBypass=true;
@@ -143,26 +216,25 @@ public:
         stagePublication(next);
     }
     void publishClear(std::uint64_t epoch) noexcept {
-        HostedRuntime* token=nullptr;
-        if(!clearAllocationFailureForTest){
-            try{
-                auto owned=std::make_unique<HostedRuntime>(false);
-                owned->clearToken=true;
-                owned->chainEpoch=epoch;
-                owned->useStartBypass=false;
-                owned->startBypass=false;
-                token=owned.release();
-            }catch(...){}
+        std::unique_lock<std::recursive_mutex> lock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            lock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
         }
-        if(!token)token=acquirePooledClearToken(epoch);
-        if(!token)token=clearPendingMarker();
-        stagePublication(token);
+        publishClearImpl(epoch);
     }
     // Message owner only: promote the staged publication only after the mixer
     // configuration was accepted. If the audio owner already adopted the staged
     // publication (matching committed epoch), the old pending handoff is still
     // retired so it cannot revive behind the newer epoch.
     void commitStagedEpoch(std::uint64_t) noexcept {
+        std::unique_lock<std::recursive_mutex> lock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            lock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
         HostedRuntime* token=staged.exchange(nullptr,std::memory_order_seq_cst);
         HostedRuntime* old=token?pending.exchange(token,std::memory_order_acq_rel)
                                :pending.exchange(nullptr,std::memory_order_acq_rel);
@@ -172,6 +244,12 @@ public:
     // configure/mixer transaction. The earlier accepted pending publication is
     // deliberately left in place for the next audio block.
     void rollbackStagedEpoch(std::uint64_t epoch) noexcept {
+        std::unique_lock<std::recursive_mutex> lock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            lock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
         const auto previousCancelled=cancelledEpoch.load(std::memory_order_acquire);
         if(epoch>previousCancelled)cancelledEpoch.store(epoch,std::memory_order_release);
         HostedRuntime* token=staged.exchange(nullptr,std::memory_order_seq_cst);
@@ -723,6 +801,12 @@ public:
     // Called only at the stopped prepare boundary.
     bool prepare(double sampleRate,juce::String& error) {
         error={};
+        std::unique_lock<std::recursive_mutex> publicationLock(publicationMutex,std::defer_lock);
+        if(mode==Mode::instrument){
+            publicationLock.lock();
+            supersedeStateCaptureLocked();
+            ++publicationSerial;
+        }
         servicePanicReset();
         const bool effect=mode==Mode::effect;
         const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
@@ -750,6 +834,11 @@ public:
     // racing publish/rollback/commit off the audio callback and its ownership.
     void beginBlock(std::uint64_t chainEpoch) noexcept override {beginBlockEpoch(chainEpoch);}
     void beginBlockEpoch(std::uint64_t chainEpoch) noexcept {
+        AudioActivityGuard activity(audioActivity,mode==Mode::instrument);
+        if(mode==Mode::instrument){
+            if(stateCaptureRequestSerial.load(std::memory_order_seq_cst)!=0)return;
+            serviceAudioCaptureReturn();
+        }
         if(beforePendingSwapHook)beforePendingSwapHook(beforePendingSwapHookContext);
         if(const auto observed=staged.load(std::memory_order_acquire);
            observed&&!isLegacyMarker(observed)){
@@ -829,6 +918,9 @@ public:
     }
     bool render(float* left,float* right,int frames,const MidiEvent* events,std::size_t eventCount,
                 std::uint32_t frameOffset) noexcept override {
+        AudioActivityGuard activity(audioActivity,mode==Mode::instrument);
+        if(mode==Mode::instrument
+            &&stateCaptureRequestSerial.load(std::memory_order_seq_cst)!=0)return false;
         if(!left||!right||frames<=0||frames>HostedRuntime::blockCapacity)return false;
         HostedRuntime* runtime=active.load(std::memory_order_acquire);
         if(!runtime||runtime->failed.load(std::memory_order_relaxed))return false;
@@ -913,9 +1005,202 @@ public:
     }
     void endBlock() noexcept override {}
     void panic() noexcept override {
-        // Audio owner: detach the active runtime for off-audio reset instead of
-        // invoking arbitrary plugin code on the real-time callback. Audio stops
-        // touching the runtime once detached; render() fails closed meanwhile.
+        if(mode==Mode::instrument){
+            AudioActivityGuard activity(audioActivity,true);
+            if(stateCaptureRequestSerial.load(std::memory_order_seq_cst)!=0)return;
+            panicDetach();
+            return;
+        }
+        panicDetach();
+    }
+    // Off-audio host/project save recapture. The audio side is gated only by
+    // lock-free atomics/hazard slots; the plugin's opaque getStateInformation is
+    // called exclusively on the owned worker after the runtime is detached.
+    void serviceStateCapture() noexcept {
+        if(mode!=Mode::instrument)return;
+        std::lock_guard<std::recursive_mutex> lock(publicationMutex);
+        serviceCaptureMailboxLocked();
+        drainRetiredCaptureMailboxesLocked();
+    }
+    StateCaptureResult recaptureState(double timeoutMs=hostedInstrumentRecaptureTimeoutMs) {
+        StateCaptureResult result;
+        if(mode!=Mode::instrument){
+            result.error="Hosted instrument state recapture is only available for instruments";
+            return result;
+        }
+        const double budget=std::isfinite(timeoutMs)&&timeoutMs>0.0
+            ?timeoutMs:hostedInstrumentRecaptureTimeoutMs;
+        const auto deadline=std::chrono::steady_clock::now()
+            +std::chrono::milliseconds(static_cast<std::int64_t>(std::ceil(budget)));
+        std::uint64_t requestSerial=0;
+        {
+            std::lock_guard<std::recursive_mutex> publicationLock(publicationMutex);
+            serviceCaptureMailboxLocked();
+            drainRetiredCaptureMailboxesLocked();
+            if(captureMailbox||stateCaptureReservation){
+                result.busy=true;
+                result.error="Hosted instrument state recapture is already in progress; previous saved state retained";
+                return result;
+            }
+            try{ensureStateCaptureWorkerLocked();}
+            catch(...){
+                result.error="Hosted instrument state recapture worker is unavailable; previous saved state retained";
+                return result;
+            }
+            stateCaptureReservation=true;
+            requestSerial=++captureSerialCounter;
+            stateCaptureRequestSerial.store(requestSerial,std::memory_order_seq_cst);
+        }
+        bool quiescent=false;
+        while(std::chrono::steady_clock::now()<deadline){
+            if(audioActivity.load(std::memory_order_seq_cst)==0){quiescent=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(!quiescent){
+            stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+            std::lock_guard<std::recursive_mutex> publicationLock(publicationMutex);
+            stateCaptureReservation=false;
+            result.timedOut=true;
+            result.error="Hosted instrument state recapture timed out waiting for the audio callback; previous saved state retained";
+            return result;
+        }
+        std::shared_ptr<StateCaptureMailbox> mailbox;
+        bool captureSubmitted=false;
+        {
+            std::lock_guard<std::recursive_mutex> publicationLock(publicationMutex);
+            if(!stateCaptureReservation||stateCaptureRequestSerial.load(std::memory_order_seq_cst)!=requestSerial){
+                stateCaptureReservation=false;
+                stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+                result.stale=true;
+                result.error="Hosted instrument state recapture was cancelled; previous saved state retained";
+                return result;
+            }
+            HostedRuntime* pendingRuntime=pending.load(std::memory_order_acquire);
+            HostedRuntime* activeRuntime=active.load(std::memory_order_acquire);
+            HostedRuntime* source=nullptr;
+            bool sourceIsPending=false;
+            if(pendingRuntime&&!isLegacyMarker(pendingRuntime)&&!isClearPublication(pendingRuntime)){
+                source=pendingRuntime;sourceIsPending=true;
+            }else if(pendingRuntime&&(isLegacyMarker(pendingRuntime)||isClearPublication(pendingRuntime))){
+                source=nullptr;
+            }else if(activeRuntime){
+                source=activeRuntime;
+            }
+            if(!source){
+                stateCaptureReservation=false;
+                stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+                result.error="Hosted instrument runtime is unavailable; previous saved state retained";
+                return result;
+            }
+            if(source->failed.load(std::memory_order_relaxed)){
+                stateCaptureReservation=false;
+                stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+                result.error="Hosted instrument has failed; previous saved state retained";
+                return result;
+            }
+            try{mailbox=std::make_shared<StateCaptureMailbox>();}
+            catch(...){
+                stateCaptureReservation=false;
+                stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+                result.error="Hosted instrument state recapture out of memory; previous saved state retained";
+                return result;
+            }
+            mailbox->serial=requestSerial;
+            mailbox->publicationEpoch=publicationSerial;
+            HostedRuntime* runtime=sourceIsPending
+                ?pending.exchange(nullptr,std::memory_order_acq_rel)
+                :active.exchange(nullptr,std::memory_order_acq_rel);
+            if(runtime!=source||!runtime||runtime->failed.load(std::memory_order_relaxed)){
+                if(runtime){
+                    if(sourceIsPending){
+                        HostedRuntime* old=pending.exchange(runtime,std::memory_order_acq_rel);
+                        disposeOwned(old);
+                    }else{
+                        HostedRuntime* old=active.exchange(runtime,std::memory_order_acq_rel);
+                        if(old)pushRetired(old);
+                    }
+                }
+                stateCaptureReservation=false;
+                stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+                result.error=runtime&&runtime->failed.load(std::memory_order_relaxed)
+                    ?"Hosted instrument has failed; previous saved state retained"
+                    :"Hosted instrument runtime is unavailable; previous saved state retained";
+                return result;
+            }
+            mailbox->detachedRuntime=runtime;
+            captureMailbox=mailbox;
+            audioCaptureMailbox.store(mailbox.get(),std::memory_order_seq_cst);
+            {
+                std::lock_guard<std::mutex> workerLock(captureWorker->mutex);
+                captureWorker->mailbox=mailbox;
+            }
+            stateCaptureRequestSerial.store(0,std::memory_order_seq_cst);
+            stateCaptureReservation=false;
+            captureWorker->ready.notify_one();
+            captureSubmitted=true;
+        }
+        if(!captureSubmitted)return result;
+        bool done=false;
+        {
+            std::unique_lock<std::mutex> resultLock(mailbox->resultMutex);
+            done=mailbox->resultReady.wait_until(resultLock,deadline,
+                [&]{return mailbox->workerDone.load(std::memory_order_acquire);});
+        }
+        if(!done){
+            mailbox->resultAbandoned.store(true,std::memory_order_release);
+            result.timedOut=true;
+            result.error="Hosted instrument state recapture timed out; previous saved state retained";
+            return result;
+        }
+        {
+            std::lock_guard<std::mutex> resultLock(mailbox->resultMutex);
+            result.recaptured=mailbox->captured;
+            result.error=mailbox->error;
+            if(result.recaptured){
+                try{result.state=std::move(mailbox->bytes);}
+                catch(...){
+                    result.recaptured=false;
+                    result.error="Hosted instrument state recapture out of memory; previous saved state retained";
+                }
+            }
+        }
+        std::lock_guard<std::recursive_mutex> publicationLock(publicationMutex);
+        const bool superseded=mailbox->runtimeState.load(std::memory_order_acquire)==StateCaptureMailbox::superseded
+            ||mailbox->publicationEpoch!=publicationSerial;
+        serviceCaptureMailboxLocked();
+        if(superseded){
+            result.stale=true;
+            result.recaptured=false;
+            result.error="Hosted instrument state recapture was superseded; previous saved state retained";
+        }
+        return result;
+    }
+private:
+    void publishOwned(HostedRuntime* next) noexcept {
+        // A null runtime is an explicit unload/clear handoff, not the absence of
+        // a publication. Keep it distinct in the single pending handoff word.
+        if(next){next->chainEpoch=0;next->useStartBypass=false;next->clearToken=false;}
+        else next=clearPendingMarker();
+        HostedRuntime* previous=pending.exchange(next,std::memory_order_acq_rel);
+        disposeOwned(previous);
+    }
+    void publishClearImpl(std::uint64_t epoch) noexcept {
+        HostedRuntime* token=nullptr;
+        if(!clearAllocationFailureForTest){
+            try{
+                auto owned=std::make_unique<HostedRuntime>(false);
+                owned->clearToken=true;
+                owned->chainEpoch=epoch;
+                owned->useStartBypass=false;
+                owned->startBypass=false;
+                token=owned.release();
+            }catch(...){}
+        }
+        if(!token)token=acquirePooledClearToken(epoch);
+        if(!token)token=clearPendingMarker();
+        stagePublication(token);
+    }
+    void panicDetach() noexcept {
         HostedRuntime* runtime=active.exchange(nullptr,std::memory_order_acq_rel);
         if(!runtime)return;
         HostedRuntime* head=panicResetHead.load(std::memory_order_relaxed);
@@ -924,7 +1209,180 @@ public:
         }while(!panicResetHead.compare_exchange_weak(head,runtime,
             std::memory_order_release,std::memory_order_relaxed));
     }
-private:
+    static void runStateCaptureJob(std::shared_ptr<StateCaptureMailbox> job) noexcept {
+        HostedRuntime* runtime=job->detachedRuntime;
+        job->detachedRuntime=nullptr;
+        bool ok=false;
+        std::vector<std::uint8_t> bytes;
+        juce::String error;
+        if(job->runtimeState.load(std::memory_order_acquire)==StateCaptureMailbox::superseded){
+            error="Hosted instrument state capture was superseded";
+        }else if(!runtime||!runtime->instance){
+            error="Hosted instrument runtime is unavailable";
+        }else if(runtime->failed.load(std::memory_order_relaxed)){
+            error="Hosted instrument has failed; previous saved state retained";
+        }else{
+            try{
+                juce::MemoryBlock block;
+                runtime->instance->getStateInformation(block);
+                if(block.getSize()>hostedInstrumentStateMaxBytes){
+                    error="Hosted instrument state exceeds the supported bound";
+                }else{
+                    const auto* data=static_cast<const std::uint8_t*>(block.getData());
+                    bytes.assign(data,data+block.getSize());
+                    ok=true;
+                }
+            }catch(const std::exception& exception){
+                error=juce::String("Hosted instrument state capture failed: ")
+                    +juce::String(exception.what());
+            }catch(...){
+                error="Hosted instrument state capture failed";
+            }
+        }
+        {
+            std::lock_guard<std::mutex> resultLock(job->resultMutex);
+            job->captured=ok;
+            job->bytes=std::move(bytes);
+            job->error=error;
+        }
+        bool returned=false;
+        job->returnedRuntime=runtime;
+        int expected=StateCaptureMailbox::capturing;
+        if(job->runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::returned,
+                std::memory_order_acq_rel,std::memory_order_acquire)){
+            returned=true;
+        }else{
+            job->returnedRuntime=nullptr;
+        }
+        if(!returned&&runtime)delete runtime;
+        {
+            std::lock_guard<std::mutex> resultLock(job->resultMutex);
+            job->workerDone.store(true,std::memory_order_release);
+        }
+        job->resultReady.notify_all();
+    }
+    static void stateCaptureWorkerLoop(std::shared_ptr<StateCaptureWorker> worker) noexcept {
+        for(;;){
+            std::shared_ptr<StateCaptureMailbox> job;
+            {
+                std::unique_lock<std::mutex> lock(worker->mutex);
+                worker->ready.wait(lock,[&]{return worker->stop||worker->mailbox!=nullptr;});
+                if(worker->stop&&!worker->mailbox)return;
+                job=std::move(worker->mailbox);
+            }
+            if(job)runStateCaptureJob(std::move(job));
+        }
+    }
+    void ensureStateCaptureWorkerLocked() {
+        if(captureWorker)return;
+        auto worker=std::make_shared<StateCaptureWorker>();
+        std::thread thread([worker]{stateCaptureWorkerLoop(worker);});
+        thread.detach();
+        captureWorker=worker;
+    }
+    void abandonStateCaptureLocked() noexcept {
+        if(!captureMailbox)return;
+        auto& mailbox=*captureMailbox;
+        int status=mailbox.runtimeState.load(std::memory_order_acquire);
+        if(status==StateCaptureMailbox::capturing){
+            int expected=StateCaptureMailbox::capturing;
+            mailbox.runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::superseded,
+                std::memory_order_acq_rel,std::memory_order_acquire);
+        }else if(status==StateCaptureMailbox::returned){
+            int expected=StateCaptureMailbox::returned;
+            if(mailbox.runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::superseded,
+                    std::memory_order_acq_rel,std::memory_order_acquire)){
+                HostedRuntime* runtime=mailbox.returnedRuntime;
+                mailbox.returnedRuntime=nullptr;
+                disposeOwned(runtime);
+            }
+        }
+    }
+    void supersedeStateCaptureLocked() noexcept {
+        if(!captureMailbox)return;
+        auto& mailbox=*captureMailbox;
+        for(int attempt=0;attempt<4;++attempt){
+            const int status=mailbox.runtimeState.load(std::memory_order_acquire);
+            if(status==StateCaptureMailbox::capturing){
+                int expected=StateCaptureMailbox::capturing;
+                if(mailbox.runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::superseded,
+                        std::memory_order_acq_rel,std::memory_order_acquire))break;
+            }else if(status==StateCaptureMailbox::returned){
+                int expected=StateCaptureMailbox::returned;
+                if(mailbox.runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::superseded,
+                        std::memory_order_acq_rel,std::memory_order_acquire)){
+                    HostedRuntime* runtime=mailbox.returnedRuntime;
+                    mailbox.returnedRuntime=nullptr;
+                    disposeOwned(runtime);
+                    break;
+                }
+            }else break;
+        }
+        if(mailbox.workerDone.load(std::memory_order_acquire)){
+            const int status=mailbox.runtimeState.load(std::memory_order_acquire);
+            if(status==StateCaptureMailbox::superseded||status==StateCaptureMailbox::adopted)
+                retireCaptureMailboxLocked();
+        }
+    }
+    void drainRetiredCaptureMailboxesLocked() noexcept {
+        const auto* hazard=captureMailboxHazard.load(std::memory_order_seq_cst);
+        for(auto& slot:retiredCaptureMailboxes){
+            if(slot&&slot.get()!=hazard)slot.reset();
+        }
+    }
+    void retireCaptureMailboxLocked() noexcept {
+        if(!captureMailbox)return;
+        const auto* raw=captureMailbox.get();
+        if(audioCaptureMailbox.load(std::memory_order_seq_cst)==raw)
+            audioCaptureMailbox.store(nullptr,std::memory_order_seq_cst);
+        if(captureMailboxHazard.load(std::memory_order_seq_cst)==raw){
+            for(auto& slot:retiredCaptureMailboxes){
+                if(!slot){slot=std::move(captureMailbox);return;}
+            }
+            return;
+        }
+        captureMailbox.reset();
+    }
+    void serviceCaptureMailboxLocked() noexcept {
+        drainRetiredCaptureMailboxesLocked();
+        if(!captureMailbox)return;
+        auto& mailbox=*captureMailbox;
+        if(!mailbox.workerDone.load(std::memory_order_acquire))return;
+        int status=mailbox.runtimeState.load(std::memory_order_acquire);
+        if(status==StateCaptureMailbox::returned){
+            int expected=StateCaptureMailbox::returned;
+            if(mailbox.runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::adopted,
+                    std::memory_order_acq_rel,std::memory_order_acquire)){
+                HostedRuntime* runtime=mailbox.returnedRuntime;
+                mailbox.returnedRuntime=nullptr;
+                HostedRuntime* old=pending.exchange(runtime,std::memory_order_acq_rel);
+                disposeOwned(old);
+            }
+            status=mailbox.runtimeState.load(std::memory_order_acquire);
+        }
+        if(status==StateCaptureMailbox::adopted||status==StateCaptureMailbox::superseded)
+            retireCaptureMailboxLocked();
+    }
+    void serviceAudioCaptureReturn() noexcept {
+        StateCaptureMailbox* candidate=nullptr;
+        for(int attempt=0;attempt<2;++attempt){
+            candidate=audioCaptureMailbox.load(std::memory_order_acquire);
+            if(!candidate)return;
+            captureMailboxHazard.store(candidate,std::memory_order_seq_cst);
+            if(audioCaptureMailbox.load(std::memory_order_seq_cst)==candidate)break;
+            captureMailboxHazard.store(nullptr,std::memory_order_seq_cst);
+            candidate=nullptr;
+        }
+        if(!candidate)return;
+        HostedRuntime* returned=nullptr;
+        int expected=StateCaptureMailbox::returned;
+        if(candidate->runtimeState.compare_exchange_strong(expected,StateCaptureMailbox::adopted,
+                std::memory_order_acq_rel,std::memory_order_acquire)){
+            returned=candidate->returnedRuntime;
+        }
+        captureMailboxHazard.store(nullptr,std::memory_order_seq_cst);
+        if(returned)adoptPublication(returned,0);
+    }
     struct VerifiedSource {
         std::string format,identifier;
         std::int32_t uniqueId=0;
@@ -1105,6 +1563,17 @@ private:
     double preparedRate=48000.0;
     TestFactory testFactory;
     std::vector<HostedPluginIdentity> testIdentities;
+    mutable std::recursive_mutex publicationMutex;
+    std::uint64_t publicationSerial=0;
+    std::uint64_t captureSerialCounter=0;
+    std::atomic<std::uint64_t> stateCaptureRequestSerial{0};
+    std::atomic<int> audioActivity{0};
+    std::shared_ptr<StateCaptureMailbox> captureMailbox;
+    bool stateCaptureReservation=false;
+    std::atomic<StateCaptureMailbox*> audioCaptureMailbox{nullptr};
+    std::atomic<StateCaptureMailbox*> captureMailboxHazard{nullptr};
+    std::array<std::shared_ptr<StateCaptureMailbox>,8> retiredCaptureMailboxes{};
+    std::shared_ptr<StateCaptureWorker> captureWorker;
 };
 // Bounded ordered-chain owner for InputId 0 hosted effect placements. All host
 // slots and their fixed scratch are constructed off-audio; runtime ownership is

@@ -1794,6 +1794,27 @@ bool activeSamplerForMasterStem(bool playing,bool hasCommittedClip){
     return playing&&hasCommittedClip;
 }
 } // namespace
+const char* AionProcessor::hostedInstrumentRecaptureStateName(HostedInstrumentRecaptureState state) noexcept {
+    switch(state){
+        case HostedInstrumentRecaptureState::none:return "none";
+        case HostedInstrumentRecaptureState::idle:return "idle";
+        case HostedInstrumentRecaptureState::captured:return "captured";
+        case HostedInstrumentRecaptureState::failed:return "failed";
+        case HostedInstrumentRecaptureState::timeout:return "timeout";
+        case HostedInstrumentRecaptureState::busy:return "busy";
+        case HostedInstrumentRecaptureState::stale:return "stale";
+    }
+    return "none";
+}
+void AionProcessor::setHostedInstrumentRecaptureState(HostedInstrumentRecaptureState state,
+        const juce::String& error){
+    hostedInstrumentRecaptureStatus=state;
+    hostedInstrumentRecaptureErrorText[0]='\0';
+    if(error.isNotEmpty()){
+        error.copyToUTF8(hostedInstrumentRecaptureErrorText.data(),hostedInstrumentRecaptureErrorText.size());
+        hostedInstrumentRecaptureErrorText.back()='\0';
+    }
+}
 juce::var AionProcessor::hostedInstrumentSnapshot(bool includeState){
     std::lock_guard guard(midiSettingsMutex);
     auto* root=new juce::DynamicObject();
@@ -1817,6 +1838,8 @@ juce::var AionProcessor::hostedInstrumentSnapshot(bool includeState){
     root->setProperty("available",available);
     root->setProperty("status",!selected?"empty":failed?"failed":available?"ready":"unavailable");
     root->setProperty("error",hostedInstrumentError);
+    root->setProperty("recaptureStatus",hostedInstrumentRecaptureStateName(hostedInstrumentRecaptureStatus));
+    root->setProperty("recaptureError",juce::String(hostedInstrumentRecaptureErrorText.data()));
     if(includeState)root->setProperty("state",hostedString(aion::encodeHostedStateBase64(state.state)));
     return value;
 }
@@ -1833,7 +1856,7 @@ bool AionProcessor::effectiveInputAvailable(){
         &&hostedInstrument->hasRuntime()&&!hostedInstrument->activeFailed();
 }
 void AionProcessor::serviceHostedInstrument() noexcept {
-    if(hostedInstrument){hostedInstrument->servicePanicReset();hostedInstrument->drainRetired();}
+    if(hostedInstrument){hostedInstrument->serviceStateCapture();hostedInstrument->servicePanicReset();hostedInstrument->drainRetired();}
     if(hostedEffect){hostedEffect->servicePanicReset();hostedEffect->drainRetired();}
 }
 bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState& next,
@@ -1851,6 +1874,8 @@ bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState
     hostedInstrument->publish(std::move(runtime));
     hostedInstrumentState=next;
     hostedInstrumentError={};
+    setHostedInstrumentRecaptureState(next.plugin.identifier.empty()
+        ?HostedInstrumentRecaptureState::none:HostedInstrumentRecaptureState::idle,{});
     return true;
 }
 bool AionProcessor::readHostedInstrument(const juce::ValueTree& state,
@@ -1859,6 +1884,49 @@ bool AionProcessor::readHostedInstrument(const juce::ValueTree& state,
 }
 void AionProcessor::saveHostedInstrument(juce::ValueTree& state){
     state.appendChild(makeHostedInstrumentStateTree(hostedInstrumentState),nullptr);
+}
+void AionProcessor::recaptureHostedInstrumentForSave(){
+    std::lock_guard guard(midiSettingsMutex);
+    if(!hostedInstrument||hostedInstrumentState.plugin.identifier.empty())return;
+    const auto generation=engine.generation();
+    auto result=hostedInstrument->recaptureState();
+    auto fail=[&](HostedInstrumentRecaptureState status,const juce::String& message){
+        const auto text=message.isNotEmpty()
+            ?message:juce::String("Hosted instrument state recapture failed; previous saved state retained");
+        setHostedInstrumentRecaptureState(status,text);
+        hostedInstrumentError=text;
+    };
+    if(engine.generation()!=generation){
+        fail(HostedInstrumentRecaptureState::stale,"Audio generation changed during hosted instrument state recapture; previous saved state retained");
+        return;
+    }
+    if(result.stale){
+        fail(HostedInstrumentRecaptureState::stale,result.error);
+        return;
+    }
+    if(result.timedOut){
+        fail(HostedInstrumentRecaptureState::timeout,result.error);
+        return;
+    }
+    if(result.busy){
+        fail(HostedInstrumentRecaptureState::busy,result.error);
+        return;
+    }
+    if(!result.recaptured){
+        fail(HostedInstrumentRecaptureState::failed,result.error);
+        return;
+    }
+    if(result.state.empty()&&!hostedInstrumentState.state.empty()){
+        fail(HostedInstrumentRecaptureState::failed,"Hosted instrument state capture returned an empty state; previous saved state retained");
+        return;
+    }
+    if(result.state.size()>aion::hostedInstrumentStateMaxBytes){
+        fail(HostedInstrumentRecaptureState::failed,"Hosted instrument state capture exceeds the supported bound; previous saved state retained");
+        return;
+    }
+    hostedInstrumentState.state=std::move(result.state);
+    setHostedInstrumentRecaptureState(HostedInstrumentRecaptureState::captured,{});
+    hostedInstrumentError={};
 }
 bool AionProcessor::hostedInstrumentRequest(const juce::var& request,juce::DynamicObject& result){
     const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
@@ -7072,7 +7140,11 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         inputFxLibrary=staged.inputFxLibrary;
         hostedInstrument->publish(std::move(projectOpenHostedRuntime));
         std::swap(hostedInstrumentState,staged.hostedInstrument);
-        if(!hostedInstrumentError.isEmpty())hostedInstrumentError={};
+        if(!hostedInstrumentError.isEmpty())
+            std::swap(hostedInstrumentError,staged.retiredHostedInstrumentError);
+        hostedInstrumentRecaptureStatus=hostedInstrumentState.plugin.identifier.empty()
+            ?HostedInstrumentRecaptureState::none:HostedInstrumentRecaptureState::idle;
+        hostedInstrumentRecaptureErrorText[0]='\0';
         hostedPlacements=std::move(projectOpenHostedEffectStage.placements);
         hostedNextPlacementId=projectOpenHostedEffectStage.nextPlacementId;
         hostedLegacyViewId=projectOpenHostedEffectStage.legacyViewId;
@@ -8541,6 +8613,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     // scalar caches and the D/B/Arp bases from different states (a hybrid save).
     // This consumes only already-published receipts and never waits for audio.
     serviceEqualizer();
+    recaptureHostedInstrumentForSave();
     auto state=parameters.copyState();juce::ValueTree stored("MidiSettings");
     {std::lock_guard guard(midiSettingsMutex);stored.setProperty("enabled",midiSettings.enabled,nullptr);
      stored.setProperty("version",14,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
@@ -8671,6 +8744,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             hostedInstrument->publish(std::move(preparedHosted));
             hostedInstrumentState=restoredHosted;
             hostedInstrumentError={};
+            setHostedInstrumentRecaptureState(restoredHosted.plugin.identifier.empty()
+                ?HostedInstrumentRecaptureState::none:HostedInstrumentRecaptureState::idle,{});
             hostedPlacements=std::move(restoredStage.placements);
             hostedNextPlacementId=restoredStage.nextPlacementId;
             hostedLegacyViewId=restoredStage.legacyViewId;

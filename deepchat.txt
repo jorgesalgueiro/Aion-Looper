@@ -1,9 +1,10 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Safe off-audio hosted instrument state recapture for saved projects
-ACTIVE ASSIGNMENT: Preserve live plugin-internal edits for the existing InputId 0 hosted VST3/LV2 instrument by capturing its opaque state through a bounded off-audio owner path when host/project state is saved, and expose the recaptured state through the shared hosted/state path without adding speculative UI or changing the approved hosting scope.
+FEATURE IDENTITY: Hosted InputId 0 plugin-reported latency compensation for performed input, loop capture, monitoring and stem/master export
+ACTIVE ASSIGNMENT: Implement D6 latency compensation now that hosted VST3/LV2 InputId 0 hosting is established: use the runtime's prepared plugin latency to delay-compensate only the hosted input path so DRY/WET, armed-loop capture, monitor, master take and EXP INPUT/ALL stems remain sample-aligned with native zero-latency sources, keeping MIDI timing, bypass/failure behavior, saved schemas and callback allocation/I/O contracts intact.
+AUTHOR/DATE: independent audit, 2027-01-01. Starting point c13802c4b571456b7b7d5b7ea1101ae4c9c9168e plus the accepted hosted state-recapture candidate.
+OUTCOME: Accepted candidate provides safe off-audio live state recapture on host/project save and allocation-free post-commit project-open adoption.
 ACCEPTANCE CHECKLIST:
-- Preserve existing hosted load/setState/restore identity, generation/expiry fencing, DRY/WET routing, InputId 0 ownership and legacy states without HostedInstrumentState.
-- Never call plugin state capture, allocate or lock on the audio callback. Use an explicitly owned bounded off-audio worker or message transaction with serial and generation guards so stale or foreign results cannot overwrite newer state.
-- A failed, unavailable, timed-out or stale recapture keeps the previous saved state intact and reports honest status rather than saving an empty or partial plugin state.
-- Cover concurrent edits, rapid save/setState/load/unload, missing or failed plugins, project roundtrip and real PCM preservation at 64/128 on Windows. Reuse unchanged validation evidence where exact inputs match and run the affected Linux contracts.
-- Require fresh independent audio, state and concurrency review plus guarded commit/push. Keep all protected owner/private paths untouched.
+- Verify nonzero plugin latency alignment at 64/128 with exact stereo PCM for DRY/WET, loop capture, performed master, monitor and aligned stems, including unchanged zero-latency native paths.
+- Preserve bounded preparation-time delay storage and zero audio-callback allocation/free/I/O/locks, fail-closed silence for missing or failed plugins, and HostedInstrumentState v1/MixerState compatibility.
+- Cover rapid load/unload/setState/prepare latency changes, save recapture interaction and project/host state restore, with retained failure evidence for stale or mismatched latency.
+- Obtain fresh independent audio/state/concurrency review and focused Windows 64/128 plus applicable deterministic checks before guarded commit/push.

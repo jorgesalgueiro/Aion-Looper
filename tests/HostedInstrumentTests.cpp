@@ -47,9 +47,20 @@ struct ToneState { float left=0.25f,right=-0.125f; };
 std::atomic<int> toneCreated{0},toneDestroyed{0},toneLive{0},toneMaxLive{0};
 std::atomic<bool> toneFailProcess{false};
 std::atomic<int> toneNoteOns{0},toneResets{0};
+std::atomic<int> toneCaptureMode{0}; // 0 normal, 1 throw, 2 empty, 3 oversized
+std::atomic<bool> toneCaptureBlock{false};
+std::atomic<const void*> toneCaptureBlockInstance{nullptr};
+std::atomic<bool> toneCaptureActive{false};
+std::atomic<bool> toneCaptureEntered{false};
+std::atomic<bool> toneProcessActive{false};
+std::atomic<int> toneCaptureCalls{0};
+std::atomic<int> toneCaptureOverlap{0};
 void resetToneCounters(){
     toneCreated=0;toneDestroyed=0;toneLive=0;toneMaxLive=0;
     toneFailProcess=false;toneNoteOns=0;toneResets=0;
+    toneCaptureMode=0;toneCaptureBlock=false;toneCaptureBlockInstance=nullptr;
+    toneCaptureActive=false;toneCaptureEntered=false;toneProcessActive=false;
+    toneCaptureCalls=0;toneCaptureOverlap=0;
 }
 class HostedTonePlugin final : public juce::AudioPluginInstance {
 public:
@@ -67,6 +78,10 @@ public:
     void releaseResources() override {}
     void reset() override {++toneResets;}
     void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer& midi) override {
+        toneProcessActive.store(true,std::memory_order_release);
+        struct ActiveGuard {
+            ~ActiveGuard(){toneProcessActive.store(false,std::memory_order_release);}
+        } activeGuard;
         if(toneFailProcess.load(std::memory_order_relaxed))
             throw std::runtime_error("simulated hosted plugin failure");
         for(const auto metadata:midi)
@@ -88,6 +103,27 @@ public:
     const juce::String getProgramName(int) override {return {};}
     void changeProgramName(int,const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock& dest) override {
+        ++toneCaptureCalls;
+        if(toneProcessActive.load(std::memory_order_acquire))
+            ++toneCaptureOverlap;
+        toneCaptureActive.store(true,std::memory_order_release);
+        struct CaptureGuard {
+            ~CaptureGuard(){toneCaptureActive.store(false,std::memory_order_release);}
+        } captureGuard;
+        if(toneCaptureBlock.load(std::memory_order_acquire)
+            &&toneCaptureBlockInstance.load(std::memory_order_acquire)==this){
+            toneCaptureEntered.store(true,std::memory_order_release);
+            while(toneCaptureBlock.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const int mode=toneCaptureMode.load(std::memory_order_acquire);
+        if(mode==1)throw std::runtime_error("simulated hosted state capture failure");
+        if(mode==2){dest.setSize(0);return;}
+        if(mode==3){
+            std::vector<std::uint8_t> oversized(aion::hostedInstrumentStateMaxBytes+1,0);
+            dest.replaceAll(oversized.data(),oversized.size());
+            return;
+        }
         dest.replaceAll(&state,sizeof(state));
     }
     void setStateInformation(const void* data,int size) override {
@@ -223,14 +259,16 @@ juce::String toneBase64(float left,float right){
     const auto text=toneBytes(left,right);
     return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
 }
-void installFactory(AionProcessor& processor){
+void installFactory(AionProcessor& processor,std::atomic<HostedTonePlugin*>* created=nullptr){
     processor.setHostedInstrumentTestFactoryForTest(
-        [](const aion::HostedPluginIdentity& identity,juce::String& error)
+        [created](const aion::HostedPluginIdentity& identity,juce::String& error)
             ->std::unique_ptr<juce::AudioPluginInstance>{
             if(!aion::sameHostedPluginIdentity(identity,HostedTonePlugin::identity)){
                 error="Hosted instrument unavailable";return {};
             }
-            return std::make_unique<HostedTonePlugin>();
+            auto instance=std::make_unique<HostedTonePlugin>();
+            if(created)created->store(instance.get(),std::memory_order_release);
+            return instance;
         },{HostedTonePlugin::identity});
 }
 void hostedCheck(bool ok,const char* why){if(!ok){std::cerr<<"HOSTED FAIL: "<<why<<'\n';std::exit(1);}}
@@ -1780,7 +1818,8 @@ int hostedInstrumentProcessorTests(int block){
     };
     {
         MixerFixture f(block);
-        installFactory(*f.p);
+        std::atomic<HostedTonePlugin*> toneInstance{nullptr};
+        installFactory(*f.p,&toneInstance);
         auto hostedAction=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build,
                               bool envelope=true){
             int generation=0;
@@ -2190,6 +2229,195 @@ int hostedInstrumentProcessorTests(int block){
             hostedCheck(toneLive.load()==1&&toneMaxLive.load()<=2,
                 "bounded hosted instance handoff count");
         }
+        // Safe off-audio live state recapture for host/project saves.
+        {
+            toneCaptureMode=0;toneCaptureBlock=false;toneCaptureBlockInstance=nullptr;
+            auto* livePlugin=toneInstance.load();
+            hostedCheck(livePlugin!=nullptr,"hosted recapture live instance available");
+            livePlugin->state={0.6f,-0.3f};
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.15f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.075f)<1e-5f,
+                "hosted live plugin-internal edit changes rendered PCM");
+            const int callsBefore=toneCaptureCalls.load();
+            const int overlapBefore=toneCaptureOverlap.load();
+            juce::MemoryBlock savedLive;
+            f.p->getStateInformation(savedLive);
+            hostedCheck(toneCaptureCalls.load()==callsBefore+1,
+                "hosted save performs one off-audio state capture");
+            hostedCheck(toneCaptureOverlap.load()==overlapBefore,
+                "hosted state capture never runs during plugin processBlock");
+            auto savedXml=f.p->getXmlFromBinary(savedLive.getData(),
+                static_cast<int>(savedLive.getSize()));
+            auto* savedHosted=savedXml?savedXml->getChildByName("HostedInstrumentState"):nullptr;
+            hostedCheck(savedHosted&&savedHosted->getStringAttribute("state")==toneBase64(0.6f,-0.3f),
+                "hosted host save recaptures live plugin state");
+            auto recapturedSnapshot=f.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(static_cast<int>(recapturedSnapshot.getProperty("stateBytes",{}))==8
+                &&recapturedSnapshot.getProperty("recaptureStatus",{}).toString()=="captured"
+                &&recapturedSnapshot.getProperty("error",{}).toString().isEmpty(),
+                "hosted snapshot exposes recaptured state with honest status");
+            const auto recapturedGet=hostedAction("get",{},false);
+            hostedCheck(static_cast<bool>(recapturedGet.getProperty("ok",{}))
+                &&recapturedGet.getProperty("hostedInstrument",{}).getProperty("state",{}).toString()
+                    ==toneBase64(0.6f,-0.3f),
+                "hosted get exposes recaptured opaque state");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.15f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.075f)<1e-5f,
+                "hosted runtime resumes recaptured PCM after save");
+            juce::MemoryBlock savedXmlBlock;
+            AionProcessor::copyXmlToBinary(*savedXml,savedXmlBlock);
+            f.p->setStateInformation(savedXmlBlock.getData(),static_cast<int>(savedXmlBlock.getSize()));
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.15f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.075f)<1e-5f,
+                "hosted state restore renders recaptured live state");
+            (void)f.snapshot();
+            // Failure modes retain the last committed state rather than an empty,
+            // partial or oversized blob while the live runtime still resumes.
+            livePlugin=toneInstance.load();
+            hostedCheck(livePlugin!=nullptr,"hosted recapture restored instance available");
+            livePlugin->state={0.7f,-0.35f};
+            const auto checkFailedSave=[&](int mode,const char* errorFragment,const char* why){
+                toneCaptureMode=mode;
+                juce::MemoryBlock failedSave;
+                f.p->getStateInformation(failedSave);
+                auto xml=f.p->getXmlFromBinary(failedSave.getData(),
+                    static_cast<int>(failedSave.getSize()));
+                auto* hosted=xml?xml->getChildByName("HostedInstrumentState"):nullptr;
+                hostedCheck(hosted&&hosted->getStringAttribute("state")==toneBase64(0.6f,-0.3f),why);
+                auto snapshot=f.snapshot().getProperty("hostedInstrument",{});
+                hostedCheck(static_cast<int>(snapshot.getProperty("stateBytes",{}))==8
+                    &&snapshot.getProperty("recaptureStatus",{}).toString()=="failed"
+                    &&snapshot.getProperty("error",{}).toString().contains(errorFragment),why);
+                f.pump(block,0.75f,-0.5f);
+                hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.175f)<1e-5f
+                    &&std::abs(f.audio.getSample(1,block-1)+0.0875f)<1e-5f,why);
+            };
+            checkFailedSave(1,"capture failed","hosted capture exception preserves previous saved state");
+            checkFailedSave(2,"empty state","hosted empty capture preserves previous saved state");
+            checkFailedSave(3,"exceeds the supported bound","hosted oversized capture preserves previous saved state");
+            toneCaptureMode=0;
+            juce::MemoryBlock successfulRetry;
+            f.p->getStateInformation(successfulRetry);
+            auto retryXml=f.p->getXmlFromBinary(successfulRetry.getData(),
+                static_cast<int>(successfulRetry.getSize()));
+            auto* retryHosted=retryXml?retryXml->getChildByName("HostedInstrumentState"):nullptr;
+            hostedCheck(retryHosted&&retryHosted->getStringAttribute("state")==toneBase64(0.7f,-0.35f),
+                "hosted successful recapture replaces previous saved state");
+            auto retrySnapshot=f.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(retrySnapshot.getProperty("recaptureStatus",{}).toString()=="captured"
+                &&retrySnapshot.getProperty("error",{}).toString().isEmpty(),
+                "hosted successful recapture clears error status");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.175f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.0875f)<1e-5f,
+                "hosted recaptured state continues rendering after failures");
+            (void)f.snapshot();
+            // Timeout and a newer setState during the abandoned capture: the late
+            // foreign result must never overwrite the newer accepted state/runtime.
+            livePlugin=toneInstance.load();
+            hostedCheck(livePlugin!=nullptr,"hosted timeout instance available");
+            livePlugin->state={0.45f,-0.15f};
+            toneCaptureBlock=true;toneCaptureBlockInstance=livePlugin;
+            toneCaptureEntered=false;
+            const auto timedStart=std::chrono::steady_clock::now();
+            juce::MemoryBlock timedOut;
+            f.p->getStateInformation(timedOut);
+            const auto elapsedMs=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-timedStart).count();
+            hostedCheck(toneCaptureEntered.load()&&elapsedMs>=100&&elapsedMs<2000,
+                "hosted recapture timeout is bounded and observed");
+            auto timeoutXml=f.p->getXmlFromBinary(timedOut.getData(),
+                static_cast<int>(timedOut.getSize()));
+            auto* timeoutHosted=timeoutXml?timeoutXml->getChildByName("HostedInstrumentState"):nullptr;
+            hostedCheck(timeoutHosted&&timeoutHosted->getStringAttribute("state")==toneBase64(0.7f,-0.35f),
+                "hosted timed-out recapture preserves previous saved state");
+            auto timeoutSnapshot=f.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(timeoutSnapshot.getProperty("recaptureStatus",{}).toString()=="timeout"
+                &&timeoutSnapshot.getProperty("error",{}).toString().contains("timed out"),
+                "hosted timed-out recapture reports honest status");
+            const auto setDuringCapture=setTone(0.2f,-0.1f);
+            hostedCheck(static_cast<bool>(setDuringCapture.getProperty("ok",{})),
+                "hosted setState accepted while abandoned capture is still blocked");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.05f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.025f)<1e-5f,
+                "hosted newer setState audio wins over abandoned capture");
+            (void)f.snapshot();
+            toneCaptureBlock=false;
+            for(unsigned n=0;n<20000&&toneCaptureActive.load();++n)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            hostedCheck(!toneCaptureActive.load(),"hosted blocked capture released");
+            for(unsigned n=0;n<200&&toneLive.load()!=1;++n){
+                f.p->processBlock(f.flush,f.midi);f.midi.clear();
+                (void)f.snapshot();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            hostedCheck(toneLive.load()==1,"hosted superseded capture runtime retired");
+            livePlugin=toneInstance.load();
+            hostedCheck(livePlugin!=nullptr,"hosted post-supersede instance available");
+            livePlugin->state={0.8f,-0.4f};
+            f.pump(block,0.75f,-0.5f);
+            juce::MemoryBlock freshLive;
+            f.p->getStateInformation(freshLive);
+            auto freshXml=f.p->getXmlFromBinary(freshLive.getData(),
+                static_cast<int>(freshLive.getSize()));
+            auto* freshHosted=freshXml?freshXml->getChildByName("HostedInstrumentState"):nullptr;
+            hostedCheck(freshHosted&&freshHosted->getStringAttribute("state")==toneBase64(0.8f,-0.4f),
+                "hosted stale capture never overwrites newer live state");
+            auto freshSnapshot=f.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(freshSnapshot.getProperty("recaptureStatus",{}).toString()=="captured"
+                &&freshSnapshot.getProperty("error",{}).toString().isEmpty(),
+                "hosted recapture recovers after timeout and supersession");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.2f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.1f)<1e-5f,
+                "hosted recaptured live PCM persists after timeout recovery");
+            (void)f.snapshot();
+            // Recapture concurrent with live audio callbacks: no capture overlap
+            // with processBlock and exact state after the audio thread stops.
+            livePlugin=toneInstance.load();
+            livePlugin->state={0.3f,-0.15f};
+            f.pump(block,0.75f,-0.5f);
+            std::atomic<bool> audioRunning{true};
+            std::atomic<int> audioBlocks{0};
+            std::thread audioThread([&]{
+                juce::AudioBuffer<float> localAudio(2,block);
+                juce::MidiBuffer localMidi;
+                while(audioRunning.load(std::memory_order_acquire)){
+                    for(int i=0;i<block;++i){
+                        localAudio.setSample(0,i,0.75f);
+                        localAudio.setSample(1,i,-0.5f);
+                    }
+                    f.p->processBlock(localAudio,localMidi);
+                    localMidi.clear();
+                    ++audioBlocks;
+                }
+            });
+            for(unsigned n=0;n<20000&&audioBlocks.load()<8;++n)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            hostedCheck(audioBlocks.load()>=8,"hosted concurrent audio thread active");
+            juce::MemoryBlock concurrentSave;
+            const int concurrentOverlapBefore=toneCaptureOverlap.load();
+            f.p->getStateInformation(concurrentSave);
+            audioRunning=false;audioThread.join();
+            hostedCheck(toneCaptureOverlap.load()==concurrentOverlapBefore,
+                "hosted concurrent audio capture never overlaps processBlock");
+            auto concurrentXml=f.p->getXmlFromBinary(concurrentSave.getData(),
+                static_cast<int>(concurrentSave.getSize()));
+            auto* concurrentHosted=concurrentXml
+                ?concurrentXml->getChildByName("HostedInstrumentState"):nullptr;
+            hostedCheck(concurrentHosted
+                &&concurrentHosted->getStringAttribute("state")==toneBase64(0.3f,-0.15f),
+                "hosted concurrent audio save recaptures exact state");
+            f.pump(block,0.75f,-0.5f);
+            hostedCheck(std::abs(f.audio.getSample(0,block-1)-0.075f)<1e-5f
+                &&std::abs(f.audio.getSample(1,block-1)+0.0375f)<1e-5f,
+                "hosted audio resumes exact PCM after concurrent save");
+            (void)f.snapshot();
+        }
         // Unload returns to hardware source; old instance deleted only on message service.
         {
             const int destroyedBefore=toneDestroyed.load();
@@ -2396,6 +2624,10 @@ int hostedInstrumentProcessorTests(int block){
             hostedCheck(static_cast<bool>(restore.getProperty("ok",{})),"hosted project source load");
             hostedCheck(static_cast<bool>(setTone(0.4f,-0.2f).getProperty("ok",{})),"hosted project state load");
             f.pump(4096,0.75f,-0.5f);
+            auto* projectLivePlugin=toneInstance.load();
+            hostedCheck(projectLivePlugin!=nullptr,"hosted project live instance available");
+            projectLivePlugin->state={0.5f,-0.25f};
+            f.pump(block,0.75f,-0.5f);
             auto snapshot=f.snapshot();
             auto save=f.call([&](juce::DynamicObject& o){
                 o.setProperty("operation","project");o.setProperty("action","save");
@@ -2484,9 +2716,9 @@ int hostedInstrumentProcessorTests(int block){
                     "hosted project open restores plugin library entries honestly as unscanned");
             }
             for(unsigned n=0;n<80;++n)restorePump(0.75f,-0.5f);
-            hostedCheck(std::abs(restoreAudio.getSample(0,block-1)-0.1f)<1e-5f
-                &&std::abs(restoreAudio.getSample(1,block-1)+0.05f)<1e-5f,
-                "hosted project open renders restored state audio");
+            hostedCheck(std::abs(restoreAudio.getSample(0,block-1)-0.125f)<1e-5f
+                &&std::abs(restoreAudio.getSample(1,block-1)+0.0625f)<1e-5f,
+                "hosted project open renders recaptured live state audio");
             // Restore previous fixture cleanup: destroy restored processor before removing root.
             restored.reset();
         }

@@ -629,7 +629,17 @@ private:
     bool midiMixerRetry=false; // INPUT-strip MIDI intent awaiting a free audio mixer queue slot.
     aion::InputFxLibrary inputFxLibrary; // Message-owned FX-only preset library; never on audio callback.
     aion::HostedInstrumentState hostedInstrumentState; // Message-owned identity/state; never on audio callback.
-    juce::String hostedInstrumentError; // Last message-owned load/restore error; never audio.
+    juce::String hostedInstrumentError; // Last message-owned load/restore/recapture error; never audio.
+    enum class HostedInstrumentRecaptureState : std::uint8_t {
+        none,idle,captured,failed,timeout,busy,stale
+    };
+    // Plain state plus fixed text keep post-commit project adoption free of
+    // heap new/delete; snapshot/CLI format juce::String only when requested.
+    HostedInstrumentRecaptureState hostedInstrumentRecaptureStatus{HostedInstrumentRecaptureState::none};
+    static constexpr std::size_t hostedInstrumentRecaptureErrorCapacity=512;
+    std::array<char,hostedInstrumentRecaptureErrorCapacity> hostedInstrumentRecaptureErrorText{};
+    static const char* hostedInstrumentRecaptureStateName(HostedInstrumentRecaptureState) noexcept;
+    void setHostedInstrumentRecaptureState(HostedInstrumentRecaptureState,const juce::String& error);
     std::unique_ptr<aion::HostedInstrumentHost> hostedInstrument; // JUCE instances; audio only begins/renders/ends.
     struct HostedPlacementRecord {
         aion::HostedEffectPlacementState state;
@@ -731,6 +741,7 @@ private:
     bool applyHostedInstrumentState(const aion::HostedInstrumentState& next,aion::MixerSettings nextMixer,
         bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,juce::String& error);
     void serviceHostedInstrument() noexcept;
+    void recaptureHostedInstrumentForSave();
     void saveHostedInstrument(juce::ValueTree&);
     static bool readHostedInstrument(const juce::ValueTree&,aion::HostedInstrumentState&,juce::String&);
     std::atomic<bool> vst3ProgramOverflow{false}; // Bounded wrapper input failed; reject its whole next callback.
@@ -1811,6 +1822,7 @@ public:
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
         aion::HostedInstrumentState hostedInstrument{};
+        juce::String retiredHostedInstrumentError; // Swapped out of adoption for off-gate release.
         aion::HostedEffectChainState hostedEffect{};
         bool hostedEffectLegacyMode=false;
         aion::PluginLibraryState pluginLibrary{};

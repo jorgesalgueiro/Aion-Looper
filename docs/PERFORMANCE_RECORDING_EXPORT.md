@@ -801,11 +801,17 @@ and physical-device checks are not established by software regressions.
   section restores hardware input unchanged. Shared `hostedInstrument` CLI
   requests and snapshots expose the same owner with generation and five-second
   expiry fences; no speculative Plugins tab or visible control is added.
-- Live plugin state capture boundary: state is captured only at runtime creation
-  (`load`, `setState`, host state restore and project open). Plugin-internal
-  changes made later during live processing or editing are not recaptured into
-  `HostedInstrumentState` on save; a safe off-audio recapture path is not yet
-  implemented. The pending runtime handoff is an unconditional audio-owner
+- Live plugin state capture boundary: initial state is captured at runtime
+  creation (`load`, `setState`, host state restore and project open), and host/
+  project saves recapture the live instrument state through a bounded 250 ms
+  off-audio worker after a lock-free audio activity gate detaches the active
+  runtime. `getStateInformation` never runs on the audio callback or concurrently
+  with `processBlock`; a failed, busy, superseded or timed-out capture preserves
+  the last committed `HostedInstrumentState` and reports status through the
+  existing snapshot error plus `recaptureStatus`/`recaptureError`. Serial,
+  generation and publication-epoch guards reject stale results across rapid
+  save/setState/load/unload, and legacy states without the section are
+  unchanged. The pending runtime handoff is still an unconditional audio-owner
   exchange (no stale revision gate), so an interleaved publish cannot retire the
   newest runtime or silence hosted input.
 
