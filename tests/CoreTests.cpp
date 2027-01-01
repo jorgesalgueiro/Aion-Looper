@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -368,7 +369,7 @@ static void percussionTests() {
         check(allocations==before,"Percussion render allocates and frees nothing");
         return std::make_pair(std::move(left),std::move(right));
     };
-    for(int model=1;model<=3;++model){
+    for(int model:{1,2,3,5}){
         for(int rate:{44100,48000,96000}){
             auto [l64,r64]=renderModel(model,rate,64);
             auto [l128,r128]=renderModel(model,rate,128);
@@ -648,6 +649,147 @@ static void textureTests() {
     }
     std::cout<<"PASS: texture model evolution, motion, tuning, stereo/mono, levels, release/stop and taps\n";
 }
+static void naturalPercussionTests() {
+    using aion::DroneBank;
+    const auto makeSettings=[]{
+        auto settings=std::make_unique<DroneBank::Settings>();
+        auto& s=(*settings)[0];
+        s.model=static_cast<std::uint8_t>(aion::DroneSynthModel::natural);
+        s.playing=true;s.volume=1.0f;s.variation=0.0f;
+        s.stepsCount=1;s.rate=0.25f;s.scale=0;
+        s.steps[0]=0.5f;s.gates[0]=1.0f;s.vels[0]=1.0f;
+        s.strike=0.65f;s.pitchAmount=18.0f;s.pitchDecay=0.035f;s.ampDecay=0.3f;
+        s.tone=0.65f;s.brightness=0.7f;s.modal=0.55f;s.noiseMix=0.5f;s.drive=0.0f;
+        return settings;
+    };
+    const auto render=[&](int rate,int block,const std::function<void(aion::DroneRenderSettings&)>& edit={}){
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings();
+        if(edit)edit((*settings)[0]);
+        bank->prepare(rate);
+        bank->publish(*settings);
+        const int frames=static_cast<int>(rate*0.8);
+        std::vector<float> left(static_cast<std::size_t>(frames)),right(left.size());
+        const int before=allocations.load();
+        watch=true;
+        for(int f=0;f<frames;++f){
+            if(f%block==0)bank->beginBlock(static_cast<std::uint64_t>(f));
+            const auto out=bank->render(static_cast<std::uint64_t>(f));
+            left[static_cast<std::size_t>(f)]=out.left;right[static_cast<std::size_t>(f)]=out.right;
+        }
+        watch=false;
+        check(allocations==before,"Natural render allocates and frees nothing");
+        return std::make_pair(std::move(left),std::move(right));
+    };
+    auto highFrequencyRatio=[](const std::vector<float>& samples,std::size_t begin,std::size_t end){
+        double total=0,diff=0;
+        for(std::size_t i=begin+1;i<end&&i<samples.size();++i){
+            total+=double(samples[i])*samples[i];
+            const double d=double(samples[i])-samples[i-1];
+            diff+=d*d;
+        }
+        return total>0?diff/total:0.0;
+    };
+    auto pcmDifference=[](const std::vector<float>& a,const std::vector<float>& b){
+        if(a.size()!=b.size())return 1e9;
+        double difference=0;
+        for(std::size_t i=0;i<a.size();++i)
+            difference=std::max(difference,std::abs(double(a[i])-double(b[i])));
+        return difference;
+    };
+    for(int rate:{44100,48000,96000}){
+        auto [l64,r64]=render(rate,64);
+        auto [l128,r128]=render(rate,128);
+        check(l64==l128&&r64==r128,"Natural percussion is sample-identical at 64/128 blocks");
+        float peak=0;bool finite=true,mono=true;
+        for(std::size_t i=0;i<l64.size();++i){
+            finite=finite&&std::isfinite(l64[i])&&std::isfinite(r64[i]);
+            mono=mono&&l64[i]==r64[i];
+            peak=std::max(peak,std::max(std::abs(l64[i]),std::abs(r64[i])));
+        }
+        check(finite&&peak>0.02f&&peak<1.2f,"Natural percussion stays finite and level-safe");
+        check(mono,"Natural percussion at centre pan/zero variation stays mono compatible");
+    }
+    auto [againL,againR]=render(48000,64);
+    auto [repeatL,repeatR]=render(48000,64);
+    check(againL==repeatL&&againR==repeatR,"Natural percussion is deterministic for identical settings");
+    // Natural voice character must stay distinct from every older model.
+    const auto modelPcm=[&](int model){
+        return render(48000,64,[model](aion::DroneRenderSettings& s){
+            s.model=static_cast<std::uint8_t>(model);
+        });
+    };
+    auto [naturalL,naturalR]=modelPcm(static_cast<int>(aion::DroneSynthModel::natural));
+    for(int model:{1,2,3,4}){
+        auto [otherL,otherR]=modelPcm(model);
+        check(pcmDifference(naturalL,otherL)>1e-4&&pcmDifference(naturalR,otherR)>1e-4,
+              "Natural percussion output is distinct from kick/snare/metal/texture");
+    }
+    // Skin/wood body balance, tone filter and strike/noise excitation parameters
+    // all produce measurable, deterministic spectral changes.
+    const std::size_t earlyEnd=48000*3/10;
+    auto [darkL,darkR]=render(48000,64,[](aion::DroneRenderSettings& s){s.tone=0.12f;s.modal=0.08f;});
+    auto [brightL,brightR]=render(48000,64,[](aion::DroneRenderSettings& s){s.tone=0.92f;s.modal=0.92f;});
+    const double darkHf=highFrequencyRatio(darkL,0,earlyEnd);
+    const double brightHf=highFrequencyRatio(brightL,0,earlyEnd);
+    check(brightHf>darkHf*1.2,"Natural tone/body controls brighten wood/skin modes");
+    auto [modalLowL,modalLowR]=render(48000,64,[](aion::DroneRenderSettings& s){s.tone=0.65f;s.modal=0.05f;});
+    auto [modalHighL,modalHighR]=render(48000,64,[](aion::DroneRenderSettings& s){s.tone=0.65f;s.modal=0.95f;});
+    check(highFrequencyRatio(modalHighL,0,earlyEnd)>highFrequencyRatio(modalLowL,0,earlyEnd)*1.05
+          &&pcmDifference(modalLowL,modalHighL)>1e-5,
+          "Natural modal body spreads and lifts the wood-bar modes");
+    auto [softStrikeL,softStrikeR]=render(48000,64,[](aion::DroneRenderSettings& s){s.strike=0.0f;});
+    auto [hardStrikeL,hardStrikeR]=render(48000,64,[](aion::DroneRenderSettings& s){s.strike=0.95f;});
+    check(pcmDifference(softStrikeL,hardStrikeL)>1e-4
+          &&highFrequencyRatio(hardStrikeL,0,2400)>highFrequencyRatio(softStrikeL,0,2400)*1.05,
+          "Natural strike excitation shapes the attack transient");
+    auto [dryNoiseL,dryNoiseR]=render(48000,64,[](aion::DroneRenderSettings& s){s.noiseMix=0.0f;});
+    auto [wetNoiseL,wetNoiseR]=render(48000,64,[](aion::DroneRenderSettings& s){s.noiseMix=0.95f;});
+    check(pcmDifference(dryNoiseL,wetNoiseL)>1e-4,"Natural noise mix changes the skin/stick noise");
+    auto [bendL,bendR]=render(48000,64,[](aion::DroneRenderSettings& s){s.pitchAmount=0.0f;});
+    check(pcmDifference(bendL,naturalL)>1e-4,"Natural pitch envelope bends the tensioned skin body");
+    // Stereo pan routing and mono compatibility remain shared.
+    auto [leftL,leftR]=render(48000,64,[](aion::DroneRenderSettings& s){s.pan=-1.0f;});
+    auto [rightL,rightR]=render(48000,64,[](aion::DroneRenderSettings& s){s.pan=1.0f;});
+    auto [wideL,wideR]=render(48000,64,[](aion::DroneRenderSettings& s){s.pan=0.5f;});
+    double leftEnergy=0,leftRight=0,rightLeft=0,rightEnergy=0,wideLeft=0,wideRight=0;
+    for(std::size_t i=0;i<leftL.size();++i){
+        leftEnergy+=std::abs(double(leftL[i]));leftRight+=std::abs(double(leftR[i]));
+        rightLeft+=std::abs(double(rightL[i]));rightEnergy+=std::abs(double(rightR[i]));
+        wideLeft+=std::abs(double(wideL[i]));wideRight+=std::abs(double(wideR[i]));
+    }
+    check(leftEnergy>0&&leftRight<1e-6&&rightEnergy>0&&rightLeft<1e-6,
+          "Natural hard pan routes to one channel");
+    check(wideLeft>0&&wideRight>0&&std::abs(wideLeft-wideRight)>0.01,
+          "Natural partial pan produces an asymmetric stereo pair");
+    // Dry/wet and stem taps route the natural voice without a separate path.
+    {
+        auto bank=std::make_unique<DroneBank>();
+        auto settings=makeSettings();
+        bank->prepare(48000);bank->publish(*settings);
+        double wetEnergy=0,dryEnergy=0,stemEnergy=0,stemWetEnergy=0;
+        bool identity=true;
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            DroneBank::Sample dry{};
+            const auto out=bank->renderWithDry(f,0,dry);
+            dryEnergy+=double(dry.left)*dry.left;wetEnergy+=double(out.left)*out.left;
+        }
+        bank=std::make_unique<DroneBank>();bank->prepare(48000);bank->publish(*settings);
+        float dryLeft[20]{},dryRight[20]{},wetLeft[20]{},wetRight[20]{};
+        for(std::uint64_t f=0;f<48000;++f){
+            if(f%64==0)bank->beginBlock(f);
+            const auto out=bank->renderWithStems(f,1u,dryLeft,dryRight,wetLeft,wetRight);
+            identity=identity&&out.left==wetLeft[0]&&out.right==wetRight[0]
+                &&dryLeft[0]==dryRight[0]&&wetLeft[0]==wetRight[0];
+            stemEnergy+=double(dryLeft[0])*dryLeft[0];
+            stemWetEnergy+=double(wetLeft[0])*wetLeft[0];
+        }
+        check(wetEnergy>0&&dryEnergy==wetEnergy&&stemEnergy>0&&stemWetEnergy>0&&identity,
+              "Natural dry/wet and stem taps match the direct bus");
+    }
+    std::cout<<"PASS: natural percussion skin/wood modes, spectra, tuning, velocity/variation, stereo, levels and taps\n";
+}
 // Native drone Arp chain stage: the shared ArpDelayGraph kernel is prepared
 // off audio, runs through the ordinary per-drone FX chain and matches the
 // standalone kernel sample-for-sample at both block sizes and sample rates.
@@ -858,6 +1000,7 @@ static void droneTests() {
     spectralFreezeTests();
     percussionTests();
     textureTests();
+    naturalPercussionTests();
     droneArpTests();
     droneArpTempoVoicingTests();
     for (double rate : {44100.0, 48000.0, 96000.0}) {

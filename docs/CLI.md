@@ -691,7 +691,7 @@ and LIVE mixer controls (no new widget or DSP path).
 
 Dedicated percussion synthesis is available through the same shared `drone`
 request, CLI and the single per-drone `MODEL` dropdown (`Analog`, `Kick`,
-`Snare`, `Metal`, `Texture`):
+`Snare`, `Metal`, `Texture`, `Natural`):
 
 ```sh
 python tools/aion.py drone param 0 model kick
@@ -744,33 +744,56 @@ do not change existing presets.
 projects load the neutral analog defaults; malformed or out-of-range values
 reject atomically.
 
+### Native drone natural skin/wood model
+
+The bounded natural struck-skin/wood percussion model reuses the existing
+percussion controls through the same shared `drone` request and CLI:
+
+```sh
+python tools/aion.py drone param 0 model natural
+python tools/aion.py drone param 0 strike 0.65
+python tools/aion.py drone param 0 modal 0.55
+```
+
+`model` also accepts `skin`/`wood` or `5`. A short strike excitation and noise
+transient, a tension-swept skin fundamental plus upper membrane modes and short
+wood-bar body modes follow the shared drone scale/tuning table. Existing
+`strike`, `pitchAmount`, `pitchDecay`, `ampDecay`, `tone`, `brightness`,
+`variation`, `modal`, `noiseType`, `noiseMix`, `volume`, `pan` and `drive`
+controls stay applicable with velocity-aware brightness/tone and deterministic
+bounded variation. Factory presets are grouped under `Natural`. `DroneState` v7
+appends this model value over the same controls; older v1-v6 states and projects
+load unchanged neutral defaults and malformed/out-of-range values reject
+atomically. Notes, gates, CLR, copy, mute/solo, FX chain, dry/wet export and
+stem routing remain shared; listening and physical-device checks are separate.
+
 ### Drone model dropdown, model-aware presets and user library
 
 Every drone card and its compact LIVE card reuse the existing ASCII synth panel
 and per-track transport/FX links. The rack card exposes one `MODEL` dropdown
 per drone; there are no duplicate model buttons or fake controls. Selecting a
 model shows only applicable existing engine parameters: Analog keeps all
-original controls, Kick/Snare/Metal expose strike, pitch, body/modal, decay,
-tone, brightness, drive and variation where the model uses them (Snare adds
-noise type/mix), and Texture exposes morph, motion, grain, tone, brightness,
-drive, variation and ADSR. NOTES, gates, velocities, CLR, copy, tuning, scale,
+original controls, Kick/Snare/Metal/Natural expose strike, pitch, body/modal,
+decay, tone, brightness, drive and variation where the model uses them (Snare
+and Natural add noise type/mix), and Texture exposes morph, motion, grain, tone,
+brightness, drive, variation and ADSR. NOTES, gates, velocities, CLR, copy, tuning, scale,
 rate, FX chain/settings and other tracks stay independent of sound presets.
 Changing or recalling a sound preset never touches the FX chain or full
 presets. The compact LIVE card carries one preset selector and exactly three
 model-relevant performance controls (Analog: cutoff/res/drive; Kick:
 strike/pitch/decay; Snare: strike/tone/decay; Metal: strike/body/decay;
-Texture: morph/motion/grain).
+Texture: morph/motion/grain; Natural: strike/tone/body).
 
 The native catalog exposes the original 23 analog factory presets first, with
 their exact names, values, order and group metadata (`Ambient/Drone` 7,
 `Rhythm/Perc` 11, `Bass/Lead` 4, `FX/Other` 1; `Dark Kick` and all original
 percussion presets remain Analog), followed by model-specific factory presets
-(grouped `Kick`, `Snare`, `Metal`, `Texture`). Each catalog entry reports
-`model` (0..4) and `modelName`. The PRST menu renders real `<optgroup>` menus
+(grouped `Kick`, `Snare`, `Metal`, `Texture`, `Natural`). Each catalog entry reports
+`model` (0..5) and `modelName`. The PRST menu renders real `<optgroup>` menus
 in catalog order and appends `User/Other` when populated; user presets retain
 their model rather than being mixed with factory names.
 
-User presets capture the full sound (model + all percussion/texture and analog
+User presets capture the full sound (model + all percussion/natural/texture and analog
 sound parameters; notes, sequence timing/scale, transport and FX are excluded).
 Legacy 26-value `DroneState` v6 user presets load as Analog and remain
 applicable; new saves write all 38 values with the same stable IDs, bounded

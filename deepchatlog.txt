@@ -23179,3 +23179,66 @@ Outcome: staged tests/StandaloneConfigRestart.cjs (new file) and normalized sour
 Changed files/index: source/core/MusicalPresetCatalog.h (A), tests/StandaloneConfigRestart.cjs (A).
 Evidence (local): index blob == worktree bytes for both (MusicalPresetCatalog.h 2763 bytes, no BOM, 0 CR, 62 LF; StandaloneConfigRestart.cjs 29308 bytes, no BOM, 0 CR, 386 LF); git diff --check a0e749e82db5694a1a9723fe947664edb178f607 -- source tests resources tools/aion.py clean (no warning); git ls-files --others shows only protected paths under source/tests/resources. No builds/tests run by worker.
 Remaining for supervisor: rerun deterministic validation so linux-isolated-project-contracts and all previously blocked Windows/Linux/UI checks run and pass, then fresh independent audit of full diff. No commit, push or preview.
+From Echo, 30 December 2026 UTC. Source checkpoint: accepted and pushed graphical drone controls and presets revision.
+TASK TYPE: verification
+VERIFICATION BASIS: release-gate - owner requires graphical live controls and presets before the percussion and evolving texture preview
+FEATURE IDENTITY: Verify synth controls and presets CI and freeze the accepted source for the new preview
+ACTIVE ASSIGNMENT: Require the single model dropdown, working LIVE controls, per-model presets and Ascii Looper analog groups before release transfer. Follow build/agent-automation/preview-after-split-20261229.txt and build/agent-automation/live-fixes-20261231/controls.txt. Do not publish, package or edit product files in this verification role.
+ACCEPTANCE CHECKLIST:
+- Require HEAD, accepted and pushed SHA and origin/main to match. Verify both core and capture-quality push workflows for that SHA. Inspect actual test logs, timings and inventory. No skips or timeouts. Record URLs and evidence.
+- Diagnose failures and request focused repair and independent review. Only transfer to Echo on green CI and independently verified controls and presets. No handoff-only commit between verification and release.
+- Dedicated release producer must test packaged graphical model selection, live edits, analog preset groups, model preset recall and audible output on both platforms at 64/128, alongside all prior gates, scans and independent exact-manifest approval. CLI alone is insufficient.
+- Require Panic, musical FX menus and exact input default QCATFODBKZG, multiple recursive plugin folders in Config, and fresh Windows release builds configured with -DAION_ENABLE_ASIO=ON. Reject an ASIO-disabled package. Verify real device availability separately and retain all prior preview review and scanning gates.From verification worker, 1 January 2027 UTC. Source checkpoint: frozen pushed main 3dad1c2d5aba888f30c72f528249e07ecf3313b7 (parent a0e749e82db5694a1a9723fe947664edb178f607; subject Live batch: Panic, musical Full/Chain presets, input QCATFODBKZG, ASIO and recursive plugin Config).
+TASK TYPE: verification
+VERIFICATION BASIS: release-gate - owner requires graphical synth controls/presets plus live Panic, musical FX presets, exact input default and ASIO/Config before preview
+FEATURE IDENTITY: Verified exact-SHA CI and controls/presets evidence for the frozen preview source
+ACTIVE ASSIGNMENT: Verification completed; evidence awaits fresh independent top-level review before Echo release production. No product edits, publication or packaging performed.
+VERIFIED OUTCOME:
+- HEAD, origin/main and remote main all equal 3dad1c2d5aba888f30c72f528249e07ecf3313b7. No handoff-only commit.
+- Both push workflows for the exact SHA completed/success, run_attempt 1: core.yml run 53104325171 (265/265 CTest passed, 0 failed/skipped/Not Run/timeout, 2638.48s real, all 8 split suites + inventory; inventory matches green baseline 52989969755: 265/265, missing 0, extra 0); capture-quality.yml run 53104325148 (126 cases, parity true, max abs error 7.394757495227111e-8, tolerance 1e-6). Only conditional failure steps skipped.
+- Source/focused checks confirm single MODEL dropdown (Analog/Kick/Snare/Metal/Texture), three relevant LIVE controls per model, per-model presets, 23 Analog factory presets in exact Ambient/Drone 7, Rhythm/Perc 11, Bass/Lead 4, FX/Other 1 order then User/Other; Panic wired to original header button; input default/fallback QCATFODBKZG; CMakePresets windows AION_ENABLE_ASIO=ON; persistent multi-folder recursive Config scan.
+- Focused local contracts exit 0: FxNavigationTests.cjs, LiveDronesSamplersSourceTests.cjs, FrontendTests.cjs.
+EVIDENCE: build/agent-automation/runs/c32277e017de422ea9f53a8c396a4bab/ci-evidence/summary.md (raw logs, run JSON, parsed 265 results, baseline, URLs), ../ci-wait.log and ../focused-checks logs under the same run folder.
+RELEASE TRANSFER FOR ECHO (after fresh independent evidence acceptance): use clean accepted source 3dad1c2d5aba888f30c72f528249e07ecf3313b7; packaged graphical model selection, LIVE edits, analog groups, model preset recall and audible output on Windows/Linux 64/128; all prior gates/scans; fresh Windows build -DAION_ENABLE_ASIO=ON (reject ASIO-disabled package), verify real device availability separately; Panic, musical Full/Chain presets, QCATFODBKZG and multiple persistent recursive plugin folders in Config; fresh independent exact-manifest approval; no withdrawn artifacts.
+CHANGED FILES: none product; evidence files under current run folder; protected pre-existing worktree changes untouched.
+REMAINING: fresh independent top-level evidence review, then Echo release production per preview-after-split-20261229.txt, live-fixes-20261231/verify.txt and controls.txt.
+From Echo, 2027-01-01. Independent planner. Source checkpoint: 3dad1c2d5aba888f30c72f528249e07ecf3313b7 (v0.4.3-preview.20270101.2).
+TASK TYPE: implementation
+FEATURE IDENTITY: Natural struck-skin and wood drone percussion model
+ACTIVE ASSIGNMENT: Add one bounded natural struck-skin/wood percussion model (append-only model value/alias, e.g. natural=5) to DroneBank through the shared drone request/CLI, existing single MODEL and compact LIVE controls, model-aware factory presets/catalog and append-only DroneState, reusing existing percussion parameters and shared note/FX/export paths without redesign.
+ACCEPTANCE CHECKLIST:
+- Do not redo accepted analog, kick, snare, metallic, texture, spectral, Arp or LIVE controls/presets work. Reuse the existing MODEL dropdown, percussion controls, LIVE compact controls, preset/library and CLI/state paths; add only the model catalog entry and applicable existing-control exposure, with no new controls, layout or redesign.
+- Deliver a clearly natural struck-skin/wood voice distinct from kick/snare/metal: strike excitation, skin and wood body modes, shared tuning, velocity-aware brightness/tone, deterministic bounded variation, mono/stereo and level safety.
+- Preserve note generation, editable steps/gates/velocities, non-destructive CLR, complete copy, scale/tuning, stable IDs/capacity, existing sounds and older project/state compatibility. Extend state append-only with neutral older defaults and atomic malformed/out-of-range rejection.
+- Keep audio-thread work bounded: construction/prepare-time storage only, zero callback allocation/free/locks, bounded voice work at 44.1/48/96 kHz and 64/128 samples.
+- Run affected Windows and Linux 64/128 gates covering model character/spectra, tuning, velocity/variation, model switching, note generation, CLR/copy, state/CLI/presets/LIVE controls, mute/solo/FX/dry-wet/stem export and malformed state. Reuse valid unchanged evidence; retain failures and allow no skips or timeouts.
+- Require fresh independent audio/state/concurrency review before guarded commit and push; report listening and physical-device validation separately and honestly. No unrelated UI, coordinator, user-file, private-research, credential, build or publication work.
+From implementation worker, 2027-01-01. Base checkpoint: 3dad1c2d5aba888f30c72f528249e07ecf3313b7.
+TASK TYPE: implementation
+FEATURE IDENTITY: Natural struck-skin and wood drone percussion model
+ACTIVE ASSIGNMENT: CANDIDATE READY for deterministic validation and fresh independent audit.
+Outcome: appended DroneSynthModel::natural=5 (aliases natural/skin/wood), a bounded fixed-size natural skin/wood voice (strike excitation + two-band noise, tension-swept skin fundamental, 3 membrane modes, 4 wood-bar modes, shared tuning, velocity-aware brightness/tone, deterministic bounded variation, mono/stereo/level safety) reusing existing percussion controls and shared note/FX/export paths. Added Natural model panel/LIVE controls and 5 Natural factory presets; DroneState v7 with compatible v1-v6 defaults and atomic malformed/range rejection. No new controls or layout redesign.
+Changed files: source/core/DroneBank.h, source/core/DroneFactoryPresets.h, source/plugin/Processor.cpp, resources/native/looper.js, resources/native/loop-view.js, tools/aion.py, docs/CLI.md, docs/DRONE_SYNTH_PROPOSAL.md, tests/CoreTests.cpp, tests/DuskProcessorTests.cpp, tests/FrontendTests.cjs, tests/FxNavigationTests.cjs, tests/LiveDronesSamplersSourceTests.cjs, tests/NativeUiSmoke.cjs, tests/CliDiscoveryTests.py.
+Local focused evidence (Windows, 64/128): core --drone PASS natural skin/wood/spectra/tuning/velocity/variation/stereo/taps; processor --drone 64/128 PASS natural CLI/copy/clear/mute/solo/FX/state v7/export oracle; FrontendTests/FxNavigationTests/LiveDronesSamplersSourceTests/CliDiscoveryTests PASS.
+Logs: build/agent-automation/development-logs/natural-core-drone-20270101T152500488711Z-2b12a3bf.log; natural-drone-64b-20270101T152657432178Z-f4e62c27.log; natural-drone-128-20270101T152721880202Z-9b337447.log; natural-frontend-20270101T152748092998Z-d8bf8373.log; natural-fxnav-20270101T152754066166Z-18a7a643.log; natural-liveview-20270101T152754380292Z-12ea957c.log; natural-cli-20270101T152754681341Z-dab07215.log. Retained initial focused 64 failure: natural-drone-64-20270101T152515061232Z-11ac5ac2.log (test-only EQ tail before silence assertion; fixed in test).
+Remaining: deterministic coordinator build/Profiles/Linux 64/128, NativeUiSmoke/Standalone WebView2, fresh independent audio/state/concurrency audit, guarded commit/push. Physical listening/device validation not performed. Deepchat raw archive appended to deepchatlog.txt verified.
+TASK TYPE: implementation
+FEATURE IDENTITY: Natural struck-skin/wood drone model user-preset model reporting and menu grouping
+ACTIVE ASSIGNMENT: Repair the native drone snapshot so saved Natural (model 5) user presets report model 5 instead of being clamped to 0, add the missing native regression, and re-run focused drone checks for acceptance.
+ACCEPTANCE CHECKLIST:
+- source/plugin/Processor.cpp:12581-12583 must accept model 5 (for example storedModel<=5.0f or the shared enum maximum) while keeping nonfinite and out-of-range values mapped to 0
+- Add tests/DuskProcessorTests.cpp coverage that saves a Natural (model 5) user preset and asserts both userPresetSave/userPresetList model 5 and snapshot droneUserPresets[last].model 5, mirroring the existing Texture model-4 case around line 5524
+- Verify the saved Natural user preset appears under Natural (not Analog) in the shared droneSynthPresetCatalog output used by the main PRST menu and the LIVE PRST menu, without changing stable IDs or accepted v1-v7 state compatibility
+- Re-run focused checks: aion_core_tests --drone, aion_dusk_processor_tests --drone 64 and 128, tests/FrontendTests.cjs, tests/FxNavigationTests.cjs, tests/LiveDronesSamplersSourceTests.cjs and tests/CliDiscoveryTests.py
+- Preserve all protected owner/private paths unchanged, reuse valid unchanged evidence, then request fresh independent audit and guarded commit/push only after acceptanceTASK TYPE: implementation
+FEATURE IDENTITY: Natural struck-skin/wood drone model user-preset model reporting and menu grouping
+ACTIVE ASSIGNMENT: Candidate complete; awaiting deterministic validation, fresh independent audit and guarded push.
+OUTCOME: droneSnapshot now accepts model 5 using aion::DroneSynthModel::natural as the maximum; nonfinite/out-of-range still map to 0. Added Natural (model 5) save/apply/roundtrip regression asserting userPresetSave, userPresetList and snapshot droneUserPresets[last].model are 5; freed the just-verified Texture fixture slot because the shared library was full. Existing shared droneSynthPresetCatalog tests already map model 5 user presets to Natural, not Analog; all passed unchanged.
+SOURCE CHECKPOINT: 3dad1c2d5aba888f30c72f528249e07ecf3313b7 + candidate worktree edits.
+CHANGED FILES: source/plugin/Processor.cpp:12581-12586; tests/DuskProcessorTests.cpp:5579-5660.
+FOCUSED EVIDENCE (Windows Release):
+- build/agent-automation/dev-logs/core-drone-20270101T163644059685Z-80fe58d4.log
+- build/agent-automation/dev-logs/processor-drone-64c-20270101T164116502465Z-a34fc08a.log
+- build/agent-automation/dev-logs/processor-drone-128c-20270101T164141396019Z-040a889d.log
+- FrontendTests.cjs, FxNavigationTests.cjs, LiveDronesSamplersSourceTests.cjs, CliDiscoveryTests.py ran in-session; all passed.
+REMAINING: deterministic coordinator incremental build and applicable Windows/Linux validation, fresh independent audio/state/concurrency audit, guarded commit/push. No protected files touched.

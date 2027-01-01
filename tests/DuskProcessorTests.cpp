@@ -1116,6 +1116,79 @@ static void droneExportTests(int block){
     check(readDroneExportFile(tempDir.getChildFile("Isolation_Export.dry.wav"))==expectedDry
           &&readDroneExportFile(tempDir.getChildFile("Isolation_Export.wav"))==expectedWet,
           "selected drone dry/wet bytes isolated from another active drone and FX");
+    // Natural model shares the exact dry/wet export path and independent oracle.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"model","value":"natural"})")["ok"]),
+          "natural export model");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"stepsCount","value":4})")["ok"]),
+          "natural export stepsCount");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"rate","value":16})")["ok"]),
+          "natural export rate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"volume","value":0.8})")["ok"]),
+          "natural export volume");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"pan","value":-0.2})")["ok"]),
+          "natural export pan");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"strike","value":0.7})")["ok"]),
+          "natural export strike");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"pitchAmount","value":15})")["ok"]),
+          "natural export pitchAmount");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"pitchDecay","value":0.03})")["ok"]),
+          "natural export pitchDecay");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"ampDecay","value":0.35})")["ok"]),
+          "natural export ampDecay");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"tone","value":0.6})")["ok"]),
+          "natural export tone");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"brightness","value":0.65})")["ok"]),
+          "natural export brightness");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"variation","value":0.3})")["ok"]),
+          "natural export variation");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"modal","value":0.6})")["ok"]),
+          "natural export modal");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"noiseMix","value":0.5})")["ok"]),
+          "natural export noiseMix");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"noiseType","value":1})")["ok"]),
+          "natural export noiseType");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":2,"key":"drive","value":12})")["ok"]),
+          "natural export drive");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":2,"index":0,"field":"pitch","value":0.6})")["ok"]),
+          "natural export step0");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":2,"index":1,"field":"velocity","value":0.7})")["ok"]),
+          "natural export step1 velocity");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":2,"index":2,"field":"gate","value":0})")["ok"]),
+          "natural export step2 gate");
+    {
+        juce::Array<juce::var> values;
+        for(const float value:eqDefaults())values.add(value);
+        values.set(2,juce::var(15.0));
+        auto* edit=new juce::DynamicObject();
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");edit->setProperty("id",2);
+        edit->setProperty("order","Q");edit->setProperty("effect","equalizer");
+        edit->setProperty("enabled",true);edit->setProperty("values",juce::var(values));
+        edit->setProperty("generation",s["generation"]);
+        edit->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        check(static_cast<bool>(p->request({juce::var(edit)})["ok"]),"natural export EQ chain accepted");
+    }
+    DroneRenderSettings naturalExpected;
+    naturalExpected.model=5;naturalExpected.stepsCount=4;naturalExpected.rate=16.0f;
+    naturalExpected.volume=0.8f;naturalExpected.pan=-0.2f;naturalExpected.strike=0.7f;
+    naturalExpected.pitchAmount=15.0f;naturalExpected.pitchDecay=0.03f;naturalExpected.ampDecay=0.35f;
+    naturalExpected.tone=0.6f;naturalExpected.brightness=0.65f;naturalExpected.variation=0.3f;
+    naturalExpected.modal=0.6f;naturalExpected.noiseMix=0.5f;naturalExpected.noiseType=1;
+    naturalExpected.drive=12.0f;naturalExpected.steps[0]=0.6f;naturalExpected.vels[1]=0.7f;
+    naturalExpected.gates[2]=0.0f;
+    naturalExpected.fx.chain=normalizedSignalChain("Q");naturalExpected.fx.equalizer.enabled=true;
+    naturalExpected.fx.equalizer.values=eqDefaults();naturalExpected.fx.equalizer.values[2]=15.0f;
+    std::vector<std::uint8_t> naturalDry,naturalWet;
+    renderDroneExportOracle(naturalExpected,2,8000.0,bpm,frames,naturalDry,naturalWet);
+    check(static_cast<bool>(p->request({exportRequest(2,"Natural_Export.wav")})["ok"]),
+          "natural dry/wet export admitted");
+    auto naturalChoice=waitChoice("natural export chooser timeout");
+    naturalChoice.complete(tempDir.getChildFile("Natural_Export.wav"));
+    check(waitExportDone("natural export timeout")["exportStatus"].toString()=="WAV saved",
+          "natural export saved");
+    const auto naturalDryBytes=readDroneExportFile(tempDir.getChildFile("Natural_Export.dry.wav"));
+    const auto naturalWetBytes=readDroneExportFile(tempDir.getChildFile("Natural_Export.wav"));
+    check(naturalDryBytes==naturalDry&&naturalWetBytes==naturalWet&&naturalWet!=naturalDry,
+          "natural dry/wet WAV bytes match the independent native oracle");
     // Changing only the selected drone's chain leaves dry identical and changes
     // wet to the new native chain result.
     check(static_cast<bool>(setEqGain(-12.0)["ok"]),"drone export alternate EQ chain accepted");
@@ -1993,10 +2066,10 @@ static void droneFreezeProcessorTests(int block) {
     auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
     check(xml!=nullptr,"freeze state XML");
     auto tree=juce::ValueTree::fromXml(*xml);
-    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="6"
+    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="7"
         &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").isValid()
         &&tree.getChildWithName("DroneState").getChild(0).getChildWithName("Freeze").getProperty("version").toString()=="1",
-        "DroneState v6 carries Freeze v1 for DroneId 0");
+        "DroneState v7 carries Freeze v1 for DroneId 0");
     auto restored=makeProcessor("restored");
     restored->setPlayConfigDetails(2,2,rate,block);
     restored->prepareToPlay(rate,block);
@@ -2744,7 +2817,7 @@ static void dronePercussionProcessorTests(int block) {
           "Percussion step gate");
     check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"velocity","value":1})")["ok"]),
           "Percussion step velocity");
-    const struct { const char* name; int id; } models[]={{"kick",1},{"snare",2},{"metallic",3}};
+    const struct { const char* name; int id; } models[]={{"kick",1},{"snare",2},{"metallic",3},{"natural",5}};
     for(const auto& entry:models){
         auto reply=param(0,"model",juce::String(entry.name));
         check(static_cast<bool>(reply["ok"])&&int(droneState(0)["params"]["model"])==entry.id,
@@ -2812,10 +2885,10 @@ static void dronePercussionProcessorTests(int block) {
     auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
     check(xml!=nullptr,"Percussion drone state is XML");
     auto tree=juce::ValueTree::fromXml(*xml);
-    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="6"
+    check(tree.getChildWithName("DroneState").getProperty("version").toString()=="7"
           &&std::abs(double(tree.getChildWithName("DroneState").getChild(0).getProperty("strike"))-0.83)<1e-5
           &&tree.getChildWithName("DroneState").getChild(0).hasProperty("model"),
-          "DroneState v6 persists percussion model and parameters");
+          "DroneState v7 persists percussion model and parameters");
     auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
         AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
     restored->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
@@ -2964,7 +3037,7 @@ static void droneTextureProcessorTests(int block) {
           "Texture copy does not alias source parameters");
     const auto beforeInvalid=droneState(0);
     for(const auto& entry:std::initializer_list<std::pair<const char*,juce::var>>{
-        {"model",juce::String("bogus")},{"model",5},
+        {"model",juce::String("bogus")},{"model",6},
         {"textureMorph",-0.1},{"textureMorph",2.0},{"textureMotion",1.5},
         {"textureGrain",juce::String("NaN")}}){
         check(!static_cast<bool>(param(0,entry.first,entry.second)["ok"]),
@@ -2985,11 +3058,11 @@ static void droneTextureProcessorTests(int block) {
     check(xml!=nullptr,"Texture drone state is XML");
     auto tree=juce::ValueTree::fromXml(*xml);
     const auto rootNode=tree.getChildWithName("DroneState");
-    check(rootNode.getProperty("version").toString()=="6"
+    check(rootNode.getProperty("version").toString()=="7"
           &&std::abs(double(rootNode.getChild(0).getProperty("textureMorph"))-0.42)<1e-5
           &&std::abs(double(rootNode.getChild(0).getProperty("textureMotion"))-0.73)<1e-5
           &&rootNode.getChild(0).hasProperty("textureGrain"),
-          "DroneState v6 persists texture model and parameters");
+          "DroneState v7 persists texture model and parameters");
     auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
         AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
     restored->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
@@ -3046,7 +3119,239 @@ static void droneTextureProcessorTests(int block) {
     check(juce::JSON::toString(beforeBad["drones"],false)
           ==juce::JSON::toString(snap()["drones"],false),
           "Out-of-range texture state rejects and preserves the previous bank");
-    std::cout<<"PASS: evolving drone texture model, CLI params, copy, state v6 and realtime ownership at "
+    std::cout<<"PASS: evolving drone texture model, CLI params, copy, state v7 and realtime ownership at "
+             <<block<<"\n";
+}
+
+static void droneNaturalProcessorTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-natural-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    constexpr double rate=48000.0;
+    p->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    p->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto state=snap();
+    auto req=[&](juce::var r){
+        r.getDynamicObject()->setProperty("generation",state["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto command=[&](const char* json){return req(juce::JSON::parse(json));};
+    auto droneState=[&](int id){return snap()["drones"][id];};
+    auto param=[&](int id,const char* key,const juce::var& value){
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","param");
+        edit->setProperty("id",id);edit->setProperty("key",key);edit->setProperty("value",value);
+        return req(juce::var(edit));
+    };
+    auto blockEnergy=[&]{
+        double energy=0;
+        for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+            energy+=std::abs(static_cast<double>(audio.getSample(c,i)));
+        return energy;
+    };
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+          "Natural test sync off");
+    check(static_cast<bool>(param(0,"stepsCount",1)["ok"]),"Natural single-step length");
+    check(static_cast<bool>(param(0,"rate",32)["ok"]),"Natural step rate");
+    check(static_cast<bool>(param(0,"volume",0.9)["ok"]),"Natural volume");
+    check(static_cast<bool>(param(0,"pan",0)["ok"]),"Natural centre pan");
+    check(static_cast<bool>(param(0,"variation",0)["ok"]),"Natural zero variation");
+    check(static_cast<bool>(param(0,"noiseType",1)["ok"]),"Natural noise type existing control");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})")["ok"]),
+          "Natural step pitch");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})")["ok"]),
+          "Natural step gate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"velocity","value":1})")["ok"]),
+          "Natural step velocity");
+    // Append-only model value/alias selection through the shared drone request.
+    for(const auto& alias:std::initializer_list<std::pair<const char*,int>>{
+            {"natural",5},{"skin",5},{"wood",5},{"5",5}}){
+        const auto reply=param(0,"model",juce::String(alias.first));
+        check(static_cast<bool>(reply["ok"])&&int(droneState(0)["params"]["model"])==alias.second,
+              "Natural model selected through shared drone param request and alias");
+    }
+    const struct { const char* key; juce::var value; double expected; } settings[]={
+        {"strike",0.72,0.72},{"pitchAmount",14.0,14.0},{"pitchDecay",0.028,0.028},
+        {"ampDecay",0.32,0.32},{"tone",0.58,0.58},{"brightness",0.64,0.64},
+        {"variation",0.27,0.27},{"modal",0.61,0.61},{"noiseMix",0.48,0.48},{"drive",9.0,9.0}};
+    for(const auto& entry:settings)
+        check(static_cast<bool>(param(0,entry.key,entry.value)["ok"]),"Natural existing percussion parameter accepted");
+    const auto beforeInvalid=droneState(0);
+    for(const auto& entry:std::initializer_list<std::pair<const char*,juce::var>>{
+        {"model",juce::String("bogus")},{"model",6},{"model",-1},
+        {"strike",2.0},{"pitchAmount",-1.0},{"modal",juce::String("NaN")},
+        {"noiseMix",2.0},{"tone",-0.1}}){
+        check(!static_cast<bool>(param(0,entry.first,entry.second)["ok"]),
+              "Malformed natural parameter rejected");
+    }
+    check(juce::JSON::toString(beforeInvalid,false)==juce::JSON::toString(droneState(0),false),
+          "Rejected natural edits preserve previous drone state");
+    // Real callbacks: bounded audible voice, zero allocation, release to exact silence.
+    const auto beforeOps=operations;
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":0})")["ok"]),
+          "Natural drone play accepted");
+    double energy=0;float peak=0;bool finite=true;
+    watching=true;
+    for(int n=0;n<64;++n){
+        pump();energy+=blockEnergy();
+        for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+            const float sample=audio.getSample(c,i);
+            finite=finite&&std::isfinite(sample);peak=std::max(peak,std::abs(sample));
+        }
+    }
+    watching=false;
+    check(operations==beforeOps,"Natural production callback has zero allocation/free");
+    check(finite&&energy>1e-4&&peak>1e-5f&&peak<1.5f,"Natural DroneId 0 renders bounded audible PCM");
+    // Live model switching keeps the shared voice path bounded and finite.
+    check(static_cast<bool>(param(0,"model","kick")["ok"])&&int(droneState(0)["params"]["model"])==1,
+          "Natural live model switch to Kick accepted");
+    for(int n=0;n<16;++n){pump();finite=finite&&std::isfinite(blockEnergy());}
+    check(static_cast<bool>(param(0,"model","natural")["ok"])&&int(droneState(0)["params"]["model"])==5,
+          "Natural live model switch back accepted");
+    for(int n=0;n<16;++n){pump();finite=finite&&std::isfinite(blockEnergy());}
+    check(finite,"Natural model switching stays finite");
+    // Mute/solo and an enabled shared FX chain keep the natural voice bounded.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":0,"value":true})")["ok"]),
+          "Natural mute accepted");
+    for(int n=0;n<8;++n)pump();
+    check(blockEnergy()==0.0,"Muted natural drone is silent");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"mute","id":0,"value":false})")["ok"]),
+          "Natural unmute accepted");
+    double resumeEnergy=0;
+    for(int n=0;n<24;++n){pump();resumeEnergy+=blockEnergy();}
+    check(resumeEnergy>0.0,"Unmuted natural drone resumes audio");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"solo","id":0,"value":true})")["ok"]),
+          "Natural solo accepted");
+    double soloEnergy=0;
+    for(int n=0;n<24;++n){pump();soloEnergy+=blockEnergy();}
+    check(soloEnergy>0.0,"Soloed natural drone remains audible");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"solo","id":0,"value":false})")["ok"]),
+          "Natural solo release accepted");
+    juce::Array<juce::var> eqValues;
+    for(const float value:aion::eqDefaults())eqValues.add(value);
+    eqValues.set(2,juce::var(18.0));
+    auto* eqEdit=new juce::DynamicObject();
+    eqEdit->setProperty("operation","drone");eqEdit->setProperty("action","chainSet");eqEdit->setProperty("id",0);
+    eqEdit->setProperty("order","Q");eqEdit->setProperty("effect","equalizer");
+    eqEdit->setProperty("enabled",true);eqEdit->setProperty("values",juce::var(eqValues));
+    check(static_cast<bool>(req(juce::var(eqEdit))["ok"]),"Natural shared EQ FX chain accepted");
+    pump();
+    const auto preFxEnergy=blockEnergy();
+    pump();
+    check(std::isfinite(preFxEnergy)&&blockEnergy()>=0.0,"Natural shared FX chain renders bounded audio");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"chainReset","id":0})")["ok"]),
+          "Natural shared FX chain reset accepted");
+    pump();pump();
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"stop","id":0})")["ok"]),
+          "Natural drone stop accepted");
+    bool released=false;
+    for(int n=0;n<512;++n){
+        pump();
+        if(AionDroneProcessorTestAccess::droneBank(*p).activeVoices(0)==0){released=true;break;}
+    }
+    check(released,"Natural voices release after stop without stuck notes");
+    for(int n=0;n<4;++n)pump();
+    check(blockEnergy()==0.0,"Stopped natural drone reaches exact silence");
+    // Non-destructive clear, complete copy and editable note grid.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":17})")["ok"]),
+          "Natural note generation accepted");
+    const auto generatedSteps=droneState(0)["steps"];
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"clear","id":0})")["ok"]),
+          "Natural clear accepted");
+    const auto cleared=droneState(0);
+    check(int(cleared["params"]["model"])==5
+          &&std::abs(double(cleared["params"]["strike"])-0.72)<1e-5
+          &&std::abs(double(cleared["params"]["modal"])-0.61)<1e-5
+          &&juce::JSON::toString(cleared["steps"],false)==juce::JSON::toString(generatedSteps,false),
+          "Non-destructive clear retains natural model, parameters and notes");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"copy","id":0,"target":1})")["ok"]),
+          "Natural complete copy accepted");
+    const auto sourceParams=droneState(0)["params"],copiedParams=droneState(1)["params"];
+    for(const auto& entry:settings)
+        check(std::abs(double(sourceParams[entry.key])-double(copiedParams[entry.key]))<1e-9,
+              "Complete copy transfers natural parameters");
+    check(int(copiedParams["model"])==5,"Complete copy keeps natural model");
+    check(static_cast<bool>(param(1,"model","wood")["ok"])&&int(droneState(1)["params"]["model"])==5,
+          "Copied natural drone remains editable");
+    check(static_cast<bool>(param(1,"modal",0.2)["ok"]),"Copied natural drone parameter edit accepted");
+    check(int(droneState(0)["params"]["model"])==5
+          &&std::abs(double(droneState(0)["params"]["modal"])-0.61)<1e-5
+          &&std::abs(double(droneState(1)["params"]["modal"])-0.2)<1e-5,
+          "Natural copy does not alias source parameters");
+    // Versioned state roundtrip, older v6 compatibility and malformed rejection.
+    const auto savedSnapshot=snap();
+    juce::MemoryBlock saved;p->getStateInformation(saved);
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"Natural drone state is XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    const auto rootNode=tree.getChildWithName("DroneState");
+    check(rootNode.getProperty("version").toString()=="7"
+          &&rootNode.getChild(0).getProperty("model").toString()=="5"
+          &&std::abs(double(rootNode.getChild(0).getProperty("strike"))-0.72)<1e-5
+          &&std::abs(double(rootNode.getChild(0).getProperty("modal"))-0.61)<1e-5,
+          "DroneState v7 persists natural model and existing percussion parameters");
+    auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    restored->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    restored->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
+    auto pumpRestored=[&]{restoredAudio.clear();restored->processBlock(restoredAudio,restoredMidi);restoredMidi.clear();};
+    pumpRestored();
+    restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pumpRestored();
+    const auto restoredSnapshot=restored->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+    check(juce::JSON::toString(savedSnapshot["drones"],false)
+          ==juce::JSON::toString(restoredSnapshot["drones"],false),
+          "Natural state roundtrips exactly");
+    auto v6=tree.createCopy();
+    v6.getChildWithName("DroneState").setProperty("version",6,nullptr);
+    auto v6Drone=v6.getChildWithName("DroneState").getChild(0);
+    v6Drone.setProperty("model",4,nullptr);
+    v6Drone.setProperty("textureMorph",0.42,nullptr);
+    v6Drone.setProperty("textureMotion",0.73,nullptr);
+    v6Drone.setProperty("textureGrain",0.31,nullptr);
+    juce::MemoryBlock v6Block;restored->copyXmlToBinary(*v6.createXml(),v6Block);
+    auto legacy=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    legacy->setPlayConfigDetails(2,2,static_cast<int>(rate),block);
+    legacy->prepareToPlay(static_cast<int>(rate),block);
+    juce::AudioBuffer<float> legacyAudio(2,block);juce::MidiBuffer legacyMidi;
+    auto pumpLegacy=[&]{legacyAudio.clear();legacy->processBlock(legacyAudio,legacyMidi);legacyMidi.clear();};
+    pumpLegacy();
+    legacy->setStateInformation(v6Block.getData(),static_cast<int>(v6Block.getSize()));
+    pumpLegacy();
+    const auto legacySnapshot=legacy->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+    const auto legacyParams=legacySnapshot["drones"][0]["params"];
+    check(int(legacyParams["model"])==4
+          &&std::abs(double(legacyParams["textureMorph"])-0.42)<1e-5
+          &&std::abs(double(legacyParams["textureMotion"])-0.73)<1e-5
+          &&std::abs(double(legacyParams["ampDecay"])-0.32)<1e-5,
+          "Older DroneState v6 loads unchanged texture/percussion defaults");
+    auto bad=tree.createCopy();
+    bad.getChildWithName("DroneState").getChild(0).setProperty("model","bogus",nullptr);
+    juce::MemoryBlock badBlock;p->copyXmlToBinary(*bad.createXml(),badBlock);
+    const auto beforeBad=snap();
+    p->setStateInformation(badBlock.getData(),static_cast<int>(badBlock.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeBad["drones"],false)
+          ==juce::JSON::toString(snap()["drones"],false),
+          "Malformed natural model state rejects and preserves the previous bank");
+    auto badRange=tree.createCopy();
+    badRange.getChildWithName("DroneState").getChild(0).setProperty("model",6,nullptr);
+    juce::MemoryBlock badRangeBlock;p->copyXmlToBinary(*badRange.createXml(),badRangeBlock);
+    p->setStateInformation(badRangeBlock.getData(),static_cast<int>(badRangeBlock.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeBad["drones"],false)
+          ==juce::JSON::toString(snap()["drones"],false),
+          "Out-of-range natural model state rejects and preserves the previous bank");
+    std::cout<<"PASS: natural drone skin/wood model, CLI params, copy, clear, mute/solo/FX, state v7 and realtime ownership at "
              <<block<<"\n";
 }
 
@@ -3186,10 +3491,10 @@ static void droneArpProcessorTests(int block) {
     auto tree=juce::ValueTree::fromXml(*xml);
     const auto root=tree.getChildWithName("DroneState");
     const auto savedChain=root.getChild(0).getChildWithName("Chain");
-    check(root.getProperty("version").toString()=="6"&&savedChain.hasProperty("arp")
+    check(root.getProperty("version").toString()=="7"&&savedChain.hasProperty("arp")
           &&savedChain.hasProperty("arpEnabled")&&savedChain.getProperty("arpPreset").toString()=="2"
           &&savedChain.getProperty("arpVoicing").toString()=="original",
-          "DroneState v6 Chain persists Arp settings with backward-compatible optional fields");
+          "DroneState v7 Chain persists Arp settings with backward-compatible optional fields");
     auto restored=makeProcessor("restore");
     pump(*restored);
     restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
@@ -3884,7 +4189,7 @@ static int droneProcessorTests(int block) {
           &&static_cast<int>(droneState(0)["fxMask"])==0,
           "Older state without a drone bank loads the neutral default chain with every effect bypassed");
     auto malformed=tree.createCopy();
-    malformed.getChildWithName("DroneState").setProperty("version",7,nullptr);
+    malformed.getChildWithName("DroneState").setProperty("version",8,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
     const auto beforeReject=snap();
     p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
@@ -3988,6 +4293,7 @@ static int droneProcessorTests(int block) {
     droneFreezeProcessorTests(block);
     dronePercussionProcessorTests(block);
     droneTextureProcessorTests(block);
+    droneNaturalProcessorTests(block);
     // Shared chain-preset recall through the production drone command path:
     // factory names, stable user IDs, revision fences, unsupported positions,
     // saved-state persistence and unchanged order-only audio.
@@ -4204,12 +4510,12 @@ static int droneProcessorTests(int block) {
             "Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc",
             "Rhythm/Perc","Rhythm/Perc","Rhythm/Perc","Rhythm/Perc",
             "Bass/Lead","Bass/Lead","Bass/Lead","Bass/Lead","FX/Other"};
-        check(catalog.size()==43,"Factory drone synth catalog keeps 23 analog plus 20 model-specific presets");
+        check(catalog.size()==48,"Factory drone synth catalog keeps 23 analog plus 25 model-specific presets");
         for(int i=0;i<catalog.size();++i){
             check(static_cast<bool>(catalog[i]["available"]),"Every factory drone preset is applicable");
             check(catalog[i]["name"].isString()&&catalog[i]["group"].isString()&&catalog[i]["params"].isObject(),
                   "Catalog entry exposes name, group and exact reference params");
-            check(catalog[i]["model"].isInt()&&int(catalog[i]["model"])>=0&&int(catalog[i]["model"])<=4
+            check(catalog[i]["model"].isInt()&&int(catalog[i]["model"])>=0&&int(catalog[i]["model"])<=5
                   &&catalog[i]["modelName"].isString(),"Catalog entry exposes native model metadata");
         }
         for(int i=0;i<23;++i){
@@ -4225,15 +4531,17 @@ static int droneProcessorTests(int block) {
             for(int g=0;g<4;++g)if(catalog[i]["group"].toString()==analogGroupNames[g])++groupCounts[g];
         check(groupCounts[0]==7&&groupCounts[1]==11&&groupCounts[2]==4&&groupCounts[3]==1,
               "Analog catalog group membership is exactly Ambient/Drone 7, Rhythm/Perc 11, Bass/Lead 4, FX/Other 1");
-        int modelCounts[4]={0,0,0,0};
+        int modelCounts[5]={0,0,0,0,0};
         for(int i=23;i<catalog.size();++i){
             const int model=int(catalog[i]["model"]);
-            if(model>=1&&model<=4)++modelCounts[model-1];
+            if(model>=1&&model<=5)++modelCounts[model-1];
         }
-        check(modelCounts[0]>=1&&modelCounts[1]>=1&&modelCounts[2]>=1&&modelCounts[3]>=1,
+        check(modelCounts[0]>=1&&modelCounts[1]>=1&&modelCounts[2]>=1&&modelCounts[3]>=1
+              &&modelCounts[4]>=1,
               "Every non-analog model exposes musical factory presets");
         const auto subKickEntry=catalogEntry("Sub Kick");
         const auto frozenEntry=catalogEntry("Frozen Cloud");
+        const auto handDrumEntry=catalogEntry("Hand Drum");
         check(int(subKickEntry["model"])==1&&subKickEntry["group"].toString()=="Kick"
               &&subKickEntry["params"]["model"].toString()=="kick"
               &&std::abs(double(subKickEntry["params"]["pitchAmount"])-40.0)<1e-9,
@@ -4242,6 +4550,11 @@ static int droneProcessorTests(int block) {
               &&frozenEntry["params"]["model"].toString()=="texture"
               &&std::abs(double(frozenEntry["params"]["textureMorph"])-0.25)<1e-9,
               "Texture factory presets use native Texture model metadata and parameters");
+        check(int(handDrumEntry["model"])==5&&handDrumEntry["group"].toString()=="Natural"
+              &&handDrumEntry["params"]["model"].toString()=="natural"
+              &&std::abs(double(handDrumEntry["params"]["modal"])-0.5)<1e-9
+              &&std::abs(double(handDrumEntry["params"]["strike"])-0.65)<1e-9,
+              "Natural factory presets use native Natural model metadata and existing percussion parameters");
         const auto initEntry=catalogEntry("Init");
         const auto brokenEntry=catalogEntry("Broken Circuit");
         const auto indusEntry=catalogEntry("Indus Cymbal");
@@ -4505,7 +4818,7 @@ static int droneProcessorTests(int block) {
                 maxPresetDifference=std::max(maxPresetDifference,std::abs(static_cast<double>(initPcm[i])-brokenPcm[i]));
         check(initEnergy>1e-6&&brokenEnergy>1e-6,"Factory synth presets produce audible native stereo PCM");
         check(maxPresetDifference>1e-4,"Recalled factory synth parameters distinctly change audible PCM");
-        for(int startModel=1;startModel<=4;++startModel){
+        for(int startModel=1;startModel<=5;++startModel){
             const auto analogFromModelPcm=renderSynthPcm("Broken Circuit",startModel);
             double analogEnergy=0,modelDifference=0;
             for(const float value:analogFromModelPcm)analogEnergy+=std::abs(static_cast<double>(value));
@@ -4524,7 +4837,8 @@ static int droneProcessorTests(int block) {
             {"Sub Kick",1,"pitchAmount",40.0},
             {"Noise Snare",2,"noiseMix",0.85},
             {"Anvil Strike",3,"ampDecay",0.42},
-            {"Granular Storm",4,"attack",0.05}};
+            {"Granular Storm",4,"attack",0.05},
+            {"Hand Drum",5,"modal",0.5}};
         const auto beforeModelRecall=droneState(0);
         for(const auto& item:modelFactories){
             const auto r=recallSynth(item.preset);
@@ -4543,6 +4857,7 @@ static int droneProcessorTests(int block) {
         const auto snarePcm=modelPcm("Noise Snare");
         const auto metalPcm=modelPcm("Anvil Strike");
         const auto texturePcm=modelPcm("Granular Storm");
+        const auto naturalPcm=modelPcm("Hand Drum");
         const auto pcmEnergy=[](const std::vector<float>& samples){
             double energy=0;for(const float v:samples)energy+=std::abs(double(v));return energy;};
         const auto pcmDifference=[](const std::vector<float>& a,const std::vector<float>& b){
@@ -4551,11 +4866,13 @@ static int droneProcessorTests(int block) {
                 difference=std::max(difference,std::abs(double(a[i])-double(b[i])));
             return difference;};
         check(pcmEnergy(kickPcm)>1e-6&&pcmEnergy(snarePcm)>1e-6
-              &&pcmEnergy(metalPcm)>1e-6&&pcmEnergy(texturePcm)>1e-6,
+              &&pcmEnergy(metalPcm)>1e-6&&pcmEnergy(texturePcm)>1e-6
+              &&pcmEnergy(naturalPcm)>1e-6,
               "Every model-specific factory preset produces audible native stereo PCM");
         check(pcmDifference(kickPcm,snarePcm)>1e-4&&pcmDifference(kickPcm,metalPcm)>1e-4
-              &&pcmDifference(kickPcm,texturePcm)>1e-4&&pcmDifference(initPcm,kickPcm)>1e-4,
-              "Kick, Snare, Metal and Texture factory presets produce distinct audible output");
+              &&pcmDifference(kickPcm,texturePcm)>1e-4&&pcmDifference(kickPcm,naturalPcm)>1e-4
+              &&pcmDifference(initPcm,kickPcm)>1e-4,
+              "Kick, Snare, Metal, Texture and Natural factory presets produce distinct audible output");
         // Analog factory presets recalled from any non-Analog model must
         // return the model to Analog, apply the exact reference parameters,
         // preserve notes/velocities/chain/name/transport and produce audible
@@ -4571,7 +4888,7 @@ static int droneProcessorTests(int block) {
         };
         const auto beforeAnalogRecall=droneState(0);
         const char* const preservedKeys[]={"steps","gates","vels","chain","signalChain","fxMask","name","muted","playing"};
-        for(int modelId=1;modelId<=4;++modelId){
+        for(int modelId=1;modelId<=5;++modelId){
             for(int i=0;i<23;++i){
                 auto* modelEdit=new juce::DynamicObject;
                 modelEdit->setProperty("operation","drone");modelEdit->setProperty("action","param");modelEdit->setProperty("id",0);
@@ -4973,11 +5290,11 @@ static int droneProcessorTests(int block) {
         auto fullTree=juce::ValueTree::fromXml(*fullXml);
         check(fullTree.isValid(),"User preset state tree valid");
         const auto storedDroneState=fullTree.getChildWithName("DroneState");
-        check(storedDroneState.getProperty("version").toString()=="6"
+        check(storedDroneState.getProperty("version").toString()=="7"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").isValid()
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getProperty("nextPresetId").toString()=="34"
               &&storedDroneState.getChildWithName("DroneSynthPresetLibrary").getNumChildren()==31,
-              "DroneState v6 stores bounded user synth preset library with next ID anchor");
+              "DroneState v7 stores bounded user synth preset library with next ID anchor");
         p->setStateInformation(fullState.getData(),static_cast<int>(fullState.getSize()));pump();
         check(juce::JSON::toString(fullDrones,false)==juce::JSON::toString(snap()["drones"],false),
               "User preset session drones survive host reload exactly");
@@ -5259,6 +5576,85 @@ static int droneProcessorTests(int block) {
                       &&juce::JSON::toString(savedModelLibrary,false)==juce::JSON::toString(userPresetList()["presets"],false),
                       "Model-aware drone and user preset library survive saved-state roundtrip");
             }
+            // Saving with Natural (model 5) reports model 5 in the save reply,
+            // the user preset library and the snapshot catalog used for menu
+            // grouping, instead of clamping it to Analog.
+            {
+                setDroneParam(0,"model",5);
+                setDroneParam(0,"strike",0.63);
+                setDroneParam(0,"pitchAmount",24.0);
+                setDroneParam(0,"pitchDecay",0.07);
+                setDroneParam(0,"ampDecay",0.52);
+                setDroneParam(0,"modal",0.74);
+                setDroneParam(0,"tone",0.41);
+                // The shared library reached capacity during earlier model
+                // coverage; free the just-verified Texture fixture slot.
+                juce::int64 texturePresetId=0;
+                const auto existingLibrary=userPresetList()["presets"];
+                for(int i=0;i<existingLibrary.size();++i)
+                    if(existingLibrary[i]["name"].toString()=="Texture User Model")
+                        texturePresetId=static_cast<juce::int64>(existingLibrary[i]["id"]);
+                check(texturePresetId>0,"Texture model fixture preset is present before freeing its slot");
+                const auto freeNaturalSlot=droneEditRequest("userPresetDelete",[&](juce::DynamicObject& o){
+                    o.setProperty("presetId",texturePresetId);
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(freeNaturalSlot["ok"]),"Texture fixture preset deleted to free a Natural slot");
+                const auto naturalSave=droneEditRequest("userPresetSave",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("name","Natural User Model");
+                    o.setProperty("expectedRevision",droneRevision(0));
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(naturalSave["ok"]),
+                      (juce::String("Natural user synth preset save rejected: ")+naturalSave["error"].toString()).toRawUTF8());
+                const auto naturalPresetId=static_cast<juce::int64>(naturalSave["preset"]["id"]);
+                check(static_cast<int>(naturalSave["preset"]["model"])==5
+                      &&static_cast<int>(naturalSave["preset"]["params"]["model"])==5
+                      &&std::abs(double(naturalSave["preset"]["params"]["strike"])-0.63)<1e-6
+                      &&std::abs(double(naturalSave["preset"]["params"]["modal"])-0.74)<1e-6,
+                      "Saved Natural user preset reports model 5 and natural sound controls");
+                const auto naturalLibrary=userPresetList()["presets"];
+                const auto naturalSnapshot=snap();
+                check(static_cast<int>(naturalLibrary[naturalLibrary.size()-1]["model"])==5
+                      &&naturalSnapshot["droneUserPresets"][naturalSnapshot["droneUserPresets"].size()-1]["model"]
+                          .toString()=="5",
+                      "User preset library and snapshot report saved Natural model 5 for menu grouping");
+                // Different live model/sound and notes/sequence to protect on recall.
+                setDroneParam(0,"model",2);
+                setDroneParam(0,"strike",0.17);
+                command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
+                command(R"({"operation":"drone","action":"name","id":0,"value":"Natural Destination"})");
+                const auto beforeNaturalApply=droneState(0);
+                const auto naturalApply=droneEditRequest("userPresetApply",[&](juce::DynamicObject& o){
+                    o.setProperty("id",0);o.setProperty("presetId",naturalPresetId);
+                    o.setProperty("expectedRevision",droneRevision(0));
+                    o.setProperty("expectedLibraryRevision",libraryRevision());
+                });
+                check(static_cast<bool>(naturalApply["ok"]),"Natural user synth preset apply accepted");
+                const auto afterNaturalApply=droneState(0);
+                check(static_cast<int>(afterNaturalApply["params"]["model"])==5
+                      &&std::abs(double(afterNaturalApply["params"]["strike"])-0.63)<1e-6
+                      &&std::abs(double(afterNaturalApply["params"]["pitchAmount"])-24.0)<1e-6
+                      &&std::abs(double(afterNaturalApply["params"]["pitchDecay"])-0.07)<1e-6
+                      &&std::abs(double(afterNaturalApply["params"]["ampDecay"])-0.52)<1e-6
+                      &&std::abs(double(afterNaturalApply["params"]["modal"])-0.74)<1e-6
+                      &&std::abs(double(afterNaturalApply["params"]["tone"])-0.41)<1e-6,
+                      "Natural user preset restores model 5 and natural sound parameters");
+                check(afterNaturalApply["synthPreset"].toString()=="Natural User Model"
+                      &&afterNaturalApply["name"].toString()=="Natural Destination",
+                      "Natural user preset restores its label and preserves drone name");
+                for(const auto* key:{"steps","gates","vels","chain","signalChain"})
+                    check(juce::JSON::toString(beforeNaturalApply[key],false)==juce::JSON::toString(afterNaturalApply[key],false),
+                          (juce::String("Natural user preset preserves drone ")+key).toRawUTF8());
+                juce::MemoryBlock naturalRoundtrip;p->getStateInformation(naturalRoundtrip);
+                const auto savedNaturalDrone=droneState(0);
+                const auto savedNaturalLibrary=userPresetList()["presets"];
+                p->setStateInformation(naturalRoundtrip.getData(),static_cast<int>(naturalRoundtrip.getSize()));pump();
+                check(juce::JSON::toString(savedNaturalDrone,false)==juce::JSON::toString(droneState(0),false)
+                      &&juce::JSON::toString(savedNaturalLibrary,false)==juce::JSON::toString(userPresetList()["presets"],false)
+                      &&static_cast<int>(userPresetList()["presets"][savedNaturalLibrary.size()-1]["model"])==5,
+                      "Natural model-aware drone and user preset library survive saved-state roundtrip");
+            }
         }
         // Pre-factory DroneState v6 compatibility: user presets whose names now
         // collide with newly appended factory presets load with exact stable IDs,
@@ -5334,7 +5730,7 @@ static int droneProcessorTests(int block) {
                 if(loadedFactoryCatalog[i]["name"].toString()=="Sub Kick")hasFactorySubKick=true;
                 if(loadedFactoryCatalog[i]["name"].toString()=="Noise Snare")hasFactoryNoiseSnare=true;
             }
-            check(loadedFactoryCatalog.size()==43&&hasFactorySubKick&&hasFactoryNoiseSnare,
+            check(loadedFactoryCatalog.size()==48&&hasFactorySubKick&&hasFactoryNoiseSnare,
                   "Factory catalog still exposes both same-named factory presets");
             auto applyUserAndCheck=[&](juce::int64 presetId,const juce::String& expectedName,const juce::String& legacyText){
                 const auto beforeRevision=droneRevision(0);

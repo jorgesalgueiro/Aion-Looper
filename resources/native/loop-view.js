@@ -450,7 +450,7 @@ const effectColors = {
         return {state:known?raw:'',stateKey,label,color};
     };
     window.AionLiveDroneState=drone=>liveDroneState(drone?.state,!!drone?.isRecording);
-    const liveDroneModelNames=['Analog','Kick','Snare','Metal','Texture'];
+    const liveDroneModelNames=['Analog','Kick','Snare','Metal','Texture','Natural'];
     const liveDroneModelName=value=>{
         const numeric=Number(value);
         return Number.isInteger(numeric)&&numeric>=0&&numeric<liveDroneModelNames.length

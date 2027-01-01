@@ -11317,10 +11317,11 @@ bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,c
             if(name=="snare"||name=="noise"){settings.model=2;return true;}
             if(name=="metallic"||name=="metal"||name=="modal"){settings.model=3;return true;}
             if(name=="texture"||name=="graintable"||name=="grain"||name=="wavetable"){settings.model=4;return true;}
+            if(name=="natural"||name=="skin"||name=="wood"){settings.model=5;return true;}
         }
         double modelNumber=0;
         if(!droneNumber(value,modelNumber))return false;
-        return droneSetEnum(settings.model,modelNumber,4);
+        return droneSetEnum(settings.model,modelNumber,5);
     }
     double number=0;
     if(!droneNumber(value,number))return false;
@@ -11397,6 +11398,7 @@ const char* droneModelName(unsigned model) {
         case 2:return "Snare";
         case 3:return "Metal";
         case 4:return "Texture";
+        case 5:return "Natural";
         default:return "Analog";
     }
 }
@@ -12576,8 +12578,10 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         auto* entry=new juce::DynamicObject();
         entry->setProperty("id",static_cast<juce::int64>(preset.id));
         entry->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+        constexpr int maximumDroneModel=static_cast<int>(aion::DroneSynthModel::natural);
         const float storedModel=preset.values.size()>26?preset.values[26]:0.0f;
-        entry->setProperty("model",std::isfinite(storedModel)&&storedModel>=0.0f&&storedModel<=4.0f
+        entry->setProperty("model",std::isfinite(storedModel)&&storedModel>=0.0f
+            &&storedModel<=static_cast<float>(maximumDroneModel)
             ?static_cast<int>(storedModel):0);
         userPresets.add(juce::var(entry));
     }
@@ -14269,7 +14273,7 @@ bool AionProcessor::readDroneFreeze(const juce::ValueTree& freeze,DroneFreezeMod
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
-    root.setProperty("version",6,nullptr);
+    root.setProperty("version",7,nullptr);
     root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
     root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
     for(unsigned id=0;id<droneSession.count;++id){
@@ -14308,7 +14312,7 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     if(!root.isValid())return true; // Older state has no native drone bank.
     double version=0;
     if(!droneInteger(root.getProperty("version"),version)
-        ||(version<1||version>6))return false;
+        ||(version<1||version>7))return false;
     double countNumber=0;
     if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
     const int count=static_cast<int>(countNumber);
@@ -14378,7 +14382,8 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
         // Version 2 adds the native chain; version 4 adds DroneId 0's bounded
         // spectral freeze model; version 5 appends the optional percussion model
         // parameters; version 6 appends the optional evolving-texture model
-        // parameters above. Older entries keep analog defaults and inactive freeze.
+        // parameters; version 7 appends the natural model value over those same
+        // percussion controls. Older entries keep neutral defaults and inactive freeze.
         const auto chain=drone.getChildWithName("Chain");
         if(version<4){
             if(chain.isValid()){

@@ -677,6 +677,41 @@ inline constexpr DroneFactoryPresetParam dronePresetDustMotes[] = {
     {"textureMorph", nullptr, 0.15}, {"textureMotion", nullptr, 0.65}, {"textureGrain", nullptr, 0.88},
     {"variation", nullptr, 0.55},
 };
+inline constexpr DroneFactoryPresetParam dronePresetHandDrum[] = {
+    {"model", "natural", 5}, {"volume", nullptr, 0.82}, {"pan", nullptr, 0}, {"drive", nullptr, 8},
+    {"strike", nullptr, 0.65}, {"pitchAmount", nullptr, 16}, {"pitchDecay", nullptr, 0.03},
+    {"ampDecay", nullptr, 0.45}, {"tone", nullptr, 0.55}, {"brightness", nullptr, 0.62},
+    {"variation", nullptr, 0.28}, {"modal", nullptr, 0.5}, {"noiseMix", nullptr, 0.45},
+    {"noiseType", "pink", 1},
+};
+inline constexpr DroneFactoryPresetParam dronePresetWoodBlock[] = {
+    {"model", "natural", 5}, {"volume", nullptr, 0.8}, {"pan", nullptr, 0}, {"drive", nullptr, 4},
+    {"strike", nullptr, 0.86}, {"pitchAmount", nullptr, 6}, {"pitchDecay", nullptr, 0.012},
+    {"ampDecay", nullptr, 0.11}, {"tone", nullptr, 0.8}, {"brightness", nullptr, 0.72},
+    {"variation", nullptr, 0.16}, {"modal", nullptr, 0.78}, {"noiseMix", nullptr, 0.3},
+    {"noiseType", "white", 0},
+};
+inline constexpr DroneFactoryPresetParam dronePresetFrameDrum[] = {
+    {"model", "natural", 5}, {"volume", nullptr, 0.84}, {"pan", nullptr, 0}, {"drive", nullptr, 10},
+    {"strike", nullptr, 0.52}, {"pitchAmount", nullptr, 20}, {"pitchDecay", nullptr, 0.045},
+    {"ampDecay", nullptr, 0.75}, {"tone", nullptr, 0.38}, {"brightness", nullptr, 0.48},
+    {"variation", nullptr, 0.24}, {"modal", nullptr, 0.36}, {"noiseMix", nullptr, 0.58},
+    {"noiseType", "brown", 2},
+};
+inline constexpr DroneFactoryPresetParam dronePresetLogDrum[] = {
+    {"model", "natural", 5}, {"volume", nullptr, 0.85}, {"pan", nullptr, 0}, {"drive", nullptr, 12},
+    {"strike", nullptr, 0.74}, {"pitchAmount", nullptr, 12}, {"pitchDecay", nullptr, 0.02},
+    {"ampDecay", nullptr, 0.22}, {"tone", nullptr, 0.66}, {"brightness", nullptr, 0.68},
+    {"variation", nullptr, 0.32}, {"modal", nullptr, 0.84}, {"noiseMix", nullptr, 0.35},
+    {"noiseType", "pink", 1},
+};
+inline constexpr DroneFactoryPresetParam dronePresetTaikoSkin[] = {
+    {"model", "natural", 5}, {"volume", nullptr, 0.86}, {"pan", nullptr, 0}, {"drive", nullptr, 14},
+    {"strike", nullptr, 0.7}, {"pitchAmount", nullptr, 18}, {"pitchDecay", nullptr, 0.03},
+    {"ampDecay", nullptr, 0.55}, {"tone", nullptr, 0.5}, {"brightness", nullptr, 0.6},
+    {"variation", nullptr, 0.3}, {"modal", nullptr, 0.58}, {"noiseMix", nullptr, 0.5},
+    {"noiseType", "brown", 2},
+};
 
 inline constexpr DroneFactoryPreset droneFactoryPresets[] = {
     {"Init", "Ambient/Drone", dronePresetInit, sizeof(dronePresetInit) / sizeof(dronePresetInit[0])},
@@ -722,6 +757,11 @@ inline constexpr DroneFactoryPreset droneFactoryPresets[] = {
     {"Tape Drift", "Texture", dronePresetTapeDrift, sizeof(dronePresetTapeDrift) / sizeof(dronePresetTapeDrift[0])},
     {"Granular Storm", "Texture", dronePresetGranularStorm, sizeof(dronePresetGranularStorm) / sizeof(dronePresetGranularStorm[0])},
     {"Dust Motes", "Texture", dronePresetDustMotes, sizeof(dronePresetDustMotes) / sizeof(dronePresetDustMotes[0])},
+    {"Hand Drum", "Natural", dronePresetHandDrum, sizeof(dronePresetHandDrum) / sizeof(dronePresetHandDrum[0])},
+    {"Wood Block", "Natural", dronePresetWoodBlock, sizeof(dronePresetWoodBlock) / sizeof(dronePresetWoodBlock[0])},
+    {"Frame Drum", "Natural", dronePresetFrameDrum, sizeof(dronePresetFrameDrum) / sizeof(dronePresetFrameDrum[0])},
+    {"Log Drum", "Natural", dronePresetLogDrum, sizeof(dronePresetLogDrum) / sizeof(dronePresetLogDrum[0])},
+    {"Taiko Skin", "Natural", dronePresetTaikoSkin, sizeof(dronePresetTaikoSkin) / sizeof(dronePresetTaikoSkin[0])},
 };
 inline constexpr std::size_t droneFactoryPresetCount = sizeof(droneFactoryPresets) / sizeof(droneFactoryPresets[0]);
 

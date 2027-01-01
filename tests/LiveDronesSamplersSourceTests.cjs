@@ -37,6 +37,8 @@ new vm.Script(read('looper.js'), { filename: 'looper.js' });
   assert(drone.includes('data-live-drone-controls="15"'), 'drone card exposes the compact three-control host');
   assert(drone.includes('-- PRESET --'), 'LIVE preset selector keeps the ASCII placeholder');
   assert(drone.includes('>Analog<'), 'LIVE card displays the current model name');
+  const naturalDrone = api.AionLiveDroneMarkup({ id: 4, name: 'Skin', state: 'stopped', params: { model: 5 } });
+  assert(naturalDrone.includes('>Natural<'), 'LIVE card displays the appended Natural model name');
   assert(!/\son(?:click|change|input)=/i.test(drone), 'drone card contains no inline browser handler');
 
   // Reference DroneSynth.getStateColor/getStateKey semantics: recording marks

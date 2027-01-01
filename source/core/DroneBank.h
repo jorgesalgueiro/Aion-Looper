@@ -59,7 +59,7 @@ inline constexpr std::uint32_t droneArpSeed = 123456789u;
 enum class DroneWave : std::uint8_t { sine = 0, triangle = 1, sawtooth = 2, square = 3, pulse = 4 };
 // Dedicated native percussion models. Zero is the preserved analog voice bank,
 // so older state and every existing preset keep their analog sound unchanged.
-enum class DroneSynthModel : std::uint8_t { analog = 0, kick = 1, snare = 2, metallic = 3, texture = 4 };
+enum class DroneSynthModel : std::uint8_t { analog = 0, kick = 1, snare = 2, metallic = 3, texture = 4, natural = 5 };
 enum class DroneFilterType : std::uint8_t { lowpass = 0, highpass = 1, bandpass = 2, notch = 3 };
 enum class DroneNoiseType : std::uint8_t { white = 0, pink = 1, brown = 2 };
 enum class DroneRhythm : unsigned { harmonic = 0, dissonant = 1, random = 2, euclidean4 = 3, techno = 4, chaos = 5, fill = 6 };
@@ -189,6 +189,9 @@ struct DronePercussionVoice {
     double releaseGain = 1.0, releaseStep = 0.0;
     std::uint32_t rng = 0x1234567u;
     std::array<double, modeCount> metalM1{}, metalM2{}, metalCos{}, metalR{};
+    // Natural struck skin/wood excitation: one swept skin fundamental and a
+    // fixed two-band stick/mallet noise transient. Fixed-size voice storage.
+    double naturalFundAmp = 0.0, naturalNoiseHigh = 0.0, naturalNoiseLow = 0.0;
 
     static double clampValue(double value, double low, double high) noexcept {
         return value < low ? low : (value > high ? high : value);
@@ -238,14 +241,18 @@ struct DronePercussionVoice {
         baseFrequency = clampValue(frequency * std::exp2(pitchCents / 1200.0), 16.0, sampleRate * 0.42);
         const double ampDecay = clampValue(settings.ampDecay, 0.005, 5.0) * decayScale;
         ampCoeff = std::exp(-6.907755278982137 / (ampDecay * sampleRate));
-        const double bodyDecay = model == 2 ? ampDecay * 0.55 : ampDecay * 0.75;
+        const double bodyDecay = model == 2 ? ampDecay * 0.55
+            : (model == 5 ? ampDecay * 0.95 : ampDecay * 0.75);
         bodyCoeff = std::exp(-6.907755278982137 / (std::max(0.004, bodyDecay) * sampleRate));
         const double pitchDecay = clampValue(settings.pitchDecay, 0.001, 2.0) * (0.95 + variation * r2 * 0.10);
         pitchCoeff = std::exp(-4.0 / (pitchDecay * sampleRate));
         filterCoeff = std::exp(-3.0 / (std::max(0.005, pitchDecay * 2.5) * sampleRate));
-        const double strikeDecay = 0.0015 + 0.012 * strike + 0.004 * (1.0 - velocity);
+        const double strikeDecay = model == 5
+            ? (0.0012 + 0.0065 * strike + 0.0025 * (1.0 - velocity))
+            : (0.0015 + 0.012 * strike + 0.004 * (1.0 - velocity));
         strikeCoeff = std::exp(-6.907755278982137 / (strikeDecay * sampleRate));
-        const double pitchScale = model == 1 ? 1.0 : (model == 2 ? 0.22 : 0.10);
+        const double pitchScale = model == 1 ? 1.0
+            : (model == 2 ? 0.22 : (model == 5 ? 0.42 : 0.10));
         pitchEnv = clampValue(settings.pitchAmount, 0.0, 48.0) * pitchScale * (1.0 + variation * r2 * 0.08);
         hpCoeff = 1.0 - std::exp(-2.0 * dronePi * 250.0 / sampleRate);
         ampEnv = 1.0; bodyEnv = 1.0; filterEnv = 1.0; strikeEnv = 1.0;
@@ -273,6 +280,63 @@ struct DronePercussionVoice {
                 metalM1[n] = strikeAmp * weight * velTilt * toneTilt * metalSin;
                 metalM2[n] = 0.0;
             }
+        } else if (model == static_cast<std::uint8_t>(DroneSynthModel::natural)) {
+            // Natural struck skin/wood: one tension-swept skin fundamental,
+            // three upper membrane modes and four short wood-bar modes excited
+            // by the strike transient. `modal` spreads the inharmonic ratios and
+            // tilts the skin/wood balance; velocity/brightness tilt the upper
+            // wood modes while `tone` darkens the body and excitation.
+            hpCoeff = 1.0 - std::exp(-2.0 * dronePi * (350.0 + 1500.0 * tone) / sampleRate);
+            const double spread = 0.35 + 0.65 * modal;
+            const double strikeAmp = 0.24 * (0.45 + 0.55 * strike * strikeScale);
+            const double skinGain = 0.92 - 0.18 * modal;
+            const double woodGain = 0.38 + 0.62 * modal;
+            const double fundVel = clampValue(1.0 + brightness * (velocity - 0.5) * 0.8, 0.3, 1.8);
+            const double fundTone = clampValue(0.55 + 0.45 * tone, 0.35, 1.0);
+            naturalFundAmp = strikeAmp * 0.95 * skinGain * fundVel * fundTone;
+            static constexpr double skinRatios[3] = {1.593, 2.136, 2.296};
+            static constexpr double woodRatios[4] = {2.756, 5.404, 8.933, 13.344};
+            for (unsigned n = 0; n < 7; ++n) {
+                const bool wood = n >= 3;
+                const unsigned k = wood ? n - 3 : n;
+                double harmonic = 0.0, ratio = 0.0, weight = 0.0, modeDecay = 0.0;
+                double velTilt = 1.0, toneTilt = 1.0;
+                if (wood) {
+                    harmonic = 2.0 + 2.0 * static_cast<double>(k);
+                    ratio = harmonic + (woodRatios[k] - harmonic) * spread;
+                    weight = woodGain * 0.55 / (1.0 + 0.45 * static_cast<double>(k));
+                    modeDecay = ampDecay * (0.62 / (1.0 + 0.28 * static_cast<double>(k)))
+                        * (0.75 + 0.35 * modal);
+                    velTilt = clampValue(1.0 + brightness * (velocity - 0.5)
+                        * (1.4 + 1.6 * static_cast<double>(k)), 0.12, 2.8);
+                    toneTilt = std::max(0.08, 1.0 - (1.0 - tone)
+                        * (0.34 + 0.20 * static_cast<double>(k)));
+                } else {
+                    harmonic = 2.0 + static_cast<double>(k);
+                    ratio = harmonic + (skinRatios[k] - harmonic) * spread;
+                    weight = skinGain * 0.72 / (1.0 + 0.50 * static_cast<double>(k));
+                    modeDecay = ampDecay * (1.05 / (1.0 + 0.25 * static_cast<double>(k)));
+                    velTilt = clampValue(1.0 + brightness * (velocity - 0.5)
+                        * (0.6 + 0.8 * static_cast<double>(k)), 0.2, 2.2);
+                    toneTilt = std::max(0.14, 1.0 - (1.0 - tone)
+                        * (0.16 + 0.10 * static_cast<double>(k)));
+                }
+                const double detune = 1.0 + variation * drawSigned()
+                    * 0.014 * (1.0 + 0.22 * static_cast<double>(n));
+                const double modeFrequency = baseFrequency * ratio * detune;
+                if (modeFrequency < 20.0 || modeFrequency >= sampleRate * 0.45) continue;
+                const double w = 2.0 * dronePi * modeFrequency / sampleRate;
+                metalCos[n] = std::cos(w);
+                const double modeSin = std::sin(w);
+                metalR[n] = std::min(0.99999, std::exp(-6.907755278982137
+                    / (std::max(0.006, modeDecay) * sampleRate)));
+                metalM1[n] = strikeAmp * weight * velTilt * toneTilt * modeSin;
+                metalM2[n] = 0.0;
+            }
+            const double noiseLevel = (0.10 + 0.22 * strike) * strikeScale
+                * (0.35 + 0.65 * velocity) * (0.45 + 0.55 * noiseMix);
+            naturalNoiseHigh = noiseLevel * (0.55 + 0.45 * brightness);
+            naturalNoiseLow = noiseLevel * (0.30 + 0.35 * (1.0 - tone));
         }
     }
     void release(double rate) noexcept {
@@ -283,7 +347,8 @@ struct DronePercussionVoice {
     bool active() const noexcept { return enabled && !done && releaseGain > 1e-6; }
     double shape(double value) noexcept {
         const double velBright = clampValue(1.0 + brightness * (velocity - 0.5) * 1.5, 0.25, 1.85);
-        const double modelScale = model == 1 ? 0.85 : (model == 2 ? 1.7 : 2.2);
+        const double modelScale = model == 1 ? 0.85
+            : (model == 2 ? 1.7 : (model == 5 ? 1.45 : 2.2));
         const double cutoff = clampValue(200.0 * std::pow(70.0, tone) * modelScale * velBright
             * (0.35 + 0.65 * filterEnv), 60.0, sampleRate * 0.45);
         filterOnePole = 1.0 - std::exp(-2.0 * dronePi * cutoff / sampleRate);
@@ -338,6 +403,26 @@ struct DronePercussionVoice {
             const double click = (noise - noiseHp) * strikeEnv * strike * strikeScale
                 * (0.25 + 0.75 * velocity) * 0.42;
             value = modes * ampEnv + click;
+        } else if (model == static_cast<std::uint8_t>(DroneSynthModel::natural)) {
+            double modes = 0.0;
+            for (unsigned n = 0; n < modeCount; ++n) {
+                if (metalR[n] <= 0.0) continue;
+                modes += metalM1[n];
+                const double nextValue = 2.0 * metalR[n] * metalCos[n] * metalM1[n]
+                    - metalR[n] * metalR[n] * metalM2[n];
+                metalM2[n] = metalM1[n];
+                metalM1[n] = nextValue;
+            }
+            const double sweep = std::exp2(pitchEnv / 12.0);
+            const double frequency = clampValue(baseFrequency * sweep, 10.0, sampleRate * 0.42);
+            phase1 += frequency / sampleRate;
+            phase1 -= std::floor(phase1);
+            const double skin = std::sin(2.0 * dronePi * phase1) * naturalFundAmp * bodyEnv;
+            const double noise = nextNoise();
+            noiseHp += hpCoeff * (noise - noiseHp);
+            const double high = noise - noiseHp;
+            const double strikeNoise = (high * naturalNoiseHigh + noiseHp * naturalNoiseLow) * strikeEnv;
+            value = modes * ampEnv + skin + strikeNoise;
         }
         const double output = shape(value) * releaseGain;
         ampEnv *= ampCoeff;
@@ -2123,7 +2208,8 @@ private:
         voice->serial = ++serialCounter;
         voice->percussionModel = settings.model == static_cast<std::uint8_t>(DroneSynthModel::kick)
             || settings.model == static_cast<std::uint8_t>(DroneSynthModel::snare)
-            || settings.model == static_cast<std::uint8_t>(DroneSynthModel::metallic);
+            || settings.model == static_cast<std::uint8_t>(DroneSynthModel::metallic)
+            || settings.model == static_cast<std::uint8_t>(DroneSynthModel::natural);
         voice->textureModel = settings.model == static_cast<std::uint8_t>(DroneSynthModel::texture);
         if (voice->percussionModel && percussionVoices) {
             const auto index = static_cast<std::size_t>(voice - voices.data());

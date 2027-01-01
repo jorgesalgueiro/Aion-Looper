@@ -326,6 +326,18 @@ decide whether the instrument has the desired character.
   their analog/percussion defaults. No visible controls or layout changed;
   focused 44.1/48/96 kHz 64/128 PCM checks and v6/v5 production tests cover the
   slice, while listening and physical-device validation remain separate.
+- Candidate 1 January 2027 (natural percussion): `model` appends natural
+  struck-skin/wood percussion (`5` / `natural`, aliases `skin`/`wood`) beside
+  analog/kick/snare/metallic/texture using the existing percussion controls,
+  shared drone request/CLI, model-aware factory presets grouped `Natural`,
+  compact LIVE controls and `DroneState` v7. A short strike excitation and
+  two-band noise transient, tension-swept skin fundamental, upper membrane
+  modes and short wood-bar modes follow the shared tuning table with
+  velocity-aware brightness/tone and deterministic bounded variation. Older
+  v1-v6 states/projects keep neutral defaults and reject malformed or
+  out-of-range values atomically; notes, gates, CLR, copy, mute/solo, FX,
+  dry/wet export and stems stay shared. No visible control redesign; listening
+  and physical-device validation remain separate.
 - Candidate 30 December 2026 (Arp delay): native drone chain letter `A` now
   renders through the shared `ArpDelayGraph`/`ArpSettings` kernel and controls
   with prepare-time 4 s ring storage per stable drone ID. Live presets,

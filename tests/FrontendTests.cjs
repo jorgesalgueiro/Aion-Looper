@@ -3868,8 +3868,9 @@ ${looper.slice(titleStart,titleEnd)}
  assert.deepEqual(plain(model.stateInfo('stopping')),{state:'stopping',label:'STOPPING',color:'#ffaa00'});
  assert.deepEqual(plain(model.stateInfo('stopped')),{state:'stopped',label:'STOPPED',color:'#0ff'});
  assert.deepEqual(plain(model.stateInfo('bogus')),{state:'stopped',label:'STOPPED',color:'#0ff'},'unknown stages fall back to stopped');
- assert.deepEqual(Array.from(model.modelNames),['Analog','Kick','Snare','Metal','Texture'],'single model dropdown lists the five native models in owner order');
+ assert.deepEqual(Array.from(model.modelNames),['Analog','Kick','Snare','Metal','Texture','Natural'],'single model dropdown lists the six native models in owner order');
  assert.equal(model.normalizeModel('kick'),1);assert.equal(model.normalizeModel('metallic'),3);assert.equal(model.normalizeModel(4),4);
+ assert.equal(model.normalizeModel('natural'),5);assert.equal(model.normalizeModel('skin'),5);assert.equal(model.normalizeModel('wood'),5);
  assert.equal(model.normalizeModel('unknown'),0);assert.equal(model.normalizeModel(-1),0);
  const analogKeys=Array.from(model.modelPanelKeys(0));
  for(const key of ['osc1Type','osc2Type','subType','cutoff','res','envMod','attack','decay','sustain','release','lfoRate','lfoDepth','noiseType','noiseMix','drive'])
@@ -3889,7 +3890,11 @@ ${looper.slice(titleStart,titleEnd)}
  for(const key of ['textureMorph','textureMotion','textureGrain','tone','attack','decay','sustain','release'])
   assert(textureKeys.includes(key),'Texture panel exposes '+key);
  assert(!textureKeys.includes('cutoff')&&!textureKeys.includes('noiseType')&&!textureKeys.includes('strike'),'Texture hides inapplicable controls');
- for(const [id,keys] of [[0,['cutoff','res','drive']],[1,['strike','pitchAmount','ampDecay']],[2,['strike','tone','ampDecay']],[3,['strike','modal','ampDecay']],[4,['textureMorph','textureMotion','textureGrain']]]){
+ const naturalKeys=Array.from(model.modelPanelKeys(5));
+ for(const key of ['strike','pitchAmount','pitchDecay','ampDecay','modal','noiseType','noiseMix','tone','brightness','variation','volume','pan','drive'])
+  assert(naturalKeys.includes(key),'Natural panel exposes existing control '+key);
+ assert(!naturalKeys.includes('cutoff')&&!naturalKeys.includes('lfoRate')&&!naturalKeys.includes('textureMorph')&&!naturalKeys.includes('attack'),'Natural hides inapplicable controls');
+ for(const [id,keys] of [[0,['cutoff','res','drive']],[1,['strike','pitchAmount','ampDecay']],[2,['strike','tone','ampDecay']],[3,['strike','modal','ampDecay']],[4,['textureMorph','textureMotion','textureGrain']],[5,['strike','tone','modal']]]){
   const live=model.liveControls(id);
   assert.equal(live.length,3,'LIVE exposes exactly three relevant model controls for '+model.modelNames[id]);
   assert.deepEqual(Array.from(live.map(control=>control.key)),keys,'LIVE controls match '+model.modelNames[id]);

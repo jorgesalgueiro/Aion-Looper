@@ -1023,7 +1023,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    // recall preserving notes/CLR/FX/unrelated params, rapid ordering, fail-closed
    // unknown selection status and reload persistence.
    const synthPresetBefore=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const d=s.drones[0];return {order:d.signalChain,chain:d.chain,steps:d.steps,gates:d.gates,vels:d.vels,revision:s.droneParamRevisions[0],catalog:s.dronePresets};})()`);
-   assert.equal(synthPresetBefore.catalog.length,43,'native snapshot exposes 23 analog plus 20 model-specific factory synth presets once');
+   assert.equal(synthPresetBefore.catalog.length,48,'native snapshot exposes 23 analog plus 25 model-specific factory synth presets once');
    const analogCatalog=synthPresetBefore.catalog.filter(entry=>Number(entry.model)===0);
    assert.equal(analogCatalog.length,23,'23 analog factory presets keep model 0');
    assert.deepEqual(analogCatalog.slice(0,7).map(entry=>entry.name),['Init','Goth Pad','Witch Lead','Summit Drone','Cinematic','Deep Space','Anxiety'],'Ambient/Drone order is exact');
@@ -1206,7 +1206,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const setMainModel=async value=>evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-select="model"]');s.value=${JSON.stringify(String(value))};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
    const selectMainPreset=async value=>evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset]');if(![...s.options].some(o=>o.value===${JSON.stringify(value)}&&!o.disabled))throw Error('missing preset option '+${JSON.stringify(value)});s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
    const initialModelUi=await waitModelUi(x=>x.model===0&&x.panel===0&&x.panelVisible&&x.groups.length===5,'initial analog model UI');
-   assert.deepEqual(initialModelUi.modelOptions,['Analog','Kick','Snare','Metal','Texture'],'single MODEL dropdown exposes exact model choices');
+   assert.deepEqual(initialModelUi.modelOptions,['Analog','Kick','Snare','Metal','Texture','Natural'],'single MODEL dropdown exposes exact model choices');
    assert.equal(initialModelUi.modelSelectCount,1,'exactly one MODEL dropdown per drone card');
    assert.equal(initialModelUi.modelValue,'0');
    assert.deepEqual(initialModelUi.groups.map(g=>g.label),['Ambient/Drone','Rhythm/Perc','Bass/Lead','FX/Other','User/Other'],'analog PRST renders exact reference group order then populated User/Other');
@@ -1217,7 +1217,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     {id:1,name:'Kick',group:'Kick',preset:'Sub Kick',param:'pitchAmount',value:'40'},
     {id:2,name:'Snare',group:'Snare',preset:'Noise Snare',param:'noiseMix',value:'0.85'},
     {id:3,name:'Metal',group:'Metal',preset:'Anvil Strike',param:'ampDecay',value:'0.42'},
-    {id:4,name:'Texture',group:'Texture',preset:'Granular Storm',param:'textureMorph',value:'0.58'}];
+    {id:4,name:'Texture',group:'Texture',preset:'Granular Storm',param:'textureMorph',value:'0.58'},
+    {id:5,name:'Natural',group:'Natural',preset:'Hand Drum',param:'modal',value:'0.5'}];
    const beforeModelUiSteps=JSON.stringify(initialModelUi.steps),beforeModelUiChain=JSON.stringify(initialModelUi.chain);
    for(const item of modelCases){
     await setMainModel(item.id);
@@ -1228,6 +1229,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert(!state.groups[0].options.some(o=>o.value==='Init')&&!state.groups[0].options.some(o=>o.value==='Broken Circuit'),item.name+' menu filters out analog presets');
     if(item.id===2)assert(state.panelKeys.includes('noiseMix')&&state.panelKeys.includes('modal')&&!state.panelKeys.includes('cutoff')&&!state.panelKeys.includes('lfoRate'),'Snare shows only body/noise controls');
     if(item.id===4)assert(state.panelKeys.includes('textureMorph')&&state.panelKeys.includes('textureMotion')&&state.panelKeys.includes('textureGrain')&&!state.panelKeys.includes('cutoff'),'Texture shows morph/motion/grain and hides inapplicable controls');
+    if(item.id===5)assert(state.panelKeys.includes('strike')&&state.panelKeys.includes('modal')&&state.panelKeys.includes('noiseMix')&&state.panelKeys.includes('noiseType')&&!state.panelKeys.includes('textureMorph')&&!state.panelKeys.includes('cutoff')&&!state.panelKeys.includes('attack'),'Natural reuses existing percussion controls and hides inapplicable controls');
     await selectMainPreset(item.preset);
     state=await waitModelUi(x=>x.model===item.id&&x.synthPreset===item.preset&&x.prstValue===item.preset&&Math.abs(Number(x.params[item.param])-Number(item.value))<1e-5&&x.panel===item.id&&Math.abs((x.panelParams.find(p=>p.key===item.param)?.value??NaN)-Number(item.value))<1e-5,'model preset '+item.preset);
     assert.equal(JSON.stringify(state.steps),beforeModelUiSteps,'model preset recall preserves notes');
@@ -1274,10 +1276,20 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     await delay(50);
    }
    assert(liveDroneUi&&liveDroneUi.presetPresent&&liveDroneUi.selects===1&&liveDroneUi.modelSelects===0,'LIVE drone has one compact preset selector and no duplicate model controls: '+JSON.stringify(liveDroneUi));
-   assert.deepEqual(liveDroneUi.groups,['Ambient/Drone','Rhythm/Perc','Bass/Lead','FX/Other','Kick','Snare','Metal','Texture','User/Other'],'LIVE preset selector offers every model and user group in order');
+   assert.deepEqual(liveDroneUi.groups,['Ambient/Drone','Rhythm/Perc','Bass/Lead','FX/Other','Kick','Snare','Metal','Texture','Natural','User/Other'],'LIVE preset selector offers every model and user group in order');
    assert(!!liveDroneUi.hasRenamed,'LIVE preset selector exposes renamed model user presets for instant recall');
    assert.deepEqual(liveDroneUi.controls,['textureMorph','textureMotion','textureGrain'],'LIVE shows three Texture performance controls');
    assert.equal(liveDroneUi.model,'Texture');assert(liveDroneUi.cardHeight>=100,'LIVE drone card remains compact but fully visible');
+   await evaluate(`(()=>{const s=document.querySelector('#live-drone-inst-0 [data-live-drone-preset]');s.value='Hand Drum';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   let liveNatural=null;
+   for(let n=0;n<120;++n){
+    liveNatural=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const card=document.getElementById('live-drone-inst-0');return {model:Number(s.drones[0].params.model),preset:s.drones[0].synthPreset,controls:[...card.querySelectorAll('[data-live-drone-param]')].map(e=>e.dataset.liveDroneParam),modelLabel:card.querySelector('[data-live-drone-model]')?.textContent??null,presetValue:card.querySelector('[data-live-drone-preset]')?.value??null};})()`);
+    if(liveNatural.model===5&&liveNatural.preset==='Hand Drum'&&JSON.stringify(liveNatural.controls)===JSON.stringify(['strike','tone','modal'])&&liveNatural.modelLabel==='Natural'&&liveNatural.presetValue==='Hand Drum')break;
+    await delay(50);
+   }
+   assert.equal(liveNatural?.model,5,'LIVE preset recall switches to the shared Natural model');
+   assert.deepEqual(liveNatural?.controls,['strike','tone','modal'],'LIVE compact controls expose the Natural performance controls');
+   assert.equal(liveNatural?.modelLabel,'Natural','LIVE label reports the Natural model');
    await evaluate(`(()=>{const s=document.querySelector('#live-drone-inst-0 [data-live-drone-preset]');s.value='Sub Kick';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
    let liveKick=null;
    for(let n=0;n<120;++n){

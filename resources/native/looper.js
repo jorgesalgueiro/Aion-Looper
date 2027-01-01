@@ -3375,13 +3375,13 @@ body.aion-manual-page-open #native-manual-page{display:block}
             // One shared model catalog for the main rack MODEL dropdown and the
             // compact LIVE panel. Only real existing DroneParam controls are
             // exposed; the model switch never invents a second DSP path.
-            const modelNames = ['Analog', 'Kick', 'Snare', 'Metal', 'Texture'];
+            const modelNames = ['Analog', 'Kick', 'Snare', 'Metal', 'Texture', 'Natural'];
             const normalizeModel = value => {
                 if (typeof value === 'string') {
                     const text = value.trim().toLowerCase();
                     const direct = modelNames.findIndex(name => name.toLowerCase() === text);
                     if (direct >= 0) return direct;
-                    const alias = { noise: 2, metallic: 3, modal: 3, graintable: 4, grain: 4, wavetable: 4 }[text];
+                    const alias = { noise: 2, metallic: 3, modal: 3, graintable: 4, grain: 4, wavetable: 4, skin: 5, wood: 5 }[text];
                     if (alias !== undefined) return alias;
                     if (!text) return 0;
                 }
@@ -3476,6 +3476,29 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         rangeControl('release', 'Release', 0.001, 5, 0.001)
                     ] }
                 ];
+                if (model === 5) return [
+                    { title: 'LEVEL', controls: [
+                        rangeControl('volume', 'Level', 0, 2, 0.01),
+                        rangeControl('pan', 'Pan', -1, 1, 0.1),
+                        rangeControl('drive', 'Drive', 0, 100, 1)
+                    ] },
+                    { title: 'SKIN / WOOD', controls: [
+                        rangeControl('strike', 'Strike', 0, 1, 0.01),
+                        rangeControl('pitchAmount', 'Pitch', 0, 48, 1),
+                        rangeControl('pitchDecay', 'P.Decay', 0.001, 2, 0.001),
+                        rangeControl('ampDecay', 'AmpDecay', 0.005, 5, 0.005),
+                        rangeControl('modal', 'Body', 0, 1, 0.01)
+                    ] },
+                    { title: 'NOISE', controls: [
+                        noiseSelect(),
+                        rangeControl('noiseMix', 'Noise Mix', 0, 1, 0.01)
+                    ] },
+                    { title: 'TONE / MOTION', controls: [
+                        rangeControl('tone', 'Tone', 0, 1, 0.01),
+                        rangeControl('brightness', 'Bright', 0, 1, 0.01),
+                        rangeControl('variation', 'Var', 0, 1, 0.01)
+                    ] }
+                ];
                 return [];
             };
             const modelPanelKeys = modelId => {
@@ -3509,6 +3532,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     rangeControl('textureMorph', 'Morph', 0, 1, 0.01),
                     rangeControl('textureMotion', 'Motion', 0, 1, 0.01),
                     rangeControl('textureGrain', 'Grain', 0, 1, 0.01)
+                ];
+                if (model === 5) return [
+                    rangeControl('strike', 'Strike', 0, 1, 0.01),
+                    rangeControl('tone', 'Tone', 0, 1, 0.01),
+                    rangeControl('modal', 'Body', 0, 1, 0.01)
                 ];
                 return [
                     rangeControl('cutoff', 'Cutoff', 20, 20000, 10),
@@ -4120,6 +4148,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     ${modelPanelHtml(2, p, activeModel)}
                     ${modelPanelHtml(3, p, activeModel)}
                     ${modelPanelHtml(4, p, activeModel)}
+                    ${modelPanelHtml(5, p, activeModel)}
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
                         <button type="button" data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Go to FX Controls">FX CHAIN:</button>
@@ -4326,7 +4355,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     noteUserPresetRevision(snapshot?.generation,userPresetRevision);
                 const presetCatalog = droneChainPresetCatalog(snapshot);
                 const synthPresetCatalogAll = droneSynthPresetCatalog(snapshot);
-                const synthPresetCatalogByModel = [0,1,2,3,4].map(m => synthPresetCatalogAll.filter(entry => entry.model === m));
+                const synthPresetCatalogByModel = model.modelNames.map((_, m) => synthPresetCatalogAll.filter(entry => entry.model === m));
                 const synthPresetCatalogKeys = synthPresetCatalogByModel.map(entries =>
                     JSON.stringify(entries.map(entry => [entry.kind??'factory',entry.id??'',entry.value,entry.label,entry.group,entry.model,entry.title,entry.available])));
                 list.forEach((d, i) => {

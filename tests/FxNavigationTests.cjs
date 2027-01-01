@@ -367,8 +367,8 @@ module.exports=(async()=>{
  const context={window:{},document,console,Promise,Map,Set,Number,JSON,Array,Object,String,Math,
   get snapshot(){return snapshot;},alive:true,enabled:()=>true,
   current:id=>snapshot.drones[id],notify:message=>errors.push(String(message)),
-  model:{modelNames:['Analog','Kick','Snare','Metal','Texture'],
-   normalizeModel:value=>{if(typeof value==='string'){const i=['Analog','Kick','Snare','Metal','Texture'].findIndex(n=>n.toLowerCase()===value.trim().toLowerCase());if(i>=0)return i;}const n=Number(value);return Number.isInteger(n)&&n>=0&&n<5?n:0;}},
+  model:{modelNames:['Analog','Kick','Snare','Metal','Texture','Natural'],
+   normalizeModel:value=>{if(typeof value==='string'){const i=['Analog','Kick','Snare','Metal','Texture','Natural'].findIndex(n=>n.toLowerCase()===value.trim().toLowerCase());if(i>=0)return i;}const n=Number(value);return Number.isInteger(n)&&n>=0&&n<6?n:0;}},
   equalizer:{registerScope(){},selectScope(){return true;}},
   rpc:request=>{requests.push(JSON.parse(JSON.stringify(request)));return rpcHandler(request);}};
  vm.createContext(context);
@@ -515,8 +515,9 @@ module.exports=(async()=>{
   {name:'Sub Kick',group:'Kick',model:1,params:{model:'kick'},available:true},
   {name:'Noise Snare',group:'Snare',model:2,params:{model:'snare'},available:true},
   {name:'Anvil Strike',group:'Metal',model:3,params:{model:'metallic'},available:true},
-  {name:'Granular Storm',group:'Texture',model:4,params:{model:'texture'},available:true}],
-  droneUserPresets:[{id:1,name:'My Kick',model:1},{id:2,name:'My Lead',model:0},{id:3,name:'My Texture',model:4}]};
+  {name:'Granular Storm',group:'Texture',model:4,params:{model:'texture'},available:true},
+  {name:'Hand Drum',group:'Natural',model:5,params:{model:'natural'},available:true}],
+  droneUserPresets:[{id:1,name:'My Kick',model:1},{id:2,name:'My Lead',model:0},{id:3,name:'My Texture',model:4},{id:4,name:'My Natural',model:5}]};
  const plainValue=value=>JSON.parse(JSON.stringify(value));
  const analogModeled=api.droneSynthPresetCatalog(modeledSnapshot,{model:0});
  assert.deepEqual(plainValue(analogModeled.map(entry=>[entry.value,entry.group,entry.model])),
@@ -526,16 +527,21 @@ module.exports=(async()=>{
  assert.deepEqual(plainValue(kickModeled.map(entry=>[entry.value,entry.group,entry.kind])),
   [['Sub Kick','Kick','factory'],['My Kick','User/Other','user']],
   'Kick model catalog contains Kick factory presets then Kick user presets');
+ const naturalModeled=api.droneSynthPresetCatalog(modeledSnapshot,{model:5});
+ assert.deepEqual(plainValue(naturalModeled.map(entry=>[entry.value,entry.group,entry.kind])),
+  [['Hand Drum','Natural','factory'],['My Natural','User/Other','user']],
+  'Natural model catalog contains Natural factory presets then Natural user presets');
  const allModeled=api.droneSynthPresetCatalog(modeledSnapshot);
  assert.deepEqual(plainValue([...new Set(Array.from(allModeled,entry=>entry.group))]),
-  ['Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','User/Other'],
+  ['Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','Natural','User/Other'],
   'full catalog preserves group order and appends user presets under User/Other');
  const modeledSelect=makeOption('select');
  api.syncDroneSynthPresetOptions(modeledSelect,allModeled,'My Texture');
  assert.deepEqual(plainValue(modeledSelect.children.map(child=>child.tag==='optgroup'?child.label:child.value)),
-  ['','Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','User/Other']);
+  ['','Ambient/Drone','Bass/Lead','Kick','Snare','Metal','Texture','Natural','User/Other']);
  assert.equal(modeledSelect.value,'My Texture');
  assert.equal(flattenPresetOptions(modeledSelect).find(option=>option.value==='My Texture').disabled,false,'user preset is selectable in User/Other');
+ assert.equal(flattenPresetOptions(modeledSelect).find(option=>option.value==='My Natural').disabled,false,'Natural user preset is selectable in User/Other');
  const legacySelect=makeOption('select');
  assert.equal(api.droneSynthPresetCatalog({generation:7}).length,0,'missing catalog stays honestly unavailable');
  api.syncDroneSynthPresetOptions(legacySelect,[],'');

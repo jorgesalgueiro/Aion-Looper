@@ -455,6 +455,36 @@ class CliDiscoveryTests(unittest.TestCase):
                     self.assertEqual(request['value'], expected)
                     self.assertEqual(request['generation'], 41)
 
+    def test_drone_param_command_forwards_natural_model_and_controls(self):
+        calls = []
+        snapshot = {'ok': True, 'generation': 49, 'drones': [{'id': 0}]}
+        def invoke(endpoint, request):
+            calls.append(request)
+            if request == {'operation': 'snapshot'}:
+                return snapshot
+            return {'ok': True, **request}
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=invoke):
+                for key, raw, expected in (('model', 'natural', 'natural'),
+                                           ('model', 'skin', 'skin'),
+                                           ('model', 'wood', 'wood'),
+                                           ('strike', '0.65', 0.65),
+                                           ('modal', '0.55', 0.55)):
+                    calls.clear()
+                    receipt = API.main(['--root', directory, '--instance', 'healthy',
+                                        'drone', 'param', '0', key, raw])
+                    self.assertTrue(receipt['ok'], receipt)
+                    self.assertEqual(len(calls), 2, calls)
+                    request = calls[1]
+                    self.assertEqual(request['operation'], 'drone')
+                    self.assertEqual(request['action'], 'param')
+                    self.assertEqual(request['id'], 0)
+                    self.assertEqual(request['key'], key)
+                    self.assertEqual(request['value'], expected)
+                    self.assertEqual(request['generation'], 49)
+
     def test_hosted_instrument_commands_use_shared_generation_and_expiry_fence(self):
         calls = []
         base_snapshot = {'ok': True, 'generation': 61, 'hostedInstrument': {
