@@ -24,7 +24,7 @@
 int inputFxCoreTests(int block){
     using namespace aion;
     auto mixerStorage=std::make_unique<InputMixer>();
-    auto& mixer=*mixerStorage;MixerSettings settings{};
+    auto& mixer=*mixerStorage;auto settingsStorage=std::make_unique<MixerSettings>(); auto& settings=*settingsStorage;
     auto& fx=settings.input.fx[0];fx.backend=InputFxBackend::equalizer;fx.enabled=true;
     fx.parameters[3]=1200;fx.parameters[4]=12;
     masterCheck(mixer.configure(settings),"input EQ configure");mixer.prepare(48000);
@@ -60,7 +60,7 @@ int inputFxCoreTests(int block){
         masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input EQ finite bypass ramp");
         if(n>=1024)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,"input EQ settled bypass bit identity");
     }
-    auto invalid=settings;invalid.input.fx[0].parameters[4]=25;
+    auto invalidStorage=std::make_unique<MixerSettings>(settings); auto& invalid=*invalidStorage;invalid.input.fx[0].parameters[4]=25;
     masterCheck(!mixer.configure(invalid),"input EQ invalid setting rejected atomically");
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     settings.input.fx[0].enabled=true;settings.input.fx[0].parameters[4]=6;
@@ -70,14 +70,14 @@ int inputFxCoreTests(int block){
     watching=false;masterCheck(operations==before,"input FX callback zero allocation/free");
 #endif
     auto compMixerStorage=std::make_unique<InputMixer>();
-    auto& compMixer=*compMixerStorage;MixerSettings compSettings{};
+    auto& compMixer=*compMixerStorage;auto compSettingsStorage=std::make_unique<MixerSettings>(); auto& compSettings=*compSettingsStorage;
     auto& compFx=compSettings.input.fx[0];
     compFx.backend=InputFxBackend::compressor;compFx.enabled=true;
     compFx.compressorPreset=3;compFx.compressor=compressorPresetValues(3);
     masterCheck(validMixerSettings(compSettings),"input Compressor preset chain valid");
-    auto mismatchedComp=compSettings;mismatchedComp.input.fx[0].compressorPreset=1;
+    auto mismatchedCompStorage=std::make_unique<MixerSettings>(compSettings); auto& mismatchedComp=*mismatchedCompStorage;mismatchedComp.input.fx[0].compressorPreset=1;
     masterCheck(!validMixerSettings(mismatchedComp),"input Compressor preset/value mismatch rejected");
-    auto outOfRangeComp=compSettings;outOfRangeComp.input.fx[0].compressorPreset=0;outOfRangeComp.input.fx[0].compressor[0]=1;
+    auto outOfRangeCompStorage=std::make_unique<MixerSettings>(compSettings); auto& outOfRangeComp=*outOfRangeCompStorage;outOfRangeComp.input.fx[0].compressorPreset=0;outOfRangeComp.input.fx[0].compressor[0]=1;
     masterCheck(!validMixerSettings(outOfRangeComp),"input Compressor out-of-range rejected");
     masterCheck(compMixer.configure(compSettings),"input Compressor configure");
     compMixer.prepare(48000);
@@ -98,7 +98,7 @@ int inputFxCoreTests(int block){
         compChanged=std::max(compChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(compChanged>0.01,"input Compressor preset changes audio");
-    auto compNext=compSettings;
+    auto compNextStorage=std::make_unique<MixerSettings>(compSettings); auto& compNext=*compNextStorage;
     compNext.input.fx[0].compressorPreset=0;
     compNext.input.fx[0].compressor[0]=-24;compNext.input.fx[0].compressor[1]=6;compNext.input.fx[0].compressor[5]=4;
     masterCheck(validMixerSettings(compNext)&&compMixer.configure(compNext),"input Compressor smooth parameter update");
@@ -112,7 +112,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input Compressor native smoothed edit parity");
     }
-    auto compBypass=compNext;compBypass.input.fx[0].enabled=false;
+    auto compBypassStorage=std::make_unique<MixerSettings>(compNext); auto& compBypass=*compBypassStorage;compBypass.input.fx[0].enabled=false;
     masterCheck(compMixer.configure(compBypass),"input Compressor bypass config");
     for(int n=0;n<2048;++n){
         if(n%block==0)compMixer.begin();
@@ -122,7 +122,7 @@ int inputFxCoreTests(int block){
             "input Compressor settled bypass bit identity");
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
-    auto compEnabled=compNext;compEnabled.input.fx[0].enabled=true;
+    auto compEnabledStorage=std::make_unique<MixerSettings>(compNext); auto& compEnabled=*compEnabledStorage;compEnabled.input.fx[0].enabled=true;
     masterCheck(compMixer.configure(compEnabled),"input Compressor watched update admitted");
     compMixer.begin();
     const auto compBefore=operations;watching=true;
@@ -130,17 +130,17 @@ int inputFxCoreTests(int block){
     watching=false;masterCheck(operations==compBefore,"input Compressor callback zero allocation/free");
 #endif
     auto delayMixerStorage=std::make_unique<InputMixer>();
-    auto& delayMixer=*delayMixerStorage;MixerSettings delaySettings{};
+    auto& delayMixer=*delayMixerStorage;auto delaySettingsStorage=std::make_unique<MixerSettings>(); auto& delaySettings=*delaySettingsStorage;
     auto& delayFx=delaySettings.input.fx[0];
     delayFx.backend=InputFxBackend::delay;delayFx.enabled=true;
     delayFx.delayPreset=4;delayFx.delay=delayPresetValues(4);
     masterCheck(validMixerSettings(delaySettings),"input Delay preset chain valid");
-    auto mismatchedDelay=delaySettings;mismatchedDelay.input.fx[0].delayPreset=1;
+    auto mismatchedDelayStorage=std::make_unique<MixerSettings>(delaySettings); auto& mismatchedDelay=*mismatchedDelayStorage;mismatchedDelay.input.fx[0].delayPreset=1;
     masterCheck(!validMixerSettings(mismatchedDelay),"input Delay preset/value mismatch rejected");
-    auto outOfRangeDelay=delaySettings;outOfRangeDelay.input.fx[0].delayPreset=0;
+    auto outOfRangeDelayStorage=std::make_unique<MixerSettings>(delaySettings); auto& outOfRangeDelay=*outOfRangeDelayStorage;outOfRangeDelay.input.fx[0].delayPreset=0;
     outOfRangeDelay.input.fx[0].delay[0]=4.1;
     masterCheck(!validMixerSettings(outOfRangeDelay),"input Delay out-of-range rejected");
-    auto fractionalSyncDelay=delaySettings;fractionalSyncDelay.input.fx[0].delayPreset=0;
+    auto fractionalSyncDelayStorage=std::make_unique<MixerSettings>(delaySettings); auto& fractionalSyncDelay=*fractionalSyncDelayStorage;fractionalSyncDelay.input.fx[0].delayPreset=0;
     fractionalSyncDelay.input.fx[0].delay[6]=.5;
     masterCheck(!validMixerSettings(fractionalSyncDelay),"input Delay fractional sync rejected");
     masterCheck(delayMixer.configure(delaySettings),"input Delay configure");
@@ -166,7 +166,7 @@ int inputFxCoreTests(int block){
     masterCheck(delayChanged>0.01,"input Delay preset changes audio");
     {
         auto syncMixerStorage=std::make_unique<InputMixer>();
-        auto& syncMixer=*syncMixerStorage;MixerSettings syncSettings{};
+        auto& syncMixer=*syncMixerStorage;auto syncSettingsStorage=std::make_unique<MixerSettings>(); auto& syncSettings=*syncSettingsStorage;
         auto& syncFx=syncSettings.input.fx[0];
         syncFx.backend=InputFxBackend::delay;syncFx.enabled=true;
         syncFx.delay=DelayValues{.25,2,4000,.5,0,.8,1};
@@ -190,7 +190,7 @@ int inputFxCoreTests(int block){
         }
         masterCheck(syncedChanged>0.01,"input Delay synced tempo changes audio");
     }
-    auto delayNext=delaySettings;delayNext.input.fx[0].delayPreset=0;
+    auto delayNextStorage=std::make_unique<MixerSettings>(delaySettings); auto& delayNext=*delayNextStorage;delayNext.input.fx[0].delayPreset=0;
     delayNext.input.fx[0].delay=DelayValues{.05,2,4000,.8,0,.8,0};
     masterCheck(validMixerSettings(delayNext)&&delayMixer.configure(delayNext),"input Delay smooth parameter update");
     DelaySettings delayOracleNext=delayOracleSettings;delayOracleNext.values=delayNext.input.fx[0].delay;delayOracleNext.preset=0;
@@ -204,7 +204,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input Delay native live edit/time-transition parity");
     }
-    auto delayBypass=delayNext;delayBypass.input.fx[0].enabled=false;
+    auto delayBypassStorage=std::make_unique<MixerSettings>(delayNext); auto& delayBypass=*delayBypassStorage;delayBypass.input.fx[0].enabled=false;
     masterCheck(delayMixer.configure(delayBypass),"input Delay bypass config");
     for(int n=0;n<32768;++n){
         if(n%block==0)delayMixer.begin();
@@ -215,34 +215,34 @@ int inputFxCoreTests(int block){
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     auto delayWatchStorage=std::make_unique<InputMixer>();
-    auto& delayWatch=*delayWatchStorage;MixerSettings delayWatchSettings{};
+    auto& delayWatch=*delayWatchStorage;auto delayWatchSettingsStorage=std::make_unique<MixerSettings>(); auto& delayWatchSettings=*delayWatchSettingsStorage;
     delayWatchSettings.input.fx[0].backend=InputFxBackend::delay;
     delayWatchSettings.input.fx[0].delay=delayPresetValues(4);
     masterCheck(validMixerSettings(delayWatchSettings)&&delayWatch.configure(delayWatchSettings),"input Delay watched setup");
     delayWatch.prepare(48000);delayWatch.begin();
-    auto delayWatchNext=delayWatchSettings;delayWatchNext.input.fx[0].enabled=true;
+    auto delayWatchNextStorage=std::make_unique<MixerSettings>(delayWatchSettings); auto& delayWatchNext=*delayWatchNextStorage;delayWatchNext.input.fx[0].enabled=true;
     masterCheck(delayWatch.configure(delayWatchNext),"input Delay watched enable admitted");
     const auto delayBefore=operations;watching=true;
     delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==delayBefore,"input Delay callback zero allocation/free");
-    auto delayWatchEdit=delayWatchNext;delayWatchEdit.input.fx[0].delay[0]=.05;
+    auto delayWatchEditStorage=std::make_unique<MixerSettings>(delayWatchNext); auto& delayWatchEdit=*delayWatchEditStorage;delayWatchEdit.input.fx[0].delay[0]=.05;
     masterCheck(delayWatch.configure(delayWatchEdit),"input Delay watched update admitted");
     const auto delayEditBefore=operations;watching=true;
     delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==delayEditBefore,"input Delay update callback zero allocation/free");
 #endif
     auto driveMixerStorage=std::make_unique<InputMixer>();
-    auto& driveMixer=*driveMixerStorage;MixerSettings driveSettings{};
+    auto& driveMixer=*driveMixerStorage;auto driveSettingsStorage=std::make_unique<MixerSettings>(); auto& driveSettings=*driveSettingsStorage;
     auto& driveFx=driveSettings.input.fx[0];
     driveFx.backend=InputFxBackend::drive;driveFx.enabled=true;
     driveFx.drivePreset=2;driveFx.drive=drivePresets(inputDriveKind)[1].values;
     masterCheck(validMixerSettings(driveSettings),"input Drive preset chain valid");
-    auto mismatchedDrive=driveSettings;mismatchedDrive.input.fx[0].drivePreset=1;
+    auto mismatchedDriveStorage=std::make_unique<MixerSettings>(driveSettings); auto& mismatchedDrive=*mismatchedDriveStorage;mismatchedDrive.input.fx[0].drivePreset=1;
     masterCheck(!validMixerSettings(mismatchedDrive),"input Drive preset/value mismatch rejected");
-    auto outOfRangeDrive=driveSettings;outOfRangeDrive.input.fx[0].drivePreset=0;
+    auto outOfRangeDriveStorage=std::make_unique<MixerSettings>(driveSettings); auto& outOfRangeDrive=*outOfRangeDriveStorage;outOfRangeDrive.input.fx[0].drivePreset=0;
     outOfRangeDrive.input.fx[0].drive[0]=101;
     masterCheck(!validMixerSettings(outOfRangeDrive),"input Drive out-of-range rejected");
-    auto staleDrive=settings;staleDrive.input.fx[0].drive[0]=25;
+    auto staleDriveStorage=std::make_unique<MixerSettings>(settings); auto& staleDrive=*staleDriveStorage;staleDrive.input.fx[0].drive[0]=25;
     masterCheck(!validMixerSettings(staleDrive),"input Drive canonical state rejected on other backend");
     masterCheck(driveMixer.configure(driveSettings),"input Drive configure");
     driveMixer.prepare(48000);
@@ -265,7 +265,7 @@ int inputFxCoreTests(int block){
         driveChanged=std::max(driveChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(driveChanged>0.01,"input Drive preset changes audio");
-    auto driveNext=driveSettings;driveNext.input.fx[0].drivePreset=0;
+    auto driveNextStorage=std::make_unique<MixerSettings>(driveSettings); auto& driveNext=*driveNextStorage;driveNext.input.fx[0].drivePreset=0;
     driveNext.input.fx[0].drive=DriveValues{72,.8,6200,.55,.65};
     masterCheck(validMixerSettings(driveNext)&&driveMixer.configure(driveNext),"input Drive smooth parameter update");
     DriveSettings driveOracleNext{};
@@ -281,7 +281,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expected[1])<1e-6f,
             "input Drive native live edit parity");
     }
-    auto driveBypass=driveNext;driveBypass.input.fx[0].enabled=false;
+    auto driveBypassStorage=std::make_unique<MixerSettings>(driveNext); auto& driveBypass=*driveBypassStorage;driveBypass.input.fx[0].enabled=false;
     masterCheck(driveMixer.configure(driveBypass),"input Drive bypass config");
     for(int n=0;n<32768;++n){
         if(n%block==0)driveMixer.begin();
@@ -292,47 +292,47 @@ int inputFxCoreTests(int block){
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     auto driveWatchStorage=std::make_unique<InputMixer>();
-    auto& driveWatch=*driveWatchStorage;MixerSettings driveWatchSettings{};
+    auto& driveWatch=*driveWatchStorage;auto driveWatchSettingsStorage=std::make_unique<MixerSettings>(); auto& driveWatchSettings=*driveWatchSettingsStorage;
     driveWatchSettings.input.fx[0].backend=InputFxBackend::drive;
     masterCheck(validMixerSettings(driveWatchSettings)&&driveWatch.configure(driveWatchSettings),
         "input Drive watched setup");
     driveWatch.prepare(48000);driveWatch.begin();
-    auto driveWatchNext=driveWatchSettings;driveWatchNext.input.fx[0].enabled=true;
+    auto driveWatchNextStorage=std::make_unique<MixerSettings>(driveWatchSettings); auto& driveWatchNext=*driveWatchNextStorage;driveWatchNext.input.fx[0].enabled=true;
     masterCheck(driveWatch.configure(driveWatchNext),"input Drive watched enable admitted");
     const auto driveBefore=operations;watching=true;
     driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==driveBefore,"input Drive callback zero allocation/free");
-    auto driveWatchEdit=driveWatchNext;driveWatchEdit.input.fx[0].drive[0]=75;
+    auto driveWatchEditStorage=std::make_unique<MixerSettings>(driveWatchNext); auto& driveWatchEdit=*driveWatchEditStorage;driveWatchEdit.input.fx[0].drive[0]=75;
     masterCheck(driveWatch.configure(driveWatchEdit),"input Drive watched update admitted");
     const auto driveEditBefore=operations;watching=true;
     driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==driveEditBefore,"input Drive update callback zero allocation/free");
 #endif
     auto fuzzMixerStorage=std::make_unique<InputMixer>();
-    auto& fuzzMixer=*fuzzMixerStorage;MixerSettings fuzzSettings{};
+    auto& fuzzMixer=*fuzzMixerStorage;auto fuzzSettingsStorage=std::make_unique<MixerSettings>(); auto& fuzzSettings=*fuzzSettingsStorage;
     auto& fuzzFx=fuzzSettings.input.fx[0];
     fuzzFx.backend=InputFxBackend::fuzz;fuzzFx.enabled=true;
     fuzzFx.fuzzPreset=2;fuzzFx.fuzz=drivePresets(inputFuzzKind)[1].values;
     masterCheck(validMixerSettings(fuzzSettings),"input Fuzz preset chain valid");
-    auto mismatchedFuzz=fuzzSettings;mismatchedFuzz.input.fx[0].fuzzPreset=1;
+    auto mismatchedFuzzStorage=std::make_unique<MixerSettings>(fuzzSettings); auto& mismatchedFuzz=*mismatchedFuzzStorage;mismatchedFuzz.input.fx[0].fuzzPreset=1;
     masterCheck(!validMixerSettings(mismatchedFuzz),"input Fuzz preset/value mismatch rejected");
-    auto outOfRangeFuzz=fuzzSettings;outOfRangeFuzz.input.fx[0].fuzzPreset=0;
+    auto outOfRangeFuzzStorage=std::make_unique<MixerSettings>(fuzzSettings); auto& outOfRangeFuzz=*outOfRangeFuzzStorage;outOfRangeFuzz.input.fx[0].fuzzPreset=0;
     outOfRangeFuzz.input.fx[0].fuzz[0]=51;
     masterCheck(!validMixerSettings(outOfRangeFuzz),"input Fuzz out-of-range rejected");
-    auto nonFiniteFuzz=fuzzSettings;nonFiniteFuzz.input.fx[0].fuzzPreset=0;
+    auto nonFiniteFuzzStorage=std::make_unique<MixerSettings>(fuzzSettings); auto& nonFiniteFuzz=*nonFiniteFuzzStorage;nonFiniteFuzz.input.fx[0].fuzzPreset=0;
     nonFiniteFuzz.input.fx[0].fuzz[1]=std::numeric_limits<double>::infinity();
     masterCheck(!validMixerSettings(nonFiniteFuzz),"input Fuzz non-finite rejected");
-    auto staleFuzz=settings;staleFuzz.input.fx[0].fuzz[0]=25;
+    auto staleFuzzStorage=std::make_unique<MixerSettings>(settings); auto& staleFuzz=*staleFuzzStorage;staleFuzz.input.fx[0].fuzz[0]=25;
     masterCheck(!validMixerSettings(staleFuzz),"input Fuzz canonical state rejected on other backend");
     {
-        InputFxChain reorderChain{};
+        auto reorderChainStorage=std::make_unique<InputFxChain>(); auto& reorderChain=*reorderChainStorage;
         reorderChain[0].backend=InputFxBackend::fuzz;reorderChain[0].enabled=true;
         reorderChain[0].fuzzPreset=2;
         reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].parameters[4]=7;
         masterCheck(reorderInputFx(reorderChain,"QF")&&reorderChain[0].backend==InputFxBackend::equalizer
             &&reorderChain[1].backend==InputFxBackend::fuzz&&reorderChain[1].fuzzPreset==2,
             "input chain reorders Fuzz with retained settings");
-        const auto preserved=reorderChain;
+        const auto preservedStorage=std::make_unique<InputFxChain>(reorderChain); auto& preserved=*preservedStorage;
         masterCheck(!reorderInputFx(reorderChain,"FX")
             &&reorderChain[0].backend==preserved[0].backend
             &&reorderChain[1].backend==preserved[1].backend,
@@ -359,7 +359,7 @@ int inputFxCoreTests(int block){
         fuzzChanged=std::max(fuzzChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(fuzzChanged>0.01,"input Fuzz preset changes audio");
-    auto fuzzNext=fuzzSettings;fuzzNext.input.fx[0].fuzzPreset=0;
+    auto fuzzNextStorage=std::make_unique<MixerSettings>(fuzzSettings); auto& fuzzNext=*fuzzNextStorage;fuzzNext.input.fx[0].fuzzPreset=0;
     fuzzNext.input.fx[0].fuzz=DriveValues{38,.2,4200,.6,.85};
     masterCheck(validMixerSettings(fuzzNext)&&fuzzMixer.configure(fuzzNext),"input Fuzz smooth parameter update");
     DriveSettings fuzzOracleNext{};
@@ -375,7 +375,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expected[1])<1e-6f,
             "input Fuzz native live edit parity");
     }
-    auto fuzzBypass=fuzzNext;fuzzBypass.input.fx[0].enabled=false;
+    auto fuzzBypassStorage=std::make_unique<MixerSettings>(fuzzNext); auto& fuzzBypass=*fuzzBypassStorage;fuzzBypass.input.fx[0].enabled=false;
     masterCheck(fuzzMixer.configure(fuzzBypass),"input Fuzz bypass config");
     for(int n=0;n<32768;++n){
         if(n%block==0)fuzzMixer.begin();
@@ -388,7 +388,7 @@ int inputFxCoreTests(int block){
         // T and F keep independent kernel instances: a slot can cross from one
         // backend to the other without re-preparing on the audio callback.
         auto bothMixerStorage=std::make_unique<InputMixer>();
-        auto& bothMixer=*bothMixerStorage;MixerSettings bothSettings{};
+        auto& bothMixer=*bothMixerStorage;auto bothSettingsStorage=std::make_unique<MixerSettings>(); auto& bothSettings=*bothSettingsStorage;
         bothSettings.input.fx[0].backend=InputFxBackend::drive;bothSettings.input.fx[0].enabled=true;
         bothSettings.input.fx[0].drivePreset=2;bothSettings.input.fx[0].drive=drivePresets(inputDriveKind)[1].values;
         bothSettings.input.fx[1].backend=InputFxBackend::fuzz;bothSettings.input.fx[1].enabled=true;
@@ -418,24 +418,24 @@ int inputFxCoreTests(int block){
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     auto fuzzWatchStorage=std::make_unique<InputMixer>();
-    auto& fuzzWatch=*fuzzWatchStorage;MixerSettings fuzzWatchSettings{};
+    auto& fuzzWatch=*fuzzWatchStorage;auto fuzzWatchSettingsStorage=std::make_unique<MixerSettings>(); auto& fuzzWatchSettings=*fuzzWatchSettingsStorage;
     fuzzWatchSettings.input.fx[0].backend=InputFxBackend::fuzz;
     masterCheck(validMixerSettings(fuzzWatchSettings)&&fuzzWatch.configure(fuzzWatchSettings),
         "input Fuzz watched setup");
     fuzzWatch.prepare(48000);fuzzWatch.begin();
-    auto fuzzWatchNext=fuzzWatchSettings;fuzzWatchNext.input.fx[0].enabled=true;
+    auto fuzzWatchNextStorage=std::make_unique<MixerSettings>(fuzzWatchSettings); auto& fuzzWatchNext=*fuzzWatchNextStorage;fuzzWatchNext.input.fx[0].enabled=true;
     masterCheck(fuzzWatch.configure(fuzzWatchNext),"input Fuzz watched enable admitted");
     const auto fuzzBefore=operations;watching=true;
     fuzzWatch.begin();for(int n=0;n<block;++n)(void)fuzzWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==fuzzBefore,"input Fuzz callback zero allocation/free");
-    auto fuzzWatchEdit=fuzzWatchNext;fuzzWatchEdit.input.fx[0].fuzz[0]=40;
+    auto fuzzWatchEditStorage=std::make_unique<MixerSettings>(fuzzWatchNext); auto& fuzzWatchEdit=*fuzzWatchEditStorage;fuzzWatchEdit.input.fx[0].fuzz[0]=40;
     masterCheck(fuzzWatch.configure(fuzzWatchEdit),"input Fuzz watched update admitted");
     const auto fuzzEditBefore=operations;watching=true;
     fuzzWatch.begin();for(int n=0;n<block;++n)(void)fuzzWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==fuzzEditBefore,"input Fuzz update callback zero allocation/free");
 #endif
     auto reverbMixerStorage=std::make_unique<InputMixer>();
-    auto& reverbMixer=*reverbMixerStorage;MixerSettings reverbSettings{};
+    auto& reverbMixer=*reverbMixerStorage;auto reverbSettingsStorage=std::make_unique<MixerSettings>(); auto& reverbSettings=*reverbSettingsStorage;
     auto& reverbFx=reverbSettings.input.fx[0];
     reverbFx.backend=InputFxBackend::reverb;reverbFx.enabled=true;
     reverbFx.reverbPreset=5;
@@ -445,17 +445,17 @@ int inputFxCoreTests(int block){
         reverbFx.reverb=presetState.values;
     }
     masterCheck(validMixerSettings(reverbSettings),"input Reverb preset chain valid");
-    auto mismatchedReverb=reverbSettings;mismatchedReverb.input.fx[0].reverbPreset=4;
+    auto mismatchedReverbStorage=std::make_unique<MixerSettings>(reverbSettings); auto& mismatchedReverb=*mismatchedReverbStorage;mismatchedReverb.input.fx[0].reverbPreset=4;
     masterCheck(!validMixerSettings(mismatchedReverb),"input Reverb preset/value mismatch rejected");
-    auto machineReverb=reverbSettings;machineReverb.input.fx[0].reverbPreset=18;
+    auto machineReverbStorage=std::make_unique<MixerSettings>(reverbSettings); auto& machineReverb=*machineReverbStorage;machineReverb.input.fx[0].reverbPreset=18;
     masterCheck(!validMixerSettings(machineReverb),"input Reverb rejects machine preset index");
-    auto outOfRangeReverb=reverbSettings;outOfRangeReverb.input.fx[0].reverbPreset=0;
+    auto outOfRangeReverbStorage=std::make_unique<MixerSettings>(reverbSettings); auto& outOfRangeReverb=*outOfRangeReverbStorage;outOfRangeReverb.input.fx[0].reverbPreset=0;
     outOfRangeReverb.input.fx[0].reverb[0]=3.1;
     masterCheck(!validMixerSettings(outOfRangeReverb),"input Reverb out-of-range rejected");
-    auto nonFiniteReverb=reverbSettings;nonFiniteReverb.input.fx[0].reverbPreset=0;
+    auto nonFiniteReverbStorage=std::make_unique<MixerSettings>(reverbSettings); auto& nonFiniteReverb=*nonFiniteReverbStorage;nonFiniteReverb.input.fx[0].reverbPreset=0;
     nonFiniteReverb.input.fx[0].reverb[5]=std::numeric_limits<double>::infinity();
     masterCheck(!validMixerSettings(nonFiniteReverb),"input Reverb non-finite rejected");
-    auto staleReverb=settings;staleReverb.input.fx[0].reverb[0]=1.5;
+    auto staleReverbStorage=std::make_unique<MixerSettings>(settings); auto& staleReverb=*staleReverbStorage;staleReverb.input.fx[0].reverb[0]=1.5;
     masterCheck(!validMixerSettings(staleReverb),"input Reverb canonical state rejected on other backend");
     masterCheck(reverbMixer.configure(reverbSettings),"input Reverb configure");
     reverbMixer.prepare(48000);
@@ -481,7 +481,7 @@ int inputFxCoreTests(int block){
         reverbChanged=std::max(reverbChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(reverbChanged>0.01,"input Reverb preset changes audio");
-    auto reverbNext=reverbSettings;reverbNext.input.fx[0].reverbPreset=0;
+    auto reverbNextStorage=std::make_unique<MixerSettings>(reverbSettings); auto& reverbNext=*reverbNextStorage;reverbNext.input.fx[0].reverbPreset=0;
     reverbNext.input.fx[0].reverb[0]=1.2;reverbNext.input.fx[0].reverb[1]=.8;
     masterCheck(validMixerSettings(reverbNext)&&reverbMixer.configure(reverbNext),
         "input Reverb live control update accepted");
@@ -498,7 +498,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input Reverb native live control smoothing parity");
     }
-    auto reverbSwitch=reverbNext;reverbSwitch.input.fx[0].reverbPreset=1;
+    auto reverbSwitchStorage=std::make_unique<MixerSettings>(reverbNext); auto& reverbSwitch=*reverbSwitchStorage;reverbSwitch.input.fx[0].reverbPreset=1;
     {
         ReverbSettings small{};
         masterCheck(applyReverbPreset(small,1),"input Reverb small preset available");
@@ -526,7 +526,7 @@ int inputFxCoreTests(int block){
                 &&std::abs(taps.wet.right-expectedRight)<1e-6f,
                 "input Reverb shape/preset transition matches existing prepared DSP after crossfade");
     }
-    auto reverbBypass=reverbSwitch;reverbBypass.input.fx[0].enabled=false;
+    auto reverbBypassStorage=std::make_unique<MixerSettings>(reverbSwitch); auto& reverbBypass=*reverbBypassStorage;reverbBypass.input.fx[0].enabled=false;
     masterCheck(validMixerSettings(reverbBypass)&&reverbMixer.configure(reverbBypass),
         "input Reverb bypass config");
     for(int n=0;n<16384;++n){
@@ -539,7 +539,7 @@ int inputFxCoreTests(int block){
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     auto reverbWatchStorage=std::make_unique<InputMixer>();
-    auto& reverbWatch=*reverbWatchStorage;MixerSettings reverbWatchSettings{};
+    auto& reverbWatch=*reverbWatchStorage;auto reverbWatchSettingsStorage=std::make_unique<MixerSettings>(); auto& reverbWatchSettings=*reverbWatchSettingsStorage;
     reverbWatchSettings.input.fx[0].backend=InputFxBackend::reverb;
     reverbWatchSettings.input.fx[0].reverbPreset=1;
     {
@@ -549,19 +549,19 @@ int inputFxCoreTests(int block){
     masterCheck(validMixerSettings(reverbWatchSettings)&&reverbWatch.configure(reverbWatchSettings)
         &&reverbWatch.canConfigure(),"input Reverb watched setup");
     reverbWatch.prepare(48000);reverbWatch.begin();
-    auto reverbWatchNext=reverbWatchSettings;reverbWatchNext.input.fx[0].enabled=true;
+    auto reverbWatchNextStorage=std::make_unique<MixerSettings>(reverbWatchSettings); auto& reverbWatchNext=*reverbWatchNextStorage;reverbWatchNext.input.fx[0].enabled=true;
     masterCheck(reverbWatch.configure(reverbWatchNext),"input Reverb watched enable admitted");
     const auto reverbBefore=operations;watching=true;
     reverbWatch.begin();for(int n=0;n<block;++n)(void)reverbWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==reverbBefore,"input Reverb callback zero allocation/free");
-    auto reverbWatchEdit=reverbWatchNext;reverbWatchEdit.input.fx[0].reverbPreset=0;
+    auto reverbWatchEditStorage=std::make_unique<MixerSettings>(reverbWatchNext); auto& reverbWatchEdit=*reverbWatchEditStorage;reverbWatchEdit.input.fx[0].reverbPreset=0;
     reverbWatchEdit.input.fx[0].reverb[1]=.6;
     masterCheck(reverbWatch.configure(reverbWatchEdit),"input Reverb watched live edit admitted");
     const auto reverbEditBefore=operations;watching=true;
     reverbWatch.begin();for(int n=0;n<block;++n)(void)reverbWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==reverbEditBefore,
         "input Reverb live edit callback zero allocation/free");
-    auto reverbWatchShape=reverbWatchEdit;reverbWatchShape.input.fx[0].reverbPreset=2;
+    auto reverbWatchShapeStorage=std::make_unique<MixerSettings>(reverbWatchEdit); auto& reverbWatchShape=*reverbWatchShapeStorage;reverbWatchShape.input.fx[0].reverbPreset=2;
     {
         ReverbSettings studio{};
         if(applyReverbPreset(studio,2))reverbWatchShape.input.fx[0].reverb=studio.values;
@@ -582,20 +582,20 @@ int inputFxCoreTests(int block){
         return ok;
     };
     auto duskMixerStorage=std::make_unique<InputMixer>();
-    auto& duskMixer=*duskMixerStorage;MixerSettings duskSettings{};
+    auto& duskMixer=*duskMixerStorage;auto duskSettingsStorage=std::make_unique<MixerSettings>(); auto& duskSettings=*duskSettingsStorage;
     auto& duskFx=duskSettings.input.fx[0];
     duskFx.backend=InputFxBackend::dusk;duskFx.enabled=true;
     duskFx.duskPreset=3;duskFx.dusk=duskPresetValues[2];
     masterCheck(validMixerSettings(duskSettings),"input Dusk preset chain valid");
-    auto mismatchedDusk=duskSettings;mismatchedDusk.input.fx[0].duskPreset=2;
+    auto mismatchedDuskStorage=std::make_unique<MixerSettings>(duskSettings); auto& mismatchedDusk=*mismatchedDuskStorage;mismatchedDusk.input.fx[0].duskPreset=2;
     masterCheck(!validMixerSettings(mismatchedDusk),"input Dusk preset/value mismatch rejected");
-    auto outOfRangeDusk=duskSettings;outOfRangeDusk.input.fx[0].duskPreset=0;
+    auto outOfRangeDuskStorage=std::make_unique<MixerSettings>(duskSettings); auto& outOfRangeDusk=*outOfRangeDuskStorage;outOfRangeDusk.input.fx[0].duskPreset=0;
     outOfRangeDusk.input.fx[0].dusk[0]=5001;
     masterCheck(!validMixerSettings(outOfRangeDusk),"input Dusk out-of-range rejected");
-    auto nonFiniteDusk=duskSettings;nonFiniteDusk.input.fx[0].duskPreset=0;
+    auto nonFiniteDuskStorage=std::make_unique<MixerSettings>(duskSettings); auto& nonFiniteDusk=*nonFiniteDuskStorage;nonFiniteDusk.input.fx[0].duskPreset=0;
     nonFiniteDusk.input.fx[0].dusk[5]=std::numeric_limits<double>::infinity();
     masterCheck(!validMixerSettings(nonFiniteDusk),"input Dusk non-finite rejected");
-    auto staleDusk=settings;staleDusk.input.fx[0].dusk[0]=1400;
+    auto staleDuskStorage=std::make_unique<MixerSettings>(settings); auto& staleDusk=*staleDuskStorage;staleDusk.input.fx[0].dusk[0]=1400;
     masterCheck(!validMixerSettings(staleDusk),"input Dusk canonical state rejected on other backend");
     masterCheck(duskMixer.configure(duskSettings),"input Dusk configure");
     duskMixer.prepare(48000);
@@ -621,7 +621,7 @@ int inputFxCoreTests(int block){
         duskChanged=std::max(duskChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(duskChanged>0.01,"input Dusk preset changes audio");
-    auto duskNext=duskSettings;duskNext.input.fx[0].duskPreset=0;
+    auto duskNextStorage=std::make_unique<MixerSettings>(duskSettings); auto& duskNext=*duskNextStorage;duskNext.input.fx[0].duskPreset=0;
     duskNext.input.fx[0].dusk=DuskValues{1800,.25,.55,120,.35,.5,.2,.7};
     masterCheck(validMixerSettings(duskNext)&&duskMixer.configure(duskNext),
         "input Dusk live control update accepted");
@@ -638,7 +638,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input Dusk native live control smoothing parity");
     }
-    auto duskSwitch=duskNext;duskSwitch.input.fx[0].duskPreset=5;
+    auto duskSwitchStorage=std::make_unique<MixerSettings>(duskNext); auto& duskSwitch=*duskSwitchStorage;duskSwitch.input.fx[0].duskPreset=5;
     duskSwitch.input.fx[0].dusk=duskPresetValues[4];
     masterCheck(validMixerSettings(duskSwitch)&&duskMixer.configure(duskSwitch),
         "input Dusk live preset update accepted");
@@ -656,7 +656,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input Dusk preset transition matches existing native DSP");
     }
-    auto duskBypass=duskSwitch;duskBypass.input.fx[0].enabled=false;
+    auto duskBypassStorage=std::make_unique<MixerSettings>(duskSwitch); auto& duskBypass=*duskBypassStorage;duskBypass.input.fx[0].enabled=false;
     masterCheck(validMixerSettings(duskBypass)&&duskMixer.configure(duskBypass),
         "input Dusk bypass config");
     for(int n=0;n<4096;++n){
@@ -669,25 +669,25 @@ int inputFxCoreTests(int block){
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     auto duskWatchStorage=std::make_unique<InputMixer>();
-    auto& duskWatch=*duskWatchStorage;MixerSettings duskWatchSettings{};
+    auto& duskWatch=*duskWatchStorage;auto duskWatchSettingsStorage=std::make_unique<MixerSettings>(); auto& duskWatchSettings=*duskWatchSettingsStorage;
     duskWatchSettings.input.fx[0].backend=InputFxBackend::dusk;
     duskWatchSettings.input.fx[0].duskPreset=2;duskWatchSettings.input.fx[0].dusk=duskPresetValues[1];
     masterCheck(validMixerSettings(duskWatchSettings)&&duskWatch.configure(duskWatchSettings)
         &&duskWatch.canConfigure(),"input Dusk watched setup");
     duskWatch.prepare(48000);duskWatch.begin();
-    auto duskWatchNext=duskWatchSettings;duskWatchNext.input.fx[0].enabled=true;
+    auto duskWatchNextStorage=std::make_unique<MixerSettings>(duskWatchSettings); auto& duskWatchNext=*duskWatchNextStorage;duskWatchNext.input.fx[0].enabled=true;
     masterCheck(duskWatch.configure(duskWatchNext),"input Dusk watched enable admitted");
     const auto duskBefore=operations;watching=true;
     duskWatch.begin();for(int n=0;n<block;++n)(void)duskWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==duskBefore,"input Dusk callback zero allocation/free");
-    auto duskWatchEdit=duskWatchNext;duskWatchEdit.input.fx[0].duskPreset=0;
+    auto duskWatchEditStorage=std::make_unique<MixerSettings>(duskWatchNext); auto& duskWatchEdit=*duskWatchEditStorage;duskWatchEdit.input.fx[0].duskPreset=0;
     duskWatchEdit.input.fx[0].dusk[1]=.4;
     masterCheck(duskWatch.configure(duskWatchEdit),"input Dusk watched live edit admitted");
     const auto duskEditBefore=operations;watching=true;
     duskWatch.begin();for(int n=0;n<block;++n)(void)duskWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==duskEditBefore,
         "input Dusk live edit callback zero allocation/free");
-    auto duskWatchPreset=duskWatchEdit;duskWatchPreset.input.fx[0].duskPreset=6;
+    auto duskWatchPresetStorage=std::make_unique<MixerSettings>(duskWatchEdit); auto& duskWatchPreset=*duskWatchPresetStorage;duskWatchPreset.input.fx[0].duskPreset=6;
     duskWatchPreset.input.fx[0].dusk=duskPresetValues[5];
     masterCheck(duskWatch.configure(duskWatchPreset),"input Dusk watched preset admitted");
     const auto duskPresetBefore=operations;watching=true;
@@ -700,13 +700,13 @@ int inputFxCoreTests(int block){
     // after audio consumes/retires old handles, and never allocate on callback.
     {
         auto poolMixerStorage=std::make_unique<InputMixer>();
-        auto& poolMixer=*poolMixerStorage;MixerSettings poolBase{};
+        auto& poolMixer=*poolMixerStorage;auto poolBaseStorage=std::make_unique<MixerSettings>(); auto& poolBase=*poolBaseStorage;
         masterCheck(poolMixer.configure(poolBase)&&poolMixer.canConfigure(),"input Dusk pool base setup");
         poolMixer.prepare(48000);
-        MixerSettings poolActive{};
+        auto poolActiveStorage=std::make_unique<MixerSettings>(); auto& poolActive=*poolActiveStorage;
         poolActive.input.fx[0].backend=InputFxBackend::dusk;poolActive.input.fx[0].enabled=true;
         poolActive.input.fx[0].duskPreset=2;poolActive.input.fx[0].dusk=duskPresetValues[1];
-        MixerSettings poolEmpty{};
+        auto poolEmptyStorage=std::make_unique<MixerSettings>(); auto& poolEmpty=*poolEmptyStorage;
         for(std::size_t n=0;n<inputDuskPoolPerSlot;++n){
             masterCheck(poolMixer.configure(poolActive),"input Dusk pool activation admitted");
             masterCheck(poolMixer.configure(poolEmpty),"input Dusk pool deactivation admitted");
@@ -742,11 +742,11 @@ int inputFxCoreTests(int block){
     }
     {
         auto adoptMixerStorage=std::make_unique<InputMixer>();
-        auto& adoptMixer=*adoptMixerStorage;MixerSettings adoptBase{};
+        auto& adoptMixer=*adoptMixerStorage;auto adoptBaseStorage=std::make_unique<MixerSettings>(); auto& adoptBase=*adoptBaseStorage;
         masterCheck(adoptMixer.configure(adoptBase)&&adoptMixer.canConfigure(),
             "input Dusk adopt base setup");
         adoptMixer.prepare(48000);adoptMixer.begin();
-        MixerSettings adoptTarget{};
+        auto adoptTargetStorage=std::make_unique<MixerSettings>(); auto& adoptTarget=*adoptTargetStorage;
         adoptTarget.input.fx[0].backend=InputFxBackend::dusk;adoptTarget.input.fx[0].enabled=true;
         adoptTarget.input.fx[0].duskPreset=6;adoptTarget.input.fx[0].dusk=duskPresetValues[5];
         masterCheck(validMixerSettings(adoptTarget)&&adoptMixer.prepareAdopt(adoptTarget,48000),
@@ -775,7 +775,7 @@ int inputFxCoreTests(int block){
     }
     {
         auto reprepareMixerStorage=std::make_unique<InputMixer>();
-        auto& reprepareMixer=*reprepareMixerStorage;MixerSettings reprepareSettings{};
+        auto& reprepareMixer=*reprepareMixerStorage;auto reprepareSettingsStorage=std::make_unique<MixerSettings>(); auto& reprepareSettings=*reprepareSettingsStorage;
         auto& reprepareDusk=reprepareSettings.input.fx[0];
         reprepareDusk.backend=InputFxBackend::dusk;reprepareDusk.enabled=true;
         reprepareDusk.duskPreset=3;reprepareDusk.dusk=duskPresetValues[2];
@@ -830,23 +830,23 @@ int inputFxCoreTests(int block){
         return ok;
     };
     auto zigZMixerStorage=std::make_unique<InputMixer>();
-    auto& zigZMixer=*zigZMixerStorage;MixerSettings zigZSettings{};
+    auto& zigZMixer=*zigZMixerStorage;auto zigZSettingsStorage=std::make_unique<MixerSettings>(); auto& zigZSettings=*zigZSettingsStorage;
     auto& zigZFx=zigZSettings.input.fx[0];
     zigZFx.backend=InputFxBackend::zigZ;zigZFx.enabled=true;
     zigZFx.zigZPreset=3;zigZFx.zigZ=zigZPresetValues[2];
     masterCheck(validMixerSettings(zigZSettings),"input ZigZ preset chain valid");
-    auto mismatchedZigZ=zigZSettings;mismatchedZigZ.input.fx[0].zigZPreset=2;
+    auto mismatchedZigZStorage=std::make_unique<MixerSettings>(zigZSettings); auto& mismatchedZigZ=*mismatchedZigZStorage;mismatchedZigZ.input.fx[0].zigZPreset=2;
     masterCheck(!validMixerSettings(mismatchedZigZ),"input ZigZ preset/value mismatch rejected");
-    auto outOfRangeZigZ=zigZSettings;outOfRangeZigZ.input.fx[0].zigZPreset=0;
+    auto outOfRangeZigZStorage=std::make_unique<MixerSettings>(zigZSettings); auto& outOfRangeZigZ=*outOfRangeZigZStorage;outOfRangeZigZ.input.fx[0].zigZPreset=0;
     outOfRangeZigZ.input.fx[0].zigZ[0]=32.1;
     masterCheck(!validMixerSettings(outOfRangeZigZ),"input ZigZ out-of-range rejected");
-    auto nonFiniteZigZ=zigZSettings;nonFiniteZigZ.input.fx[0].zigZPreset=0;
+    auto nonFiniteZigZStorage=std::make_unique<MixerSettings>(zigZSettings); auto& nonFiniteZigZ=*nonFiniteZigZStorage;nonFiniteZigZ.input.fx[0].zigZPreset=0;
     nonFiniteZigZ.input.fx[0].zigZ[1]=std::numeric_limits<double>::infinity();
     masterCheck(!validMixerSettings(nonFiniteZigZ),"input ZigZ non-finite rejected");
-    auto staleZigZ=settings;staleZigZ.input.fx[0].zigZ[0]=2;
+    auto staleZigZStorage=std::make_unique<MixerSettings>(settings); auto& staleZigZ=*staleZigZStorage;staleZigZ.input.fx[0].zigZ[0]=2;
     masterCheck(!validMixerSettings(staleZigZ),"input ZigZ canonical state rejected on other backend");
     {
-        InputFxChain reorderChain{};
+        auto reorderChainStorage=std::make_unique<InputFxChain>(); auto& reorderChain=*reorderChainStorage;
         reorderChain[0].backend=InputFxBackend::zigZ;reorderChain[0].enabled=true;
         reorderChain[0].zigZPreset=2;reorderChain[0].zigZ=zigZPresetValues[1];
         reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].enabled=true;
@@ -857,7 +857,7 @@ int inputFxCoreTests(int block){
         masterCheck(reorderInputFx(reorderChain,"ZQ")&&reorderChain[0].backend==InputFxBackend::zigZ
             &&reorderChain[0].zigZPreset==2&&reorderChain[1].backend==InputFxBackend::equalizer
             &&reorderChain[1].parameters[4]==7,"input chain reorders ZigZ back by stable letter");
-        const auto preserved=reorderChain;
+        const auto preservedStorage=std::make_unique<InputFxChain>(reorderChain); auto& preserved=*preservedStorage;
         masterCheck(!reorderInputFx(reorderChain,"ZX")
             &&reorderChain[0].backend==preserved[0].backend&&reorderChain[0].zigZPreset==preserved[0].zigZPreset
             &&reorderChain[1].backend==preserved[1].backend&&reorderChain[1].parameters[4]==preserved[1].parameters[4],
@@ -886,7 +886,7 @@ int inputFxCoreTests(int block){
         zigZChanged=std::max(zigZChanged,static_cast<double>(std::abs(taps.wet.left-left)));
     }
     masterCheck(zigZChanged>0.01,"input ZigZ preset changes audio");
-    auto zigZNext=zigZSettings;zigZNext.input.fx[0].zigZPreset=0;
+    auto zigZNextStorage=std::make_unique<MixerSettings>(zigZSettings); auto& zigZNext=*zigZNextStorage;zigZNext.input.fx[0].zigZPreset=0;
     zigZNext.input.fx[0].zigZ=ZigZValues{12.5,.25,.75};
     masterCheck(validMixerSettings(zigZNext)&&zigZMixer.configure(zigZNext),
         "input ZigZ live control update accepted");
@@ -903,7 +903,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input ZigZ native live control smoothing parity");
     }
-    auto zigZSwitch=zigZNext;zigZSwitch.input.fx[0].zigZPreset=5;
+    auto zigZSwitchStorage=std::make_unique<MixerSettings>(zigZNext); auto& zigZSwitch=*zigZSwitchStorage;zigZSwitch.input.fx[0].zigZPreset=5;
     zigZSwitch.input.fx[0].zigZ=zigZPresetValues[4];
     masterCheck(validMixerSettings(zigZSwitch)&&zigZMixer.configure(zigZSwitch),
         "input ZigZ live preset update accepted");
@@ -921,7 +921,7 @@ int inputFxCoreTests(int block){
             &&std::abs(taps.wet.right-expectedRight)<1e-6f,
             "input ZigZ preset transition matches existing native DSP");
     }
-    auto zigZBypass=zigZSwitch;zigZBypass.input.fx[0].enabled=false;
+    auto zigZBypassStorage=std::make_unique<MixerSettings>(zigZSwitch); auto& zigZBypass=*zigZBypassStorage;zigZBypass.input.fx[0].enabled=false;
     masterCheck(validMixerSettings(zigZBypass)&&zigZMixer.configure(zigZBypass),
         "input ZigZ bypass config");
     for(int n=0;n<4096;++n){
@@ -935,11 +935,11 @@ int inputFxCoreTests(int block){
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
     {
         auto adoptMixerStorage=std::make_unique<InputMixer>();
-        auto& adoptMixer=*adoptMixerStorage;MixerSettings adoptBase{};
+        auto& adoptMixer=*adoptMixerStorage;auto adoptBaseStorage=std::make_unique<MixerSettings>(); auto& adoptBase=*adoptBaseStorage;
         masterCheck(adoptMixer.configure(adoptBase)&&adoptMixer.canConfigure(),
             "input ZigZ adopt base setup");
         adoptMixer.prepare(48000);adoptMixer.begin();
-        MixerSettings adoptTarget{};
+        auto adoptTargetStorage=std::make_unique<MixerSettings>(); auto& adoptTarget=*adoptTargetStorage;
         adoptTarget.input.fx[0].backend=InputFxBackend::zigZ;adoptTarget.input.fx[0].enabled=true;
         adoptTarget.input.fx[0].zigZPreset=6;adoptTarget.input.fx[0].zigZ=zigZPresetValues[5];
         masterCheck(validMixerSettings(adoptTarget)&&adoptMixer.prepareAdopt(adoptTarget,48000),
@@ -999,7 +999,7 @@ int inputFxCoreTests(int block){
     *grizVariant=settings;grizVariant->input.fx[0].griz[0]=2;
     masterCheck(!validMixerSettings(*grizVariant),"input Griz canonical state rejected on other backend");
     {
-        InputFxChain reorderChain{};
+        auto reorderChainStorage=std::make_unique<InputFxChain>(); auto& reorderChain=*reorderChainStorage;
         reorderChain[0].backend=InputFxBackend::griz;reorderChain[0].enabled=true;
         reorderChain[0].grizPreset=3;reorderChain[0].griz=grizPresetValues[2];
         reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].enabled=true;
@@ -1085,7 +1085,7 @@ int inputFxCoreTests(int block){
         &&!validInputFxPresetName(std::string("\xC2\x80",2))
         &&!validInputFxPresetName(std::string("\xC2\x9F",2)),
         "input FX preset name rejects empty/overlong/control/invalid UTF-8");
-    InputFxLibrary library;
+    auto libraryStorage=std::make_unique<InputFxLibrary>(); auto& library=*libraryStorage;
     masterCheck(validInputFxLibrary(library)&&findInputFxPreset(library,1)==nullptr,
         "empty input FX preset library is valid");
     auto& chainFx=library.presets[0];chainFx.id=1;chainFx.name="Lead";
@@ -1093,41 +1093,41 @@ int inputFxCoreTests(int block){
     chainFx.chain[0].parameters[4]=9;library.count=1;library.nextPresetId=2;
     masterCheck(validInputFxLibrary(library)&&findInputFxPreset(library,1)==&library.presets[0]
         &&findInputFxPreset(library,2)==nullptr,"input FX preset library validates stable IDs");
-    auto duplicate=library;duplicate.nextPresetId=3;duplicate.count=2;duplicate.presets[1]=library.presets[0];duplicate.presets[1].id=2;
+    auto duplicateStorage=std::make_unique<InputFxLibrary>(library); auto& duplicate=*duplicateStorage;duplicate.nextPresetId=3;duplicate.count=2;duplicate.presets[1]=library.presets[0];duplicate.presets[1].id=2;
     duplicate.presets[1].name="Lead";
     masterCheck(!validInputFxLibrary(duplicate),"input FX preset duplicate names rejected");
     duplicate.presets[1].name="Bass";
     masterCheck(validInputFxLibrary(duplicate),"unique preset names accepted");
     duplicate.presets[1].id=1;
     masterCheck(!validInputFxLibrary(duplicate),"duplicate preset IDs rejected");
-    auto badChain=library;badChain.presets[0].chain[0].parameters[4]=25;
+    auto badChainStorage=std::make_unique<InputFxLibrary>(library); auto& badChain=*badChainStorage;badChain.presets[0].chain[0].parameters[4]=25;
     masterCheck(!validInputFxLibrary(badChain),"invalid preset FX chain rejected");
-    auto futureId=library;futureId.nextPresetId=1;
+    auto futureIdStorage=std::make_unique<InputFxLibrary>(library); auto& futureId=*futureIdStorage;futureId.nextPresetId=1;
     masterCheck(!validInputFxLibrary(futureId),"preset ID anchor must exceed stored IDs");
     masterCheck(validUserChainOrder("QCD")&&validUserChainOrder("QQ")
         &&!validUserChainOrder("")&&!validUserChainOrder("qc")
         &&!validUserChainOrder(std::string(SignalChain::capacity+1,'Q')),
         "user chain order accepts bounded uppercase letters including repeats");
     {
-        InputFxLibrary chainLibrary;
+        auto chainLibraryStorage=std::make_unique<InputFxLibrary>(); auto& chainLibrary=*chainLibraryStorage;
         chainLibrary.chainPresets[0]=aion::UserChainPreset{1,"Order A","QCD"};
         chainLibrary.chainPresetCount=1;chainLibrary.nextChainPresetId=2;
         masterCheck(validInputFxLibrary(chainLibrary)&&findUserChainPreset(chainLibrary,1)==&chainLibrary.chainPresets[0]
             &&findUserChainPreset(chainLibrary,2)==nullptr,"user chain preset library validates stable IDs");
-        auto chainDuplicate=chainLibrary;chainDuplicate.nextChainPresetId=3;chainDuplicate.chainPresetCount=2;
+        auto chainDuplicateStorage=std::make_unique<InputFxLibrary>(chainLibrary); auto& chainDuplicate=*chainDuplicateStorage;chainDuplicate.nextChainPresetId=3;chainDuplicate.chainPresetCount=2;
         chainDuplicate.chainPresets[1]=chainLibrary.chainPresets[0];chainDuplicate.chainPresets[1].id=2;
         masterCheck(!validInputFxLibrary(chainDuplicate),"user chain preset duplicate names rejected");
         chainDuplicate.chainPresets[1].name="Order B";
         masterCheck(validInputFxLibrary(chainDuplicate),"unique user chain preset names accepted");
         chainDuplicate.chainPresets[1].id=1;
         masterCheck(!validInputFxLibrary(chainDuplicate),"user chain preset duplicate IDs rejected");
-        auto chainFuture=chainLibrary;chainFuture.nextChainPresetId=1;
+        auto chainFutureStorage=std::make_unique<InputFxLibrary>(chainLibrary); auto& chainFuture=*chainFutureStorage;chainFuture.nextChainPresetId=1;
         masterCheck(!validInputFxLibrary(chainFuture),"user chain preset ID anchor must exceed stored IDs");
-        auto chainTooMany=chainLibrary;chainTooMany.chainPresetCount=userChainPresetCapacity+1;
+        auto chainTooManyStorage=std::make_unique<InputFxLibrary>(chainLibrary); auto& chainTooMany=*chainTooManyStorage;chainTooMany.chainPresetCount=userChainPresetCapacity+1;
         masterCheck(!validInputFxLibrary(chainTooMany),"user chain preset library capacity is bounded");
     }
     {
-        InputFxChain presetChain{};
+        auto presetChainStorage=std::make_unique<InputFxChain>(); auto& presetChain=*presetChainStorage;
         auto& presetFx=presetChain[0];
         presetFx.backend=InputFxBackend::equalizer;presetFx.enabled=true;
         presetFx.equalizerPreset=1;presetFx.parameters=eqPresetValues(1);
@@ -1137,7 +1137,7 @@ int inputFxCoreTests(int block){
         presetFx.equalizerPreset=static_cast<std::uint8_t>(eqPresetNames.size()+1);
         presetFx.parameters=eqDefaults();
         masterCheck(!validInputFxChain(presetChain),"input EQ preset ID outside catalog rejected");
-        InputFxChain stray{};
+        auto strayStorage=std::make_unique<InputFxChain>(); auto& stray=*strayStorage;
         stray[0].backend=InputFxBackend::drive;stray[0].equalizerPreset=1;
         masterCheck(!validInputFxChain(stray),"non-EQ input backend cannot carry an EQ preset");
     }
@@ -1160,7 +1160,7 @@ int inputFxProcessorTests(int block){
         masterCheck(chain[0].drive[0]==23&&chain[0].enabled&&chain[0].drivePreset==2
             &&chain[2].drive[0]==67&&!chain[2].enabled,"input chain preserves distinct settings/bypass/preset per occurrence");
         masterCheck(chain[1].backend==InputFxBackend::equalizer&&!chain[1].enabled,"new chain member starts bypassed");
-        for(const auto invalid:{"QCDTB","R","q","Q?"}){
+        for(const auto invalid:{"QCDTBQCDTBQC","R","q","Q?"}){
             masterCheck(!reorderInputFx(chain,invalid),"input chain rejects capacity/unsupported/Reverse references");
             masterCheck(chain[0].drive[0]==23&&chain[2].drive[0]==67,"rejected input chain is atomic");
         }
@@ -1179,7 +1179,7 @@ int inputFxProcessorTests(int block){
     const auto order=[&](const juce::var& letters){return f.mixerSet([&](juce::DynamicObject& object){object.setProperty("action","chain");object.setProperty("order",letters);});};
     masterCheck(static_cast<bool>(order("DQ").getProperty("ok",{})),"input chain shared native command accepted");
     const auto chainState=juce::JSON::toString(f.snapshot().getProperty("mixer",{}));
-    for(const auto invalid:{juce::var("R"),juce::var("QCDTB"),juce::var(123)})
+    for(const auto invalid:{juce::var("R"),juce::var("QCDTBQCDTBQC"),juce::var(123)})
         masterCheck(!static_cast<bool>(order(invalid).getProperty("ok",{})),"input chain shared command rejects invalid order");
     masterCheck(juce::JSON::toString(f.snapshot().getProperty("mixer",{}))==chainState,"input chain invalid request preserves mixer state");
     masterCheck(static_cast<bool>(order("Q").getProperty("ok",{})),"input chain restores EQ after reordering without losing values");
@@ -4129,9 +4129,9 @@ int inputFxPresetProcessorTests(int block){
                 &&(*slots)[1].getProperty("backend",{}).toString()=="native:delay",
                 "input chain recall is order-only and preserves matching settings");
         }
-        masterCheck(static_cast<bool>(setLoopChain(1,"QA").getProperty("ok",{})),"loop-only chain fixture");
+        masterCheck(static_cast<bool>(setLoopChain(1,"QV").getProperty("ok",{})),"loop-only chain fixture");
         const auto savedLoopOnly=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){
-            o.setProperty("target","loop");o.setProperty("track",1);o.setProperty("name","Loop QA");});
+            o.setProperty("target","loop");o.setProperty("track",1);o.setProperty("name","Loop QV");});
         masterCheck(static_cast<bool>(savedLoopOnly.getProperty("ok",{})),"loop-only chain preset saved");
         masterCheck(!static_cast<bool>(recallInputChain(static_cast<int>(savedLoopOnly.getProperty("chainPreset",{}).getProperty("id",{}))).getProperty("ok",{})),
             "input recall rejects unsupported loop letters");

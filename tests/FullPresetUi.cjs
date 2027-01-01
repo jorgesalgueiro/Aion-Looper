@@ -214,10 +214,10 @@ const repo=path.resolve(__dirname,'..');
         assert.equal(errors.length,0,JSON.stringify(errors));socket.close();return;
     }
 
-    // ORIGINAL control + native 21-entry catalog, three Machine decisions disabled.
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
-    const catalog=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(select(0))});return {count:s.options.length,placeholder:s.options[0].textContent,first:s.options[1].textContent,last:s.options[21].textContent,disabled:[...s.options].filter(o=>o.disabled).map(o=>({text:o.textContent,title:o.title}))};})()`);
-    assert.equal(catalog.count,22);assert.equal(catalog.placeholder,'FULL PRESET');assert.equal(catalog.first,'[FULL] Init / Clean');assert.equal(catalog.last,'[FULL] Voice (Radio)');
+    // ORIGINAL control + native 31-entry catalog, three Machine decisions disabled.
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==32;++n)await wait(50);
+    const catalog=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(select(0))});return {count:s.options.length,placeholder:s.options[0].textContent,first:s.options[1].textContent,last:s.options[31].textContent,disabled:[...s.options].filter(o=>o.disabled).map(o=>({text:o.textContent,title:o.title}))};})()`);
+    assert.equal(catalog.count,32);assert.equal(catalog.placeholder,'FULL PRESET');assert.equal(catalog.first,'[FULL] Init / Clean');assert.equal(catalog.last,'[FULL] Dub Echo');
     assert.equal(catalog.disabled.length,3,JSON.stringify(catalog.disabled));
     assert.deepEqual(catalog.disabled.map(o=>o.text.replace(' — unavailable','')),['[FULL] Guitar (Noise)','[FULL] Ambient Wash','[FULL] Drone (Deep Space)']);
     assert(catalog.disabled.every(o=>o.title.includes('Machine')),JSON.stringify(catalog.disabled));
@@ -254,7 +254,7 @@ const repo=path.resolve(__dirname,'..');
     await evaluate('window.presetOld=true');await call('Page.reload');
     for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady,'ready after reload');
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==32;++n)await wait(50);
     assert.equal(await labelFor(0),'','reopened editor shows unselected, not a stale factory name');
     const reopened=await snapshot();assert.equal(reopened.tracks[0].signalChain,'Q');assert(Math.abs(reopened.tracks[0].equalizer.values.p1Freq-1200)<1e-9,'settings survive reload');
 
@@ -405,7 +405,7 @@ const repo=path.resolve(__dirname,'..');
     await evaluate('window.presetOld=true');await call('Page.reload');
     for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady,'ready before the timeout audit');
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==32;++n)await wait(50);
     await instrument();
     await auditReplyTimeout(0);
     // A fresh explicit selection after unknown delivery must not be stranded.
@@ -446,7 +446,7 @@ const repo=path.resolve(__dirname,'..');
     await evaluate('window.presetOld=true');await call('Page.reload');
     for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady,'ready before external CLI convergence');
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==32;++n)await wait(50);
     // CLI apply target 0: exact native identity, shared settings, DOM refresh.
     const applied0=cli('fullpreset','1','apply','--name','Voice (Lead)');
     assert.equal(applied0.applied,true,JSON.stringify(applied0));

@@ -86,6 +86,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     for(unsigned track=0;track<LoopBank::trackCount;++track)
         afxTrackEpochs[track].store(loops.afxEpochValue(track),std::memory_order_release);
     hasPendingLoop = false; lastRequestId = 0; rejected = false;
+    seenPanicCount=panicCount.load(std::memory_order_acquire);panicMuteRemaining=0;
     clearRequestReceipts.fill(0);
     transport={};
     callbackClock={};
@@ -168,16 +169,47 @@ bool Engine::enqueueEffectsBank(const std::array<EqSettings,LoopBank::trackCount
     }
     return loopCommands->pushBatch(batch);
 }
+void Engine::discardPendingLoopWork(std::uint32_t boundaryRequestId) noexcept {
+    const auto discardedUiCommand=[&](const LoopCommand& command) noexcept {
+        if(!isMeterCommand(command.action)&&command.action!=LoopAction::delay&&command.action!=LoopAction::delayBank
+            &&command.action!=LoopAction::reverb&&command.action!=LoopAction::reverbBank){
+            lastRequestId=std::max(lastRequestId,command.requestId);rejected=true;
+        }
+    };
+    const auto stale=[&](const LoopCommand& command) noexcept {
+        return command.requestId<=boundaryRequestId;
+    };
+    if(hasPendingLoop&&stale(pendingLoop)){discardedUiCommand(pendingLoop);hasPendingLoop=false;}
+    LoopCommand next{};
+    // Admission order is monotonic in requestId for product commands, so stale
+    // entries form a prefix. Stop at the first newer recovery command instead
+    // of dropping work admitted after the panic boundary.
+    for(unsigned n=0;n<256&&!hasPendingLoop&&loopCommands->pop(next);++n){
+        if(stale(next)){discardedUiCommand(next);continue;}
+        pendingLoop=next;hasPendingLoop=true;
+    }
+}
+bool Engine::consumePriorityPanic() noexcept {
+    const auto requested=panicCount.load(std::memory_order_acquire);
+    if(requested==seenPanicCount)return false;
+    seenPanicCount=requested;
+    const auto boundary=panicBoundary.load(std::memory_order_relaxed);
+    discardPendingLoopWork(boundary);
+    const bool stopped=applyLoop(LoopAction::stopAll,0,0,false);
+    samplers->applyPriorityPanic();
+    if(hostedInstrumentSource)hostedInstrumentSource->panic();
+    if(hostedEffectSource)hostedEffectSource->panic();
+    inputMixer.panic();
+    if(preparedRate>0)
+        panicMuteRemaining=std::max(panicMuteRemaining,
+            static_cast<std::uint64_t>(std::llround(preparedRate*0.1)));
+    lastAppliedAction=static_cast<std::uint8_t>(LoopAction::stopAll);
+    lastAppliedTrack=0;lastAppliedFrame=frame;
+    return stopped;
+}
 bool Engine::applyMidi(LoopAction action,std::uint32_t track,double value) noexcept {
     if(action==LoopAction::record&&!midiInputAvailable)return false;
-    if(action==LoopAction::stopAll){
-        const auto discardedUiCommand=[&](const LoopCommand& command) noexcept {
-            if(!isMeterCommand(command.action)&&command.action!=LoopAction::delay&&command.action!=LoopAction::delayBank
-                &&command.action!=LoopAction::reverb&&command.action!=LoopAction::reverbBank){lastRequestId=std::max(lastRequestId,command.requestId);rejected=true;}
-        };
-        if(hasPendingLoop){discardedUiCommand(pendingLoop);hasPendingLoop=false;}
-        LoopCommand discarded{};for(unsigned n=0;n<256&&loopCommands->pop(discarded);++n)discardedUiCommand(discarded);
-    }
+    if(action==LoopAction::stopAll)discardPendingLoopWork(~std::uint32_t{0});
     return applyLoop(action,track,value);
 }
 bool Engine::applyLoop(LoopAction action,std::uint32_t track,double value,bool preserveTracker) noexcept {
@@ -238,6 +270,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     inputMixer.begin();
     if(hostedInstrumentSource)hostedInstrumentSource->beginBlock();
     if(hostedEffectSource)hostedEffectSource->beginBlock(inputMixer.chainEpoch());
+    consumePriorityPanic();
     const bool hostedInput=inputMixer.usesHostedInstrument();
     int hostedChunkStart=0,hostedChunkEnd=0;
     bool hostedValid=false;
@@ -490,6 +523,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // Monitor-only, like the original direct-to-destination worklet: never
         // feed clicks to capture, and keep its volume independent of MASTER.
         const float click=metronome.tick(frame)+countIn.tick(frame);
+        const bool panicMuted=panicMuteRemaining>0;
+        if(panicMuted)--panicMuteRemaining;
         if (remaining > 0) { gain += increment; if (--remaining == 0) gain = target; }
         // Input solo is monitor-only: it mutes the loop bus in MON while
         // monitoring is enabled, and is a no-op when input monitoring is off.
@@ -534,15 +569,15 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
             const double monitorScaled=(static_cast<double>(monitoring ? inputValue : 0.0f)
                 +static_cast<double>(loopValue)*monitorLoopGate)*gain*monitorLevel
                 +static_cast<double>(droneValue)*gain;
-            const double combined=monitorScaled+(c<2?click:0.0f);
+            const double combined=panicMuted?0.0:monitorScaled+(c<2?click:0.0f);
             preClampPeak=std::max(preClampPeak,static_cast<float>(std::abs(combined)));
-            const float mainOutput=hardClampForTest
+            const float mainOutput=panicMuted?0.0f:(hardClampForTest
                 ? static_cast<float>(std::clamp(monitorScaled,-1.0,1.0))
-                : softLimit(static_cast<float>(monitorScaled));
+                : softLimit(static_cast<float>(monitorScaled)));
             masterPeak=std::max(masterPeak,std::abs(mainOutput));
-            const float output=hardClampForTest
+            const float output=panicMuted?0.0f:(hardClampForTest
                 ? static_cast<float>(std::clamp(combined,-1.0,1.0))
-                : softLimit(static_cast<float>(combined));
+                : softLimit(static_cast<float>(combined)));
             channels[c][i] = output;
             peak = std::max(peak, std::abs(channels[c][i]));
             if(c==0)recordLeft=static_cast<float>(recordScaled);

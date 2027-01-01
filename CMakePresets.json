@@ -42,7 +42,8 @@
       "cacheVariables": {
         "AION_BUILD_CLAP": "OFF",
         "AION_BUILD_VST3": "OFF",
-        "AION_BUILD_LV2": "OFF"
+        "AION_BUILD_LV2": "OFF",
+        "AION_ENABLE_ASIO": "ON"
       }
     },
     {

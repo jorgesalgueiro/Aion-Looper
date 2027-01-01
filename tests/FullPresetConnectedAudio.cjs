@@ -532,7 +532,7 @@ function manualRecipe(record) {
     // only avoids the long FULL PRESET matrix and never changes product timing.
     const runInFlightOverrideSelector = async () => {
         const catalogSelector = `#loop-0 select[aria-label="Load Complete Loop FX Preset"]`;
-        await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(catalogSelector)}).options.length===22`),
+        await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(catalogSelector)}).options.length===32`),
             'preset catalog rendered for focused in-flight selector');
         const bounds = {
             headroomPeak: 1.0, minPeak: 0.02, muteFloor: 1e-4,
@@ -1041,7 +1041,7 @@ function manualRecipe(record) {
         for (let n = 0; n < presses; ++n) await key('ArrowDown', 'ArrowDown', 40);
         await key('Tab', 'Tab', 9);
     };
-    await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length===22`), 'catalog rendered');
+    await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length===32`), 'catalog rendered');
     await reconfigure('dry reset');
     const beforeDryClip = await fetchClip(0, 'loop1 before dry');
     assert(sameBytes(beforeDryClip.left, clip0.left) && sameBytes(beforeDryClip.right, clip0.right),

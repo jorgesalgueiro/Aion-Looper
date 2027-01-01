@@ -1,9 +1,10 @@
-From: independent delegated audit, 31 December 2026 UTC. Source checkpoint: f1be287 + accepted working changes.
-TASK TYPE: implementation
-FEATURE IDENTITY: Immediate non-destructive live Panic from the original header button
-ACTIVE ASSIGNMENT: Implement the owner-approved next slice from build/agent-automation/live-fixes-20261231/panic.txt. Wire the real [!!!] PANIC / RESET [!!!] button in resources/ui/index.html:113 to immediate native panic through the shared native UI command and audio ownership path. Compare Ascii Looper main.js App.panic around line 669. Stop All has separate wiring in resources/native/looper.js, so do not equate clicking Stop All with testing Panic. Do not redesign unrelated UI.
+From Echo, 30 December 2026 UTC. Source checkpoint: accepted and pushed graphical drone controls and presets revision.
+TASK TYPE: verification
+VERIFICATION BASIS: release-gate - owner requires graphical live controls and presets before the percussion and evolving texture preview
+FEATURE IDENTITY: Verify synth controls and presets CI and freeze the accepted source for the new preview
+ACTIVE ASSIGNMENT: Require the single model dropdown, working LIVE controls, per-model presets and Ascii Looper analog groups before release transfer. Follow build/agent-automation/preview-after-split-20261229.txt and build/agent-automation/live-fixes-20261231/controls.txt. Do not publish, package or edit product files in this verification role.
 ACCEPTANCE CHECKLIST:
-- Interrupt sounding loops, drones, samplers, tracker, stuck notes, held gestures and feedback tails promptly even when regular command queues are busy and prevent stale queued events restarting playback.
-- Handle monitored and hosted sources safely and stop or finalize recording without losing completed takes, buffers, projects, presets or settings.
-- Restore usable transport and UI, preserve separate Stop All semantics, and exercise the visible button, repeated clicks, active recording, surviving clips, master silence, playback recovery and bounded priority dispatch under load.
-- Keep applicable Windows/Linux 64/128, UI and real-time ownership checks with no audio-thread blocking, obtain fresh independent audio/state/concurrency review and guarded push before assigning build/agent-automation/live-fixes-20261231/presets.txt.
+- Require HEAD, accepted and pushed SHA and origin/main to match. Verify both core and capture-quality push workflows for that SHA. Inspect actual test logs, timings and inventory. No skips or timeouts. Record URLs and evidence.
+- Diagnose failures and request focused repair and independent review. Only transfer to Echo on green CI and independently verified controls and presets. No handoff-only commit between verification and release.
+- Dedicated release producer must test packaged graphical model selection, live edits, analog preset groups, model preset recall and audible output on both platforms at 64/128, alongside all prior gates, scans and independent exact-manifest approval. CLI alone is insufficient.
+- Require Panic, musical FX menus and exact input default QCATFODBKZG, multiple recursive plugin folders in Config, and fresh Windows release builds configured with -DAION_ENABLE_ASIO=ON. Reject an ASIO-disabled package. Verify real device availability separately and retain all prior preview review and scanning gates.

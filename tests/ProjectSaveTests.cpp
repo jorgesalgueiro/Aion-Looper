@@ -2019,6 +2019,10 @@ int projectSaveProcessorTests(int block){
         "project mixer monitor state");
     // v3 Input FX preset library seeded before the production project save:
     // UTF-8 names, a multi-slot chain, a retired ID gap and a monotonic anchor.
+    // Clear the fresh 11-letter default chain so this fixture's explicit preset
+    // chain remains a single slot independent of the default-state regression.
+    loadCheck(send(object({{"operation","mixer"},{"action","chain"},{"inputId",0},{"order",""}}))["ok"],
+        "project input FX explicit empty chain before preset fixture");
     loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",0},
         {"backend","native:eq"},{"enabled",true},
         {"parameters",juce::JSON::parse(R"({"p1Freq":1200,"p1Gain":9})")}}))["ok"],
@@ -5398,6 +5402,24 @@ int projectSaveProcessorTests(int block){
             const auto panicReply=post(committing,juce::JSON::parse(
                 R"({"operation":"loop","track":0,"action":"stopAll","value":0})"));
             loadCheck(panicReply["ok"],"STOP ALL bypasses the project commit edit fence");
+            // App-level Config changes are not durable project edits, but live
+            // device/folder mutations still obey the commit fence; state queries stay readable.
+            const auto pluginPaths=post(committing,juce::JSON::parse(
+                R"({"operation":"pluginLibrary","action":"getPaths"})"));
+            loadCheck(pluginPaths["ok"],"read-only plugin config query passes the project commit fence");
+            const auto audioQuery=post(committing,juce::JSON::parse(
+                R"({"operation":"audioConfig","action":"get"})"));
+            loadCheck(!audioQuery["error"].toString().containsIgnoreCase("committing"),
+                "read-only audio config query passes the project commit fence");
+            for(const char* fencedConfig:{
+                    R"({"operation":"audioConfig","action":"set"})",
+                    R"({"operation":"audioConfig","action":"restart"})",
+                    R"({"operation":"pluginLibrary","action":"addPath","path":"C:/nonexistent"})"}){
+                const auto refusedConfig=post(committing,juce::JSON::parse(fencedConfig));
+                loadCheck(!static_cast<bool>(refusedConfig["ok"])
+                    &&refusedConfig["error"].toString().containsIgnoreCase("committing"),
+                    "app-level Config mutation respects the project commit fence");
+            }
             auto* masterParameter=committing.processor->parameters.getParameter("masterGain");
             loadCheck(masterParameter!=nullptr,"commit-fence master parameter exists");
             masterParameter->beginChangeGesture();

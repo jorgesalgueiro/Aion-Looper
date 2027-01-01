@@ -1445,6 +1445,7 @@ private:
                     }
                 }
                 track.releasePending = false;
+                if (fxRuntimes[d].prepared) resetFxStages(fxRuntimes[d]);
                 setStage(d, track, stageStopped);
                 track.intent = settings.playing;
             }

@@ -128,15 +128,16 @@ expected = ['Init / Clean', 'Voice (Lead)', 'Drums (Punch)', 'Bass (Solid)', 'Gu
             'Guitar (Rock)', 'Guitar (Psychedelic)', 'Guitar (Noise)', 'Style: Dub', 'Style: Noise Rock',
             'Lo-Fi Tape', 'Ambient Wash', 'Ambient Pad', 'Electronic Pulse', 'Cinematic Score',
             'Drone (Deep Space)', 'Exp (Glitch Texture)', 'Style: Experimental', 'Style: Rock',
-            'Master (Glue)', 'Voice (Radio)']
+            'Master (Glue)', 'Voice (Radio)', 'Vocal Air', 'Guitar Crunch', 'Bass Heavy', 'Dub Echo',
+            'Arp Cascade', 'Ethereal', 'Drone Void', 'Drone Grit', 'Industrial Drums', 'Master Glue']
 catalog = cli('fullpreset', '20', 'list')['presets']
 assert [entry['name'] for entry in catalog] == expected, [entry['name'] for entry in catalog]
-assert sum(1 for entry in catalog if entry['available']) == 18
+assert sum(1 for entry in catalog if entry['available']) == 28
 assert [entry['name'] for entry in catalog if not entry['available']] == [
     'Guitar (Noise)', 'Ambient Wash', 'Drone (Deep Space)']
 assert all(entry['status'] == 'needsDecision' and entry['reason'] for entry in catalog if not entry['available'])
 assert all(entry['status'] == 'ready' for entry in catalog if entry['available'])
-print('PASS external full preset CLI list: original 21 order, 18 available, three exact Machine reasons')
+print('PASS external full preset CLI list: 31 grouped legacy+curated entries, 28 available, three exact Machine reasons')
 
 # Deterministic busy rejection and terminal identity: pause audio so the first
 # admitted request remains pending, then the second CLI command must be refused

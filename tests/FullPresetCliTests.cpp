@@ -67,5 +67,5 @@ int main(int argc,char** argv){
   check((*tracks)[19].getProperty("name","").toString().isEmpty(),"The cleared get target keeps no stale name");
  }
  check(root.deleteRecursively(),"Test mailbox removed");
- std::cout<<"PASS external FULL PRESET CLI at block "<<block<<": list 21/18, busy rejection, exact identity, unavailable/invalid, custom name, newer edit and unconfirmed output\n";
+ std::cout<<"PASS external FULL PRESET CLI at block "<<block<<": list 31/28, busy rejection, exact identity, unavailable/invalid, custom name, newer edit and unconfirmed output\n";
 }

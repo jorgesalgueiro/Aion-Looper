@@ -2939,8 +2939,8 @@ static void auditCatalogAvailabilityCache(int block){
  p.processBlock(audio,midi);p.serviceOwnersForTest();
  const auto snap=[&]{return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
  auto first=snap();auto* firstList=first["fullPresets"].getArray();
- check(firstList!=nullptr&&firstList->size()==21,"catalog cache snapshot size");
- check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,
+ check(firstList!=nullptr&&firstList->size()==31,"catalog cache snapshot size");
+ check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==31&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,
        "first snapshot builds the catalog once");
  unsigned available=0;bool initReady=false,noiseDecision=false;
  for(const auto& item:*firstList){const auto name=item.getProperty("name",{}).toString();const bool ready=static_cast<bool>(item.getProperty("available",false));
@@ -2948,27 +2948,27 @@ static void auditCatalogAvailabilityCache(int block){
   if(name=="Init / Clean")initReady=ready;
   if(name=="Guitar (Noise)")noiseDecision=!ready&&item.getProperty("status",{}).toString()=="needsDecision"
    &&item.getProperty("reason",{}).toString().contains("Machine");}
- check(available==18&&initReady&&noiseDecision,"catalog cache retains representative available/unavailable records");
+ check(available==28&&initReady&&noiseDecision,"catalog cache retains representative available/unavailable records");
  auto second=snap();auto* secondList=second["fullPresets"].getArray();
- check(secondList==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21
+ check(secondList==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==31
    &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,"unchanged snapshot reuses prepared catalog projection");
  auto listRequest=juce::JSON::parse(R"({"operation":"fullPreset","action":"list"})");
  auto listReply=p.request({listRequest});
- check(listReply["presets"].getArray()==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21
+ check(listReply["presets"].getArray()==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==31
    &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,"CLI list shares the prepared catalog projection");
  setHostBpm(p,73.25);
  for(int n=0;n<4;++n){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  auto refreshed=snap();auto* refreshedList=refreshed["fullPresets"].getArray();
- check(refreshedList!=nullptr&&refreshedList!=firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42
+ check(refreshedList!=nullptr&&refreshedList!=firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==62
    &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,"BPM change rebuilds catalog availability exactly once");
  auto stable=snap();
- check(stable["fullPresets"].getArray()==refreshedList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42
+ check(stable["fullPresets"].getArray()==refreshedList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==62
    &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,"repeated poll after BPM change reuses the rebuilt catalog");
  check(p.applyFullPresetTrack(0,"Voice (Lead)"),"admission after catalog invalidation is still compiled directly");
  for(unsigned n=0;n<4000&&p.fullPresetPending();++n){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  check(p.fullPresetAccepted()&&!p.fullPresetPending()&&p.fullPresetStatusText()=="ready",
        "admission after catalog invalidation reaches ready");
- check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,
+ check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==62&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,
        "snapshot during/after admission does not recompile the unchanged catalog");
  std::cout<<"PASS catalog availability cache: unchanged snapshot/CLI polls reuse one prepared projection; BPM change rebuilds once; direct admission still compiles the requested preset\n";
 }
@@ -3037,7 +3037,7 @@ int main(int argc,char** argv){
        "AUDIT FAILURE: pending request must not publish the prior completion's audio evidence");
  for(unsigned t=0;t<4000&&p.fullPresetPending();++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  check(p.fullPresetAccepted()&&!p.fullPresetPending()&&p.fullPresetStatusText()=="ready","settled second accepted");
- auto* presets=snapshot->getProperty("fullPresets").getArray();check(presets&&presets->size()==21,"snapshot catalog size");unsigned available=0;for(const auto& item:*presets)if(static_cast<bool>(item.getProperty("available",juce::var(false))))++available;check(available==18,"snapshot 18 available");
+ auto* presets=snapshot->getProperty("fullPresets").getArray();check(presets&&presets->size()==31,"snapshot catalog size");unsigned available=0;for(const auto& item:*presets)if(static_cast<bool>(item.getProperty("available",juce::var(false))))++available;check(available==28,"snapshot 28 available");
 
  // Target 19 follows the same immediate-busy and settled-recovery policy.
  auto first19=call("Voice (Lead)",19);check(static_cast<bool>(first19.getProperty("ok",juce::var(false))),"target19 first admission");

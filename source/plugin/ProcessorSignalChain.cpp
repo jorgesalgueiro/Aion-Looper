@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "plugin/Processor.h"
+#include "core/MusicalPresetCatalog.h"
 #include <charconv>
 #include <cmath>
 namespace {
@@ -74,8 +75,19 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
         std::string_view order;
         if(action=="preset"){
             const auto name=request.getProperty("preset",{});if(!name.isString())return fail("Expected factory chain preset name");
-            const auto text=name.toString().toStdString();const auto* preset=aion::findChainPreset(text);if(!preset)return fail("Unknown factory chain preset");
-            order=preset->order;
+            const auto curatedValue=request.getProperty("curated",{});
+            if(!curatedValue.isVoid()&&!curatedValue.isBool())return fail("Expected curated chain preset flag");
+            const bool curatedRequested=!curatedValue.isVoid()&&static_cast<bool>(curatedValue);
+            const auto text=name.toString().toStdString();
+            const auto* preset=curatedRequested?nullptr:aion::findChainPreset(text);
+            if(preset)order=preset->order;
+            else{
+                static thread_local std::string musicalOrder;
+                const auto musical=aion::musicalPresetOrder(text,aion::MusicalPresetTarget::loop);
+                if(!musical.size)return fail("Unknown factory chain preset");
+                musicalOrder.assign(musical.text());
+                order=musicalOrder;
+            }
         }else{
             const auto idValue=request.getProperty("presetId",{});
             if(!(idValue.isInt()||idValue.isInt64()))return fail("Expected chain preset ID");

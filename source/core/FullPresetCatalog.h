@@ -21,10 +21,23 @@ struct FullPresetCompileResult {
 };
 constexpr std::uint32_t fullPresetEffectBit(unsigned index) noexcept {return index<13?1u<<index:0;}
 inline constexpr std::array<std::string_view,13> fullPresetEffectNames{{"eq","compressor","reverb","dusk","delay","distortion","fuzz","overdrive","machineReverb","arpDelay","zigZ","griz","harmony"}};
+std::size_t legacyFullPresetCount() noexcept;
 std::size_t fullPresetCount() noexcept;
 const FullPresetRecord& fullPresetAt(std::size_t index) noexcept;
 const FullPresetRecord* findFullPreset(std::string_view name) noexcept;
+// Presentation grouping for factory FULL presets (existing reference catalog
+// plus curated musical presets).
+std::string_view fullPresetGroup(std::string_view name) noexcept;
+// Public loop FULL PRESET admission. Curated musical recipes (including the
+// curated "Lo-Fi Tape" no-V recipe) take precedence over a same-named legacy
+// reference record; other legacy records compile through their explicit fields.
 FullPresetCompileResult compileFullPreset(std::string_view name,const FullPresetCompileInput&) noexcept;
+// Compile one legacy reference record explicitly without public name-collision
+// resolution. Retains legacy "Lo-Fi Tape" ZGCQDATFOVBK for reference parity and
+// saved legacy state/data compatibility while public recall uses the curated
+// recipe. Never use this for new public name-based preset admission.
+FullPresetCompileResult compileLegacyFullPreset(const FullPresetRecord& record,
+ const FullPresetCompileInput&) noexcept;
 FullPresetFieldMapping classifyFullPresetField(const FullPresetField&) noexcept;
 // Factory availability projection for the message-thread UI/CLI listing path.
 // compileFullPreset still runs directly for admission; this cache only answers
@@ -39,7 +52,7 @@ struct FullPresetAvailabilityEntry {
 };
 class FullPresetAvailabilityCache {
 public:
- // Bounded fixed storage. Production currently has 21 records; refresh()
+ // Bounded fixed storage. The current catalog has 31 records; refresh()
  // returns false rather than truncating if a future catalog exceeds this.
  static constexpr std::size_t capacity=64;
  bool refresh(const FullPresetCompileInput& input) noexcept;

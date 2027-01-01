@@ -8,7 +8,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const root=path.resolve(__dirname,'..');
 const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);
 const Model=scope.window.AionFullPresetModel;assert.equal(typeof Model,'function','full preset model exported');
-const names=['Init / Clean','Voice (Lead)','Drums (Punch)','Bass (Solid)','Guitar (Acoustic)','Guitar (Rock)','Guitar (Psychedelic)','Guitar (Noise)','Style: Dub','Style: Noise Rock','Lo-Fi Tape','Ambient Wash','Ambient Pad','Electronic Pulse','Cinematic Score','Drone (Deep Space)','Exp Glitch Texture','Style: Experimental','Style: Rock','Master (Glue)','Voice (Radio)'];
+const names=['Init / Clean','Voice (Lead)','Drums (Punch)','Bass (Solid)','Guitar (Acoustic)','Guitar (Rock)','Guitar (Psychedelic)','Guitar (Noise)','Style: Dub','Style: Noise Rock','Lo-Fi Tape','Ambient Wash','Ambient Pad','Electronic Pulse','Cinematic Score','Drone (Deep Space)','Exp Glitch Texture','Style: Experimental','Style: Rock','Master (Glue)','Voice (Radio)','Vocal Air','Guitar Crunch','Bass Heavy','Dub Echo','Arp Cascade','Ethereal','Drone Void','Drone Grit','Industrial Drums','Master Glue'];
 const unavailable=new Set(['Guitar (Noise)','Ambient Wash','Drone (Deep Space)']);
 const catalog=names.map(name=>unavailable.has(name)
  ?{name,available:false,status:'needsDecision',reason:'legacy Machine feedback/warp/highCut have no approved native plate translation'}
@@ -28,7 +28,7 @@ let time=1000;const model=new Model({now:()=>time});
 // Native catalog order/names/availability, with the three needs-decision entries
 // unavailable and their exact native reason attached.
 const options=model.catalog(snapshot());
-assert.equal(options.length,21,'native 21-entry order');
+assert.equal(options.length,31,'native 31-entry order (21 legacy + 10 curated)');
 assert.deepEqual(options.map(o=>o.value),names,'names/order unchanged');
 assert.equal(options.filter(o=>o.disabled).length,3,'three unavailable Machine entries');
 assert.equal(options.filter(o=>o.disabled).map(o=>o.value).join(','),'Guitar (Noise),Ambient Wash,Drone (Deep Space)');
@@ -491,7 +491,7 @@ if(process.argv[2]!=='audit-history'){
  assert.equal(catalogs,rows.length,'each immediate bind maps its catalog once');
  assert.equal(keys,rows.length,'each immediate bind prepares its key once');
  for(const row of rows){
-  assert.equal(row.control.options.length,22,'immediate bind populated the full catalog');
+  assert.equal(row.control.options.length,32,'immediate bind populated the full catalog');
   assert.equal(row.control.options[1].textContent,'[FULL] Init / Clean');
   assert.equal(row.control.adjacent.className,'native-full-preset-status');
  }
@@ -528,7 +528,7 @@ if(process.argv[2]!=='audit-history'){
  for(const row of rows)assert.equal(row.control.options.length,1,'empty catalog leaves only the placeholder');
  state=snapshot({tracks:state.tracks,fullPresets:catalog});catalogs=0;keys=0;ui.update();
  assert.equal(catalogs,1);assert.equal(keys,1);
- for(const row of rows)assert.equal(row.control.options.length,22,'late catalog repopulates every row');
+ for(const row of rows)assert.equal(row.control.options.length,32,'late catalog repopulates every row');
  // Changed names/order refresh the same option list; option/begin validate the
  // current catalog rather than any previously prepared one.
  const renamed=[...catalog];renamed[1]={...renamed[1],name:'Voice (Lead) renamed'};
@@ -543,7 +543,7 @@ if(process.argv[2]!=='audit-history'){
  // A newly attached row renders immediately without touching existing rows.
  const late=makeRow(4);catalogs=0;keys=0;ui.bindRow(late,4);
  assert.equal(catalogs,1);assert.equal(keys,1);
- assert.equal(late.control.options.length,22);
+ assert.equal(late.control.options.length,32);
  // Disconnected rows stop consuming the projection; rebinding still renders once.
  rows[3].control.isConnected=false;
  const frozen=rows[3].control.options.length;
@@ -559,7 +559,7 @@ if(process.argv[2]!=='audit-history'){
  assert.equal(keys,0,'an update with no connected rows prepares no key');
  const rebound=makeRow(0);catalogs=0;keys=0;state=snapshot({tracks:state.tracks,fullPresets:catalog});ui.bindRow(rebound,0);
  assert.equal(catalogs,1);assert.equal(keys,1,'a rebound row renders immediately');
- assert.equal(rebound.control.options.length,22);
+ assert.equal(rebound.control.options.length,32);
  console.log('PASS full preset UI catalog projection: immediate bind, one map/key per multi-row update, changed name/order/availability/reason and empty/late refresh, independent row selection/status and disconnected/rebind handling');
 }
 // 11) Focused selection interaction: a snapshot poll must not rewrite the
@@ -592,7 +592,7 @@ if(process.argv[2]!=='audit-history'){
  let state=snapshot({tracks:[{clearEpoch:4,...presetSettings}],audioReady:false});
  const ui=uiScope.window.AionFullPresetUI({rpc:async()=>({ok:true}),current:()=>state,select:()=>{},notify:msg=>notices.push(msg),enqueue:()=>{queued++;}});
  ui.bindRow(row,0);
- assert.equal(control.options.length,22,'catalog ready for focused navigation');
+ assert.equal(control.options.length,32,'catalog ready for focused navigation');
  // The native popup highlights Ambient Pad without committing; a snapshot poll
  // must leave the focused in-progress selection untouched.
  emit('focus');control.value='Ambient Pad';ui.update();
@@ -627,4 +627,4 @@ if(process.argv[2]!=='audit-history'){
  assert.equal(control.options[1].disabled,true,'deferred catalog refresh applies after blur');
  console.log('PASS full preset focused selection: poll does not clobber open-popup navigation, refused committed change restores immediately, catalog refresh defers while focused and blur returns control to model sync');
 }
-console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation, unknown delivery without a borrowed identity and reload unselected');
+console.log('PASS full preset controller: 31/28 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation, unknown delivery without a borrowed identity and reload unselected');

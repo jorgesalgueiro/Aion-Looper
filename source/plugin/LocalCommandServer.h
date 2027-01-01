@@ -52,6 +52,9 @@ public:
     }
     bool ready() const noexcept {return available;}
     const juce::String& id() const noexcept {return instance;}
+    // Deterministic test seam for calling the same bounded tick without
+    // owning JUCE's process-wide message loop. Never used by product code.
+    void serviceOnceForTest() { timerCallback(); }
 private:
     static bool boundedDepth(const char* text,int length) noexcept {
         unsigned depth=0;bool quoted=false,escaped=false;

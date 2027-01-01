@@ -1390,18 +1390,11 @@ int samplerProcessorTests(int block) {
             check(child.start(juce::StringArray{AION_CLI_PYTHON, cliScript.getFullPathName(),
                     cliRoot.getFullPathName(), server.id()}), "External sampler CLI starts");
             const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000;
-            struct CliPump final : juce::Timer {
-                std::function<void()> tick;
-                void timerCallback() override { tick(); }
-            } pump;
-            pump.tick = [&] {
+            while (child.isRunning() && juce::Time::getMillisecondCounterHiRes() < deadline) {
+                server.serviceOnceForTest();
                 fxPump();
-                if (!child.isRunning() || juce::Time::getMillisecondCounterHiRes() > deadline)
-                    juce::MessageManager::getInstance()->stopDispatchLoop();
-            };
-            pump.startTimer(3);
-            juce::MessageManager::getInstance()->runDispatchLoop();
-            pump.stopTimer();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             const bool timedOut = child.isRunning();
             if (timedOut) child.kill();
             std::cout << child.readAllProcessOutput();

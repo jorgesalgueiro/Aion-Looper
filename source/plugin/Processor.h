@@ -657,6 +657,38 @@ private:
     std::unique_ptr<aion::HostedEffectChainHost> hostedEffect; // Bounded effect host slots; audio begins/renders/ends.
     aion::PluginLibraryState pluginLibrary; // Message-owned verified plugin library; never on audio callback.
     juce::String pluginLibraryStatus; // Last message-owned library/scan/load feedback; never audio.
+    // Persistent user plugin scan folders (application settings beside the
+    // recent-project metadata, never audio). Multiple recursive VST3/LV2 roots.
+    std::vector<juce::String> pluginScanFolders;
+    juce::File pluginScanFoldersFile() const;
+    bool loadPluginScanFolders();
+    bool savePluginScanFolders(juce::String& error) const;
+    struct PluginScanJob {
+        std::thread thread;
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> finished{false};
+        std::mutex mutex;
+        juce::Array<juce::var> plugins;
+        bool truncated=false,cancelled=false;
+        juce::String error,status;
+        std::uint64_t serial=0;
+    };
+    std::unique_ptr<PluginScanJob> pluginScanJob;
+    juce::Array<juce::var> pluginScanLastResults;
+    bool pluginScanLastTruncated=false,pluginScanActive=false;
+    juce::String pluginScanLastError,pluginScanStatus{"Idle"};
+    std::uint64_t pluginScanSerial=0,pluginScanCompletedSerial=0;
+    std::shared_ptr<std::atomic<bool>> pluginScanChooserAlive=std::make_shared<std::atomic<bool>>(true);
+    std::unique_ptr<juce::FileChooser> pluginScanChooser;
+    bool pluginScanChooserOpen=false;
+    juce::String pluginScanChooserStatus;
+    void servicePluginScan();
+    void stopPluginScanThread();
+    juce::var pluginScanStateValue() const;
+    bool startPluginScan(const juce::StringArray& paths);
+    bool addPluginScanFolder(const juce::String& path,juce::String& error);
+    bool removePluginScanFolder(const juce::String& path,juce::String& error);
+    static juce::String pluginScanFolderKey(const juce::String& path);
     juce::var hostedInstrumentSnapshot(bool includeState);
     juce::var hostedEffectSnapshot(bool includeState);
     juce::var hostedEffectChainSnapshot(bool includeState);
@@ -679,7 +711,11 @@ private:
     bool stageInputChainOrderLocked(const std::string& order,
         const std::vector<aion::InputChainBinding>* bindings,aion::MixerSettings& next,
         HostedChainStage& stage,juce::String& error);
+    bool stagePreservingNativeOrderLocked(const std::string& order,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error);
     bool stageFullInputPresetLocked(const aion::InputFxPreset& preset,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error);
+    bool stageFactoryInputPresetLocked(const aion::InputFxChain& chain,aion::MixerSettings& next,
         HostedChainStage& stage,juce::String& error);
     bool commitHostedChainStageLocked(HostedChainStage& stage,aion::MixerSettings next,
         juce::String& error);
@@ -702,6 +738,7 @@ private:
     std::array<aion::MidiEvent,256> midiEvents{};
     std::optional<aion::MidiLearnResult> pendingMidiLearn;
     juce::String midiStatus;
+    juce::String audioConfigStatus{"Audio device configuration ready"};
     juce::StringArray previousMidiDevices;
     double nextMidiDeviceCheck=0,midiLearnDeadline=0;
     juce::MidiDeviceListConnection midiDeviceChanges;
@@ -1869,6 +1906,10 @@ private:
     // Message-owned cache of full-preset applicability for sampler chains.
     double samplerFullPresetBpm=-1;
     juce::var samplerFullPresetJson;
+    double musicalPresetCatalogBpm=-1;
+    juce::var musicalPresetCatalogJson;
+    juce::Array<juce::var> inputFullPresetCache;
+    juce::var droneFullPresetCatalogJson;
     // Host restores and project adoptions supersede a picker intent captured
     // under the previous session even when the audio generation is unchanged.
     std::atomic<std::uint32_t> samplerPickerRestoreEpoch{0};

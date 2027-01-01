@@ -158,6 +158,8 @@ public:
                         std::size_t eventCount,std::uint32_t frameOffset) noexcept=0;
     // Publishes the previous instance for off-audio retirement after the callback.
     virtual void endBlock() noexcept=0;
+    // Optional non-destructive live panic for stuck notes/internal tails.
+    virtual void panic() noexcept {}
 };
 inline constexpr std::uint32_t hostedEffectStateVersion=1;
 struct HostedEffectState {
@@ -179,7 +181,7 @@ inline bool validHostedEffectState(const HostedEffectState& settings) noexcept {
 // Ordered InputId 0 hosted effect chain. Placement IDs are durable per input
 // and independent of aliases, transient order positions or runtime host slots.
 inline constexpr std::size_t hostedEffectChainMaxPlacements=plugin_chain::Plan::maxExternal;
-inline constexpr std::size_t hostedEffectChainMaxNative=4;
+inline constexpr std::size_t hostedEffectChainMaxNative=11;
 inline constexpr std::size_t hostedEffectChainMaxSteps=hostedEffectChainMaxNative+hostedEffectChainMaxPlacements;
 inline constexpr std::uint32_t hostedEffectChainStateVersion=1;
 struct HostedEffectPlacementState {
@@ -263,5 +265,7 @@ public:
     virtual bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept=0;
     virtual bool render(float* left,float* right,int frames) noexcept {return renderSlot(0,left,right,frames);}
     virtual void endBlock() noexcept=0;
+    // Optional non-destructive live panic for effect feedback tails.
+    virtual void panic() noexcept {}
 };
 } // namespace aion

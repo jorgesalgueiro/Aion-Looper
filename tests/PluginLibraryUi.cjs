@@ -140,7 +140,37 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   }
   const finalState=await snapshot();
   assert.deepEqual(finalState.pluginLibrary.entries.map(e=>Number(e.key)),preexisting,'UI test removes only its own library entries');
-  console.log('PASS: actual WebView2 Inputs & Plugins workspace preserves InputId 0 strips/FX/audio across sub-tabs and runs real LV2 library scan/add/rename/remove with distinct honest instrument/effect OPEN and bypass/unload control handling');
+  // CONFIG workspace: read-only audio-device state and persistent multiple
+  // plugin scan folders with real add/remove through the visible controls.
+  const configState=await evaluate(`(()=>{const status=document.getElementById('native-config-audio-status')?.textContent||'',type=document.getElementById('native-config-audio-type'),apply=document.getElementById('native-config-audio-apply'),restart=document.getElementById('native-config-audio-restart');return {panel:!!document.getElementById('native-config-extra'),status,typeOptions:type?type.options.length:0,typeDisabled:!!type?.disabled,applyDisabled:!!apply?.disabled,restartDisabled:!!restart?.disabled,path:!!document.getElementById('native-config-plugin-path'),add:!!document.getElementById('native-config-plugin-add'),browse:!!document.getElementById('native-config-plugin-browse'),scan:!!document.getElementById('native-config-plugin-scan'),cancel:!!document.getElementById('native-config-plugin-cancel')};})()`);
+  assert(configState.panel&&configState.path&&configState.add&&configState.browse&&configState.scan&&configState.cancel,'Config exposes audio device and persistent multi-folder plugin controls');
+  await wait(`document.getElementById('native-config-audio-status')?.textContent.includes('ASIO enabled in build')&&document.getElementById('native-config-audio-type')?.options.length>0`,'Config audio device state populated from Standalone');
+  const configAudio=await evaluate(`AionNative.request({operation:'audioConfig',action:'get'})`);
+  assert(configAudio.ok&&configAudio.audioConfig?.standalone&&configAudio.audioConfig.asioEnabled===true&&Array.isArray(configAudio.audioConfig.types)&&Array.isArray(configAudio.audioConfig.types.find(t=>t.asio)?.outputs),'Standalone audioConfig reports ASIO-enabled build and device type enumeration');
+  const audioBefore=await evaluate(`AionNative.request({operation:'audioConfig',action:'get'})`);
+  const configControlState=await evaluate(`(()=>{const get=id=>document.getElementById(id);return {type:get('native-config-audio-type').value,output:get('native-config-audio-output').value,input:get('native-config-audio-input').value,rate:get('native-config-audio-rate').value,buffer:get('native-config-audio-buffer').value,applyDisabled:!!get('native-config-audio-apply').disabled,restartDisabled:!!get('native-config-audio-restart').disabled};})()`);
+  assert(configControlState.type&&configControlState.output&&!configControlState.applyDisabled&&!configControlState.restartDisabled,'Config audio controls show populated driver/devices and enabled actions: '+JSON.stringify(configControlState));
+  const invalidAudio=await evaluate(`AionNative.request({operation:'audioConfig',action:'set',type:'Bogus Driver'})`);
+  assert(!invalidAudio.ok&&invalidAudio.error.includes('unavailable')&&invalidAudio.audioConfig.currentType===audioBefore.audioConfig.currentType&&invalidAudio.audioConfig.deviceOpen===true,'unavailable audio driver is rejected without changing live device state');
+  await evaluate(`document.getElementById('native-config-audio-apply').click()`);
+  await wait(`document.getElementById('native-config-audio-status')?.textContent.includes('Audio settings saved')&&!document.getElementById('native-config-audio-apply').disabled`,'Config audio Apply persists current selection');
+  const audioApplied=await evaluate(`AionNative.request({operation:'audioConfig',action:'get'})`);
+  assert(audioApplied.ok&&audioApplied.audioConfig.deviceOpen&&audioApplied.audioConfig.currentType===audioBefore.audioConfig.currentType&&Math.abs(Number(audioApplied.audioConfig.currentRate)-Number(audioBefore.audioConfig.currentRate))<1e-6&&Number(audioApplied.audioConfig.currentBufferSize)===Number(audioBefore.audioConfig.currentBufferSize),'Config audio Apply preserves selected driver/rate/buffer');
+  await evaluate(`document.getElementById('native-config-audio-restart').click()`);
+  await wait(`document.getElementById('native-config-audio-status')?.textContent.includes('Audio device restarted')&&!document.getElementById('native-config-audio-restart').disabled`,'Config audio Restart succeeds through visible control');
+  const audioRestarted=await evaluate(`AionNative.request({operation:'audioConfig',action:'get'})`);
+  assert(audioRestarted.ok&&audioRestarted.audioConfig.deviceOpen&&audioRestarted.audioConfig.currentType===audioBefore.audioConfig.currentType,'Config audio Restart reopens the same device');
+  const beforeConfigPaths=await evaluate(`AionNative.request({operation:'pluginLibrary',action:'getPaths'})`);
+  assert(beforeConfigPaths.ok&&Array.isArray(beforeConfigPaths.folders),'Config reads persistent plugin scan folders');
+  const configFixtureRoot=path.join(fixtureRoot,'config scan root '+String.fromCharCode(252)+' spaces');
+  fs.mkdirSync(configFixtureRoot,{recursive:true});
+  await edit('#native-config-plugin-path',configFixtureRoot);
+  await evaluate(`document.getElementById('native-config-plugin-add').click()`);
+  await wait(`(async()=>{const r=await AionNative.request({operation:'pluginLibrary',action:'getPaths'});return r.folders.some(p=>p.replace(/\\\\/g,'/').toLowerCase()===${JSON.stringify(configFixtureRoot.replace(/\\/g,'/').toLowerCase())});})()`,'Config adds persistent plugin scan folder');
+  await wait(`[...document.querySelectorAll('#native-config-plugin-list .native-plugin-row')].some(row=>row.textContent.includes('config scan root'))`,'Config renders persistent plugin scan folder row');
+  await evaluate(`document.querySelector('#native-config-plugin-list .native-plugin-row button').click()`);
+  await wait(`(async()=>{const r=await AionNative.request({operation:'pluginLibrary',action:'getPaths'});return !r.folders.some(p=>p.toLowerCase().includes('config scan root'));})()`,'Config removes persistent plugin scan folder');
+  console.log('PASS: actual WebView2 Inputs & Plugins workspace preserves InputId 0 strips/FX/audio across sub-tabs and runs real LV2 library scan/add/rename/remove with distinct honest instrument/effect OPEN and bypass/unload control handling; Config shows ASIO state and adds/removes persistent scan folders');
  }finally{
   try{fs.rmSync(fixtureRoot,{recursive:true,force:true});}catch{}
   ws.close();

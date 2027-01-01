@@ -10,6 +10,7 @@
 // browser PCM parity. The harness owns all fixture storage off the audio callback.
 #include "plugin/Processor.h"
 #include "core/FullPresetCatalog.h"
+#include "core/MusicalPresetCatalog.h"
 #include "core/Delay.h"
 #include "core/Reverb.h"
 #include "core/ReverbImpulse.h"
@@ -176,6 +177,31 @@ struct Oracle {
 
 bool buildOracle(const aion::FullPresetRecord& record,double bpm,std::uint32_t seed,aion::ArpVoicing voicing,const aion::LoopFxSettings& baseline,Oracle& out){
  out={};out.bpm=bpm;out.seed=seed;out.voicing=voicing;out.fx=baseline;
+ // Explicit legacy-name collision: public FULL PRESET "Lo-Fi Tape" resolves
+ // the curated no-V recipe, not the same-named legacy reference record. Build
+ // this oracle independently from the curated recipe data (never by calling
+ // compileFullPreset); the legacy raw record remains reference-checked.
+ if(record.name=="Lo-Fi Tape"){
+  const auto* curated=aion::musicalPresetSettings(record.name);
+  if(!curated){out.error="missing curated Lo-Fi Tape recipe";return false;}
+  out.fx.chain=aion::musicalPresetOrder(record.name,aion::MusicalPresetTarget::loop);
+  if(out.fx.chain.text()!="ZGCQDATFOBK"){out.error="curated Lo-Fi Tape chain is not the expected no-V order";return false;}
+  out.fx.eq=curated->equalizer;out.fx.compressor=curated->compressor;
+  out.fx.drives=curated->drives;out.fx.delay=curated->delay;
+  out.fx.reverb=curated->reverb;out.fx.reverb.engine=aion::ReverbEngine::convolution;
+  out.fx.dusk=curated->dusk;out.fx.zigZ=curated->zigZ;out.fx.griz=curated->griz;
+  out.arp=curated->arp;
+  if(voicing!=out.arp.voicing&&!out.arp.enabled)out.arp.voicing=voicing;
+  out.arp.preset=0;
+  if(!aion::compileArpSettings(out.arp,bpm,seed,out.fx.arp)){out.error="curated Lo-Fi arp compile failed";return false;}
+  if(!aion::validEqSettings(out.fx.eq)||!aion::validCompressorSettings(out.fx.compressor)
+     ||!aion::validDelaySettings(out.fx.delay)||!aion::validReverbSettings(out.fx.reverb)
+     ||!aion::validDuskSettings(out.fx.dusk)||!aion::validZigZSettings(out.fx.zigZ)
+     ||!aion::validGrizSettings(out.fx.griz)||!aion::validDriveBank(out.fx.drives)){
+   out.error="curated Lo-Fi oracle settings fail native validation";return false;
+  }
+  out.valid=true;return true;
+ }
  const auto doc=juce::JSON::parse(juce::String::fromUTF8(record.rawJson.data(),static_cast<int>(record.rawJson.size())));
  auto* root=doc.getDynamicObject();if(!root){out.error="raw record is not an object";return false;}
  auto* active=root->getProperty("active").getDynamicObject();

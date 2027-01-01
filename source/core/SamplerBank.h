@@ -173,6 +173,8 @@ public:
         // so a retained take can never collide with a later load.
         nextSerial = 0;
         appliedSerial.store(0, std::memory_order_release);
+        seenPanicRequest = panicRequestCount.load(std::memory_order_acquire);
+        seenPanicSerial = 0;
         generationValue.fetch_add(1, std::memory_order_acq_rel);
         for (unsigned track = 0; track < capacity; ++track) requestedSlot[track] = adoptedSlot[track];
         gainRampFrames = static_cast<std::uint32_t>(std::clamp(rate * 0.02, 1.0, 38400.0));
@@ -635,6 +637,31 @@ public:
     // that just queued a transport command records it so the audio-published
     // take identity can be reconciled against that specific command.
     std::uint64_t lastQueuedSerial() const noexcept { return nextSerial; }
+    // Priority non-destructive live panic boundary. Reserves one monotonic
+    // serial, always succeeds regardless of command-queue capacity, and makes
+    // pre-boundary play/toggle intents stale once the audio owner consumes it.
+    std::uint64_t requestPriorityPanic() noexcept {
+        const auto serial = ++nextSerial;
+        panicSerial.store(serial, std::memory_order_relaxed);
+        panicRequestCount.fetch_add(1, std::memory_order_release);
+        return serial;
+    }
+    // Audio owner: stop every voice, clear effect tails, and publish the panic
+    // serial as stopped without touching adopted clips or settings.
+    void applyPriorityPanic() noexcept {
+        const auto request = panicRequestCount.load(std::memory_order_acquire);
+        if (request == seenPanicRequest) return;
+        seenPanicRequest = request;
+        const auto serial = panicSerial.load(std::memory_order_relaxed);
+        if (serial > seenPanicSerial) seenPanicSerial = serial;
+        for (unsigned track = 0; track < capacity; ++track) {
+            auto& voice = voices[track];
+            voice.playing = false;
+            voice.position = 0;
+            resetFxStages(track);
+            publishTransport(track, seenPanicSerial, false);
+        }
+    }
     // Audio-published transport identity: (command serial << 1) | playing. A
     // one-shot completion clears only the playing bit of its own take, so a
     // newer play/toggle always carries a strictly higher identity.
@@ -721,6 +748,7 @@ private:
     Sample renderInternal(std::uint64_t frame, std::uint32_t stemMask,
                           float* stemDryLeft, float* stemDryRight,
                           float* stemWetLeft, float* stemWetRight) noexcept {
+        applyPriorityPanic();
         // Bounded command application, exact to the sample. A future-dated
         // command is held in order instead of being popped early.
         unsigned applied = 0;
@@ -1113,6 +1141,8 @@ private:
         return {left, right};
     }
     void publishTransport(unsigned track, std::uint64_t serial, bool playing) noexcept {
+        const auto current = transportStampValue[track].load(std::memory_order_relaxed);
+        if (serial < (current >> 1)) return; // Obsolete pre-panic work never regresses identity.
         transportStampValue[track].store((serial << 1) | (playing ? 1u : 0u),
                                          std::memory_order_release);
     }
@@ -1129,6 +1159,12 @@ private:
         if (command.generation != generation()) return; // stale work never resurrects
         const unsigned track = command.track;
         if (track >= capacity) return;
+        // Pre-panic transport starts are stale even if they were still queued
+        // when panic ran. Non-transport commands (load/clear/settings) retain
+        // their ordered effect and the clip/settings are never discarded.
+        if (command.serial < seenPanicSerial
+            && (command.type == SamplerCommandType::play || command.type == SamplerCommandType::toggle))
+            return;
         auto& voice = voices[track];
         switch (command.type) {
             case SamplerCommandType::load:
@@ -1216,6 +1252,10 @@ private:
     std::array<std::atomic<std::uint64_t>, capacity> finishedSerial{};
     // (command serial << 1) | playing, published by the audio owner.
     std::array<std::atomic<std::uint64_t>, capacity> transportStampValue{};
+    std::atomic<std::uint64_t> panicSerial{0};
+    std::atomic<std::uint32_t> panicRequestCount{0};
+    std::uint32_t seenPanicRequest = 0;
+    std::uint64_t seenPanicSerial = 0;
     std::array<Voice, capacity> voices{};
     std::array<SamplerClip, samplerClipSlots> clips{};
     std::array<int, capacity> adoptedSlot{}, requestedSlot{};

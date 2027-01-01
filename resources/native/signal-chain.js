@@ -206,16 +206,35 @@
      // allow a just-focused untouched field to follow a completed preset/CLI edit.
      input.disabled=!snapshot.audioReady;if(document.activeElement!==input||input.value===field.rendered){input.value=snapshot.tracks[track].signalChain;field.rendered=input.value;}
     }
-    const catalog=snapshot.chainPresets||[];
+    const curatedLoop=Array.isArray(snapshot.presetCatalog?.chain?.loop)?snapshot.presetCatalog.chain.loop:null;
+    const legacyPresets=snapshot.chainPresets||[];
+    // Curated grouped factory choices replace the flat legacy factory list in
+    // the menu; user chain presets remain addressable by stable ID.
+    const catalog=curatedLoop
+     ?[...curatedLoop.map(p=>({kind:'factory',name:String(p?.name??''),order:String(p?.order??''),group:String(p?.group??'')})).filter(p=>p.name),
+       ...legacyPresets.filter(p=>p&&(p.id!=null||p.kind==='user'||p.kind==='userChain'))]
+     :legacyPresets;
     // Factory names keep their historical option value. User chain presets use a
     // distinct id namespace, so a name collision can never recall the wrong kind.
     const presetValue=p=>p&&p.id?'user:'+p.id:String(p?.name??'');
     for(let i=presetFields.length-1;i>=0;--i){
      const {select,track}=presetFields[i];if(!select.isConnected){presetFields.splice(i,1);continue;}
-     // Rebuild on catalog identity/name/order changes, not only on count: a
+     // Rebuild on catalog identity/name/order/group changes, not only on count: a
      // renamed user preset keeps its id-based value but must refresh its label.
-     const catalogKey=catalog.map(p=>[presetValue(p),String(p?.name??''),String(p?.order??'')].join('\u0000')).join('\u0001');
-     if(select.dataset.catalogKey!==catalogKey){select.dataset.catalogKey=catalogKey;while(select.options.length>1)select.remove(1);for(const p of catalog){const option=document.createElement('option');option.value=presetValue(p);option.textContent='[CHAIN] '+p.name;if(p.id)option.title='User chain preset: order only, keep effect settings';select.append(option);}}
+     const catalogKey=catalog.map(p=>[presetValue(p),String(p?.name??''),String(p?.order??''),String(p?.group??'')].join('\u0000')).join('\u0001');
+     if(select.dataset.catalogKey!==catalogKey){
+      select.dataset.catalogKey=catalogKey;while(select.options.length>1)select.remove(1);
+      const groups=new Map();
+      for(const p of catalog){
+       const option=document.createElement('option');option.value=presetValue(p);option.textContent='[CHAIN] '+p.name;
+       if(p.id)option.title='User chain preset: order only, keep effect settings';
+       if(p.group){
+        let group=groups.get(p.group);
+        if(!group){group=document.createElement('optgroup');group.label=p.group;groups.set(p.group,group);select.append(group);}
+        group.append(option);
+       }else select.append(option);
+      }
+     }
      const order=snapshot.tracks[track].signalChain;const match=catalog.find(p=>p.order===order);
      const choice=intent.get(track,snapshot);select.value=choice?choice.preset:(match?presetValue(match):'');
      select.disabled=!snapshot.audioReady;
@@ -239,7 +258,7 @@
   catalog(snapshot){
    const entries=Array.isArray(snapshot?.fullPresets)?snapshot.fullPresets:[];
    return entries.map(entry=>{const name=String(entry?.name??'');const available=!!entry?.available;
-    return {value:name,label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',disabled:!available,
+    return {value:name,group:String(entry?.group??''),label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',disabled:!available,
      title:available?'Load Complete Loop FX Preset':String(entry?.reason||'Unavailable in this native build'),
      reason:String(entry?.reason||'')};}).filter(entry=>entry.value);
   }
@@ -252,7 +271,7 @@
   // the options instead of retaining stale text. option/begin still map afresh:
   // a gesture always validates the catalog it is being admitted against.
   catalogKey(catalog){
-   return JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason,entry.label,entry.title]));
+   return JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason,entry.label,entry.title,entry.group||'']));
   }
   catalogView(snapshot){
    const catalog=this.catalog(snapshot);
@@ -489,8 +508,16 @@
    const {catalog,key}=view;
    if(!row.interacting&&row.catalogKey!==key){
     const previous=row.control.value;while(row.control.options.length>1)row.control.remove(1);
-    for(const entry of catalog){const option=document.createElement('option');option.value=entry.value;option.textContent=entry.label;
-     option.disabled=entry.disabled;option.title=entry.title;row.control.append(option);}
+    const groups=new Map();
+    for(const entry of catalog){
+     const option=document.createElement('option');option.value=entry.value;option.textContent=entry.label;
+     option.disabled=entry.disabled;option.title=entry.title;
+     if(entry.group){
+      let group=groups.get(entry.group);
+      if(!group){group=document.createElement('optgroup');group.label=entry.group;groups.set(entry.group,group);row.control.append(group);}
+      group.append(option);
+     }else row.control.append(option);
+    }
     row.catalogKey=key;row.control.value=previous;
    }
    const state=model.classify(row.track,snapshot);

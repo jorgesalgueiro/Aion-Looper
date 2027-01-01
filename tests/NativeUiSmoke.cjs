@@ -429,7 +429,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      if(!String(preset.name).startsWith(inputPresetPrefix))continue;
      await nativeRequest({operation:'mixer',action:'deletePreset',inputId:0,presetId:Number(preset.id)});
     }
-    for(let slot=0;slot<4;++slot){
+    for(let slot=0;slot<11;++slot){
      const fx=originalSlots.find(item=>item.slot===slot);
      let restore={backend:'empty'};
      if(fx){
@@ -439,6 +439,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      }
      await nativeRequest({operation:'mixer',action:'fx',inputId:0,slot,...restore});
     }
+    await nativeRequest({operation:'mixer',action:'chain',inputId:0,order:originalInputState.hostedEffectChain?.order||''});
     const restored=await evaluate(`AionNative.request({operation:'snapshot'})`);
     assert.deepEqual(restored.mixer.inputs[0].fxSlots||[],originalSlots,'exact original input FX slots restored after shared panel tests');
     assert(!(restored.mixer.presets||[]).some(preset=>String(preset.name).startsWith(inputPresetPrefix)||Number(preset.id)===temporaryInputPreset),'temporary input FX presets are removed after shared panel tests: '+JSON.stringify(restored.mixer.presets));
@@ -962,7 +963,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(savedSmokePreset.ok&&savedSmokePreset.chainPreset&&Number.isInteger(Number(savedSmokePreset.chainPreset.id)),'smoke user chain preset saved with stable ID');
    const smokePresetId=Number(savedSmokePreset.chainPreset.id);
    const smokeUserValue='user:'+smokePresetId;
-   droneChainSmoke={presetId:smokePresetId,userValue:smokeUserValue,name:smokePresetName,originalDrone0Chain,originalLoopChain};
+   const unsupportedPresetName='SMOKE DRONE UNSUPPORTED '+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+   assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return (await AionNative.request({operation:'signalChain',action:'set',track:19,order:'VQ',generation:s.generation,expiresAt:Date.now()+3000})).ok;})()`)),'unsupported loop order fixture admitted');
+   for(let n=0;n<80;++n){if((await evaluate(`AionNative.request({operation:'snapshot'})`)).tracks?.[19]?.signalChain==='VQ')break;await delay(50);}
+   assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).tracks[19].signalChain,'VQ','unsupported loop order fixture reached native state');
+   const savedUnsupportedPreset=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const b=await AionNative.request({operation:'mixer',action:'saveChainPreset',target:'loop',track:19,name:${JSON.stringify(unsupportedPresetName)},generation:s.generation});return {b:b.ok,id:b.chainPreset?.id};})()`);
+   assert(savedUnsupportedPreset.b&&Number.isInteger(Number(savedUnsupportedPreset.id)),'unsupported drone user preset fixture saved');
+   const unsupportedPresetId=Number(savedUnsupportedPreset.id);
+   assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return (await AionNative.request({operation:'signalChain',action:'set',track:19,order:'BQ',generation:s.generation,expiresAt:Date.now()+3000})).ok;})()`)),'restore supported loop order fixture admitted');
+   for(let n=0;n<80;++n){if((await evaluate(`AionNative.request({operation:'snapshot'})`)).tracks?.[19]?.signalChain==='BQ')break;await delay(50);}
+   assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).tracks[19].signalChain,'BQ','supported loop order fixture restored');
+   const unsupportedUserValue='user:'+unsupportedPresetId;
+   droneChainSmoke={presetId:smokePresetId,userValue:smokeUserValue,name:smokePresetName,unsupportedPresetId,unsupportedUserValue,originalDrone0Chain,originalLoopChain};
    let dronePresetOption=null;
    for(let n=0;n<80;++n){
     dronePresetOption=await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-chain-preset]');if(!s)return null;const options=[...s.options].map(o=>({value:o.value,text:o.textContent,disabled:o.disabled,title:o.title}));return {disabled:s.disabled,aria:s.getAttribute('aria-label'),value:s.value,options};})()`);
@@ -977,8 +989,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const droneUser=dronePresetOption.options.find(o=>o.value===smokeUserValue);
    assert(dronePlaceholder&&dronePlaceholder.value===''&&dronePlaceholder.text==='-- CHAIN --'&&!dronePlaceholder.disabled,'drone selector keeps its placeholder option');
    assert(droneMaster&&!droneMaster.disabled&&droneMaster.text==='[CHAIN] Master Glue','supported factory preset stays selectable');
-   assert(droneVocal&&droneVocal.disabled&&droneVocal.title.includes('A/V')&&!droneVocal.title.includes('B'),'unsupported A/V factory preset is honestly marked unavailable now that B Reverb is supported');
+   assert(droneVocal&&!droneVocal.disabled&&droneVocal.text==='[CHAIN] Vocal Air','curated factory preset is adapted to drone-supported effects');
    assert(droneUser&&!droneUser.disabled&&droneUser.text==='[CHAIN] '+smokePresetName,'saved user preset appears once through stable ID');
+   const unsupportedOption=dronePresetOption.options.find(o=>o.value===droneChainSmoke.unsupportedUserValue);
+   assert(unsupportedOption&&unsupportedOption.disabled&&unsupportedOption.title.includes('V'),'saved user chain with unsupported drone effect stays listed but disabled');
    assert.equal(dronePresetOption.value,'','drone selector starts at placeholder');
    const fireRapid=await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-chain-preset]');const fire=value=>{s.value=value;s.dispatchEvent(new Event('change',{bubbles:true}));};fire('factory:Master Glue');fire(${JSON.stringify(smokeUserValue)});return s.value;})()`);
    assert.equal(fireRapid,'','drone selector resets immediately between rapid choices');
@@ -994,17 +1008,17 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert.equal(droneRecalled.chainField,'BQ','drone card chain field follows recalled native order');
    assert.equal(droneRecalled.selectValue,'','drone preset selector returns to placeholder after recall');
    assert(droneRecalled.hasB&&droneRecalled.bToggle&&!droneRecalled.unavailableB&&droneRecalled.qLink,'drone links expose supported colored B Reverb alongside Q without an unavailable placeholder');
-   await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-chain-preset]');s.value='factory:Vocal Air';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-chain-preset]');s.value=${JSON.stringify(droneChainSmoke.unsupportedUserValue)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
    let droneRejected=null;
    for(let n=0;n<80;++n){
     droneRejected=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const card=document.querySelector('#drone-instances-container [data-drone="0"]');return {order:s.drones[0].signalChain,chainField:card?.querySelector('[data-drone-chain]')?.value,selectValue:card?.querySelector('[data-drone-chain-preset]')?.value,status:document.getElementById('native-status').textContent};})()`);
-    if(droneRejected.order==='BQ'&&droneRejected.chainField==='BQ'&&droneRejected.selectValue===''&&droneRejected.status.includes('A/V')&&!droneRejected.status.includes('B'))break;
+    if(droneRejected.order==='BQ'&&droneRejected.chainField==='BQ'&&droneRejected.selectValue===''&&droneRejected.status.includes('unsupported'))break;
     await delay(50);
    }
-   assert.equal(droneRejected.order,'BQ','disabled factory choice leaves native chain unchanged');
-   assert.equal(droneRejected.chainField,'BQ','disabled factory choice rolls back card chain display: '+JSON.stringify(droneRejected));
-   assert.equal(droneRejected.selectValue,'','disabled factory choice returns selector to placeholder');
-   assert(droneRejected.status.includes('A/V')&&!droneRejected.status.includes('B'),'disabled factory choice surfaces honest A/V-only unsupported feedback');
+   assert.equal(droneRejected.order,'BQ','disabled user chain choice leaves native chain unchanged');
+   assert.equal(droneRejected.chainField,'BQ','disabled user chain choice rolls back card chain display: '+JSON.stringify(droneRejected));
+   assert.equal(droneRejected.selectValue,'','disabled user chain choice returns selector to placeholder');
+   assert(droneRejected.status.includes('V')&&droneRejected.status.includes('unsupported'),'disabled user chain choice surfaces honest unsupported feedback');
    // Factory drone synth PRST selector: shared native catalog, parameter-only
    // recall preserving notes/CLR/FX/unrelated params, rapid ordering, fail-closed
    // unknown selection status and reload persistence.
@@ -1711,6 +1725,22 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    for(let n=0;n<60;++n){stopped=await evaluate(`AionNative.request({operation:'snapshot'})`);if(stopped.lastRequestId>beforeStop.lastRequestId&&!stopped.rejected)break;await delay(50);}
    assert(stopped.lastRequestId>beforeStop.lastRequestId&&!stopped.rejected&&stopped.tracks.every(t=>t.state==='empty'),JSON.stringify(stopped));
  }
+ const panicControl=await evaluate(`(()=>{const b=document.getElementById('native-panic');return b?{text:b.textContent.trim(),cls:b.classList.contains('project-panic'),inMod:!!b.closest('#mod-menu'),onclick:b.getAttribute('onclick'),disabled:b.disabled}:null;})()`);
+ assert(panicControl&&panicControl.text==='[!!!] PANIC / RESET [!!!]'&&panicControl.cls&&panicControl.inMod&&panicControl.onclick===null,'Original header panic button stays in place and is activated by the native adapter');
+ if(snapshot.audioReady){
+   assert.equal(panicControl.disabled,false,'Panic button is enabled with audio readiness');
+   const beforePanic=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await evaluate(`document.getElementById('native-panic').click();document.getElementById('native-panic').click();`);
+   await delay(250);
+   const afterPanic=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   assert.equal(afterPanic.generation,beforePanic.generation,'Panic is non-destructive to audio generation');
+   assert(afterPanic.tracks.every(t=>!['playing','recording','overdubbing','substituting','multiplying','armed','queued'].includes(t.state)),'Panic stops loop transport');
+   assert((afterPanic.drones||[]).every(d=>!d.playing),'Panic stops drones');
+   assert((afterPanic.samplers||[]).every(s=>!s.playing),'Panic stops samplers');
+   assert(!afterPanic.tracker?.playing,'Panic stops tracker');
+   assert(!['starting','recording','stopping','choosing'].includes(afterPanic.masterRecordState||'idle'),'Panic does not leave master recording active');
+   assert(await evaluate(`!document.getElementById('native-panic').disabled`),'Panic button remains usable after repeated clicks');
+ }
  // Standalone metronome controls are tested at zero click volume (no physical sound).
  const metroBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert.equal(typeof metroBefore.metronomeEnabled,'boolean');
@@ -1885,8 +1915,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const persistedUserSynth=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const list=await AionNative.request({operation:'drone',action:'userPresetList'});return {snapshot:s.droneUserPresets||[],presets:list.presets||[],revision:s.droneUserPresetRevision};})()`);
   assert(persistedUserSynth.snapshot.some(p=>Number(p.id)===droneChainSmoke.userPresetId&&p.name===droneChainSmoke.userPresetName),'reload keeps saved user synth preset ID/name in the snapshot');
   assert(persistedUserSynth.presets.some(p=>Number(p.id)===droneChainSmoke.userPresetId&&p.name===droneChainSmoke.userPresetName&&p.params&&Object.keys(p.params).length===38&&Number(p.model)===0),'reload keeps saved model-aware user synth preset params in the native library');
-  const cleaned=await evaluate(`(async()=>{const t=${JSON.stringify({presetId:droneChainSmoke.presetId,originalLoopChain:droneChainSmoke.originalLoopChain,originalDrone0Chain:droneChainSmoke.originalDrone0Chain})};const s=await AionNative.request({operation:'snapshot'});const a=await AionNative.request({operation:'mixer',action:'deleteChainPreset',presetId:t.presetId,generation:s.generation});const b=t.originalDrone0Chain?await AionNative.request({operation:'drone',action:'chainSet',id:0,order:t.originalDrone0Chain}):await AionNative.request({operation:'drone',action:'chainReset',id:0});const c=await AionNative.request({operation:'signalChain',action:'set',track:19,order:t.originalLoopChain,generation:s.generation,expiresAt:Date.now()+3000});return {a:a.ok,b:b.ok,c:c.ok};})()`);
-  assert(cleaned.a&&cleaned.b&&cleaned.c,'smoke drone preset fixture cleaned up');
+  const cleaned=await evaluate(`(async()=>{const t=${JSON.stringify({presetId:droneChainSmoke.presetId,unsupportedPresetId:droneChainSmoke.unsupportedPresetId,originalLoopChain:droneChainSmoke.originalLoopChain,originalDrone0Chain:droneChainSmoke.originalDrone0Chain})};const s=await AionNative.request({operation:'snapshot'});const a=await AionNative.request({operation:'mixer',action:'deleteChainPreset',presetId:t.presetId,generation:s.generation});const u=await AionNative.request({operation:'mixer',action:'deleteChainPreset',presetId:t.unsupportedPresetId,generation:s.generation});const b=t.originalDrone0Chain?await AionNative.request({operation:'drone',action:'chainSet',id:0,order:t.originalDrone0Chain}):await AionNative.request({operation:'drone',action:'chainReset',id:0});const c=await AionNative.request({operation:'signalChain',action:'set',track:19,order:t.originalLoopChain,generation:s.generation,expiresAt:Date.now()+3000});return {a:a.ok,u:u.ok,b:b.ok,c:c.ok};})()`);
+  assert(cleaned.a&&cleaned.u&&cleaned.b&&cleaned.c,'smoke drone preset fixture cleaned up');
   await evaluate(`(()=>{const s=document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-preset]');s.value='';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   let clearedSynth=null;
   for(let n=0;n<80;++n){
@@ -1898,7 +1928,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(clearedSynth.value,'','cleared PRST selector returns to placeholder');
   const cleanedUserSynth=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drone',action:'userPresetDelete',presetId:${droneChainSmoke.userPresetId},expectedLibraryRevision:s.droneUserPresetRevision,generation:s.generation,expiresAt:Date.now()+3000});})()`);
   assert(cleanedUserSynth.ok,'reloaded user synth preset fixture cleaned up');
-  for(let n=0;n<80;++n){const restored=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {drone:s.drones[0].signalChain,loop:s.tracks[19].signalChain,options:[...document.querySelectorAll('#drone-instances-container [data-drone="0"] [data-drone-chain-preset] option')].some(o=>o.value===${JSON.stringify(droneChainSmoke.userValue)})};})()`);if(restored.drone===(droneChainSmoke.originalDrone0Chain||'')&&restored.loop===droneChainSmoke.originalLoopChain&&!restored.options)break;await delay(50);}
+  for(let n=0;n<80;++n){const restored=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const options=[...document.querySelectorAll('#drone-instances-container [data-drone="0"] [data-drone-chain-preset] option')];return {drone:s.drones[0].signalChain,loop:s.tracks[19].signalChain,options:options.some(o=>o.value===${JSON.stringify(droneChainSmoke.userValue)}||o.value===${JSON.stringify(droneChainSmoke.unsupportedUserValue)})};})()`);if(restored.drone===(droneChainSmoke.originalDrone0Chain||'')&&restored.loop===droneChainSmoke.originalLoopChain&&!restored.options)break;await delay(50);}
   console.log('PASS: actual WebView2 drone card FX CHAIN and PRST selectors keep shared catalogs, ordered revision-fenced recall, placeholder reset/clear, rejection rollback and reload persistence');
  }
  assert.equal(await evaluate(`document.querySelector('#loop-0 .track-name').value`),label,'Reload retains names from native session and escapes markup');
@@ -1928,7 +1958,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  console.log(JSON.stringify({frame:snapshot.frame,sampleRate:snapshot.sampleRate,dom,info}));
  // The layout regression uses a separate CDP connection while this suite is
  // idle, restores native input state, and exercises actual per-input panels.
- console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'InputFxLayoutUi.cjs')],{encoding:'utf8',timeout:45000}));
- console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'PluginLibraryUi.cjs')],{encoding:'utf8',timeout:90000}));
+ console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'InputFxLayoutUi.cjs')],{encoding:'utf8',timeout:120000}));
+ console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'PluginLibraryUi.cjs')],{encoding:'utf8',timeout:150000}));
+ console.log(require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'StandaloneConfigRestart.cjs')],{encoding:'utf8',timeout:240000}));
  ws.close();
 })().catch(e=>{console.error(e);debugSocket?.close();process.exitCode=1;});

@@ -200,6 +200,15 @@ struct MixerFixture {
         p->setPlayConfigDetails(2,2,48000,b);
         p->prepareToPlay(48000,b);
         pump(block,0,0);
+        // Existing mixer fixtures model an explicit empty chain. The fresh
+        // production default is separately exercised against a raw processor.
+        auto* clear=new juce::DynamicObject();
+        clear->setProperty("operation","mixer");clear->setProperty("action","chain");
+        clear->setProperty("inputId",0);clear->setProperty("order","");
+        clear->setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        const auto cleared=p->request({juce::var(clear)});
+        masterCheck(static_cast<bool>(cleared.getProperty("ok",{})),"fixture clear input FX chain");
+        pump(block,0,0);
     }
     ~MixerFixture(){
         p.reset();

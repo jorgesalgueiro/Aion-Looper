@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "plugin/Processor.h"
 #include "core/FullPresetCatalog.h"
+#include "core/MusicalPresetCatalog.h"
 #include <cmath>
 #include <charconv>
 #include <cstdlib>
@@ -40,6 +41,12 @@ juce::var AionProcessor::buildFullPresetCatalogArray(const aion::FullPresetAvail
   o->setProperty("available",entry.status==aion::FullPresetStatus::ready);
   o->setProperty("status",entry.status==aion::FullPresetStatus::ready?"ready":entry.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");
   o->setProperty("reason",juce::String::fromUTF8(entry.reason.data(),static_cast<int>(entry.reason.size())));
+  const auto group=aion::fullPresetGroup(entry.record->name);
+  o->setProperty("group",juce::String::fromUTF8(group.data(),static_cast<int>(group.size())));
+  const auto order=aion::isMusicalPreset(entry.record->name)
+   ?aion::musicalPresetOrder(entry.record->name,aion::MusicalPresetTarget::loop).text()
+   :entry.record->chain;
+  o->setProperty("order",juce::String::fromUTF8(order.data(),static_cast<int>(order.size())));
   full.add(juce::var(o));
  }
  return juce::var(full);

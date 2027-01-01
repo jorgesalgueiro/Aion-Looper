@@ -8,9 +8,11 @@
     const catalog=Object.freeze([
         {key:'eq',backend:'native:eq',letter:'Q',name:'EQ',panel:'AionEqualizerPanel',toggle:'eQ',color:'#4fd'},
         {key:'compressor',backend:'native:compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel',toggle:'Comp',color:'lightgreen'},
-        {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel',toggle:'Dlay',color:'green'},
+        {key:'arpDelay',backend:'native:arpDelay',letter:'A',name:'Arp Delay',panel:'AionArpPanel',toggle:'Arpd',color:'#e0f'},
         {key:'drive',backend:'native:drive',letter:'T',name:'Distortion',panel:'AionDrivePanel',toggle:'disTr',color:'yellow'},
         {key:'fuzz',backend:'native:fuzz',letter:'F',name:'Fuzz',panel:'AionDrivePanel',toggle:'Fuzz',color:'orange'},
+        {key:'overdrive',backend:'native:overdrive',letter:'O',name:'Overdrive',panel:'AionDrivePanel',panelKey:'drive',toggle:'Odrv',color:'red'},
+        {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel',toggle:'Dlay',color:'green'},
         {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel',toggle:'revB',color:'lightblue'},
         {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'},
         {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ',panel:'AionZigZPanel',toggle:'zigZ',color:'#ff00ff'},
@@ -111,6 +113,9 @@
         chainPresetCatalog(snapshot,options={}){
             const index=options.index,plural=options.plural||'tracks';
             const entries=[],seen=new Set();
+            const target=options.target;
+            const curated=target&&snapshot?.presetCatalog?.chain?.[target];
+            const source=Array.isArray(snapshot?.chainPresets)?snapshot.chainPresets:[];
             const canonical=order=>{
                 const text=String(order??'').toUpperCase();
                 if(!text||text.length>16)return false;
@@ -119,7 +124,18 @@
             };
             const unsupportedOf=order=>[...new Set([...String(order??'').toUpperCase()].filter(letter=>
                 knownChainCodes.includes(letter)&&!index.has(letter)))];
-            const source=Array.isArray(snapshot?.chainPresets)?snapshot.chainPresets:[];
+            if(Array.isArray(curated)){
+                for(const preset of curated){
+                    if(!preset||typeof preset.name!=='string'||!preset.name)continue;
+                    const order=String(preset.order??'').toUpperCase();
+                    const canonicalOrder=canonical(order),unsupported=unsupportedOf(order);
+                    const reason=!canonicalOrder?'unsupported chain order'
+                        :(unsupported.length?`unsupported effects ${unsupported.join('/')}`:'');
+                    entries.push({kind:'factory',curated:true,value:'factory:'+preset.name,name:preset.name,order,group:String(preset.group??''),
+                        label:'[CHAIN] '+preset.name,disabled:!!reason,
+                        title:reason?`Unavailable on ${plural}: ${reason}`:`Chain order only: ${order}; keep current effect settings`});
+                }
+            }else{
             for(const preset of source){
                 if(!preset||preset.kind==='user'||preset.id!=null)continue;
                 const name=String(preset.name??''),order=String(preset.order??'').toUpperCase();
@@ -130,6 +146,7 @@
                 entries.push({kind:'factory',value:'factory:'+name,name,order,label:'[CHAIN] '+name,
                     disabled:!!reason,
                     title:reason?`Unavailable on ${plural}: ${reason}`:`Chain order only: ${order}; keep current effect settings`});
+            }
             }
             const userSources=[];
             if(Array.isArray(snapshot?.mixer?.chainPresets))userSources.push(...snapshot.mixer.chainPresets);
@@ -157,7 +174,7 @@
                 const name=String(entry?.name??'');
                 if(!name)continue;
                 const available=!!entry?.available;
-                entries.push({value:name,
+                entries.push({value:name,group:String(entry?.group??''),
                     label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',
                     disabled:!available,
                     title:available?'Load Complete Sampler FX Preset'
@@ -166,17 +183,22 @@
             return entries;
         },
         syncOptions(select,entries,placeholder){
-            const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title||'',!!entry.disabled]));
+            const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title||'',!!entry.disabled,entry.group||'']));
             if(select.dataset.catalogKey===key)return false;
             select.dataset.catalogKey=key;
             const placeholderOption=document.createElement('option');
             placeholderOption.value='';placeholderOption.textContent=placeholder;
             select.replaceChildren(placeholderOption);
+            const groups=new Map();
             for(const entry of entries){
                 const option=document.createElement('option');
                 option.value=entry.value;option.textContent=entry.label;
                 option.title=entry.title||'';option.disabled=!!entry.disabled;
-                select.append(option);
+                if(entry.group){
+                    let group=groups.get(entry.group);
+                    if(!group){group=document.createElement('optgroup');group.label=entry.group;groups.set(entry.group,group);select.append(group);}
+                    group.append(option);
+                }else select.append(option);
             }
             return true;
         },
@@ -637,13 +659,13 @@
                     }
                 }
             };
-            const chainPresetCatalog=snap=>trackFx.chainPresetCatalog(snap===undefined?snapshot():snap,{index,plural});
+            const chainPresetCatalog=snap=>trackFx.chainPresetCatalog(snap===undefined?snapshot():snap,{index,plural,target:kind});
             const applyChainPreset=(id,value)=>{
                 const choice=chainPresetCatalog().find(entry=>entry.value===value);
                 if(!choice){const error=`Unknown ${kind} chain preset`;if(typeof notify==='function')notify(error);return Promise.resolve({ok:false,error});}
                 if(choice.disabled){if(typeof notify==='function')notify(choice.title);return Promise.resolve({ok:false,error:choice.title});}
                 const fields=choice.kind==='factory'
-                    ?{action:'chainPreset',preset:choice.name}
+                    ?{action:'chainPreset',preset:choice.name,...(choice.curated?{curated:true}:{})}
                     :{action:'chainPresetById',presetId:choice.id};
                 return request(id,fields,null,`${noun} chain preset rejected`);
             };

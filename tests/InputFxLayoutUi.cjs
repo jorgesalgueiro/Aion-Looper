@@ -24,9 +24,91 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await wait(`!!document.getElementById('native-input-fx-chain')&&!!document.getElementById('native-input-fx-panels')&&!!document.getElementById('native-fx-tab-input-0')`,'shared input FX mounted');
   await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[0]?.click();document.getElementById('native-fx-tab-input-0')?.click();})()`);
   await wait(`document.getElementById('native-fx-tab-input-0')?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height>0`,'input FX scope selected');
+  // Fresh default layout renders all eleven QCATFODBKZG input placements,
+  // including the native Arp Delay (A) and Overdrive (O) regular panels, with
+  // unique per-placement IDs and live snapshot synchronization.
+  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===11&&document.getElementById('native-input-fx-chain').value==='QCATFODBKZG'`,'eleven default input FX placements rendered');
+  await wait(`document.querySelector('#native-input-0-fx-2-native-arp-enabled')?.disabled===false&&document.querySelector('#native-input-0-fx-3-native-distortion-enabled')?.disabled===false&&document.querySelector('#native-input-0-fx-4-native-fuzz-enabled')?.disabled===false&&document.querySelector('#native-input-0-fx-5-native-overdrive-enabled')?.disabled===false&&document.querySelectorAll('#native-input-0-fx-5-native-overdrive-controls .slider-container').length===4`,'default Arp Delay and drive-family panels ready');
+  const defaultLayout=await evaluate(`(()=>{
+   const panels=[...document.querySelectorAll('#native-input-fx-panels .input-fx-placement')];
+   const ids=[...document.querySelectorAll('#native-input-fx-panels [id]')].map(e=>e.id);
+   const prefixed=panels.every(w=>{const slot=w.dataset.inputSlot;return [...w.querySelectorAll('[id]')].every(e=>e.id.startsWith('native-input-0-fx-'+slot+'-'));});
+   return {
+    chain:document.getElementById('native-input-fx-chain').value,
+    links:[...document.querySelectorAll('#native-input-fx-links .effect-link')].map(link=>({letter:link.dataset.letter,backend:link.dataset.backend,text:link.textContent,slot:link.dataset.slot})),
+    placements:panels.map(w=>({slot:Number(w.dataset.inputSlot),backend:w.dataset.backend,effect:w.dataset.effect,key:w.querySelector('.retro-module')?.dataset.effectKey,scope:w.querySelector('.retro-module')?.dataset.fxScope,inputSlot:w.querySelector('.retro-module')?.dataset.inputSlot,driveKind:w.querySelector('.retro-module')?.dataset.driveKind||'',visible:w.getBoundingClientRect().height>0,status:w.querySelector('.input-fx-placement-state')?.textContent})),
+    ids,unique:new Set(ids).size===ids.length,prefixed,
+    arp:{enabled:!!document.querySelector('#native-input-0-fx-2-native-arp-enabled'),preset:!!document.querySelector('#native-input-0-fx-2-sel_arpDelay'),voicing:!!document.querySelector('#native-input-0-fx-2-native-arp-voicing'),sync:!!document.querySelector('#native-input-0-fx-2-arpDelaySync'),stay:!!document.querySelector('#native-input-0-fx-2-arpDelayStay'),time:!!document.querySelector('#native-input-0-fx-2-arpDelayTime'),controls:document.querySelectorAll('#native-input-0-fx-2-native-arp-controls .slider-container').length},
+    overdrive:{enabled:!!document.querySelector('#native-input-0-fx-5-native-overdrive-enabled'),preset:!!document.querySelector('#native-input-0-fx-5-sel_overdrive'),drive:!!document.querySelector('#native-input-0-fx-5-overdriveDrive'),tone:!!document.querySelector('#native-input-0-fx-5-overdriveTone'),volume:!!document.querySelector('#native-input-0-fx-5-overdriveVolume'),mix:!!document.querySelector('#native-input-0-fx-5-overdriveMix'),controls:document.querySelectorAll('#native-input-0-fx-5-native-overdrive-controls .slider-container').length}
+   };
+  })()`);
+  assert.equal(defaultLayout.chain,'QCATFODBKZG','fresh default input FX chain field');
+  assert.deepEqual(defaultLayout.placements.map(p=>p.backend),['native:eq','native:compressor','native:arpDelay','native:drive','native:fuzz','native:overdrive','native:delay','native:reverb','native:dusk','native:zigZ','native:griz'],'fresh default input placements follow QCATFODBKZG backends');
+  assert.deepEqual(defaultLayout.placements.map(p=>p.effect),['eq','compressor','arpDelay','drive','fuzz','overdrive','delay','reverb','dusk','zigZ','griz'],'fresh default input placements use expected shared panels');
+  assert.deepEqual(defaultLayout.placements.map(p=>p.slot),[...Array(11).keys()],'fresh default input placements have unique slots zero through ten');
+  assert(defaultLayout.placements.every((p,i)=>p.scope==='input'&&p.inputSlot===String(i)&&p.visible&&p.status==='BYPASSED'),'all eleven default input panels are visible bypassed input scopes: '+JSON.stringify(defaultLayout.placements));
+  assert.deepEqual(defaultLayout.links.map(link=>link.letter),['Q','C','A','T','F','O','D','B','K','Z','G'],'fresh default input strip links follow QCATFODBKZG');
+  assert.deepEqual(defaultLayout.links.map(link=>link.backend),['native:eq','native:compressor','native:arpDelay','native:drive','native:fuzz','native:overdrive','native:delay','native:reverb','native:dusk','native:zigZ','native:griz'],'fresh default input strip links map every backend');
+  assert(defaultLayout.ids.length>0&&defaultLayout.unique&&defaultLayout.prefixed,'default eleven input placements have unique per-slot IDs: '+JSON.stringify({count:defaultLayout.ids.length,unique:defaultLayout.unique,prefixed:defaultLayout.prefixed}));
+  assert(defaultLayout.arp.enabled&&defaultLayout.arp.preset&&defaultLayout.arp.voicing&&defaultLayout.arp.sync&&defaultLayout.arp.stay&&defaultLayout.arp.time&&defaultLayout.arp.controls===9,'default input Arp Delay panel renders its regular controls: '+JSON.stringify(defaultLayout.arp));
+  assert(defaultLayout.overdrive.enabled&&defaultLayout.overdrive.preset&&defaultLayout.overdrive.drive&&defaultLayout.overdrive.tone&&defaultLayout.overdrive.volume&&defaultLayout.overdrive.mix&&defaultLayout.overdrive.controls===4,'default input Overdrive panel renders its regular controls: '+JSON.stringify(defaultLayout.overdrive));
+  assert(defaultLayout.placements[5].driveKind==='overdrive'&&defaultLayout.placements[5].key==='overdrive','default input Overdrive panel uses the overdrive drive kind');
+  // Edit every remaining default placement through its regular panel control
+  // and verify both DOM and native snapshot synchronization before restoring.
+  const defaultEdits=[
+   {slot:0,backend:'native:eq',selector:'#native-input-0-fx-0-eqP1Gain',key:'p1Gain',value:'4.5',restore:'0'},
+   {slot:1,backend:'native:compressor',selector:'#native-input-0-fx-1-compressorRatio',key:'ratio',value:'6',restore:'4'},
+   {slot:3,backend:'native:drive',selector:'#native-input-0-fx-3-distortionAmount',key:'amount',value:'63',restore:'40'},
+   {slot:4,backend:'native:fuzz',selector:'#native-input-0-fx-4-fuzzGain',key:'gain',value:'31',restore:'45'},
+   {slot:6,backend:'native:delay',selector:'#native-input-0-fx-6-delayRepetitions',key:'repetitions',value:'6',restore:'4'},
+   {slot:7,backend:'native:reverb',selector:'#native-input-0-fx-7-reverbMix',key:'mix',value:'0.35',restore:'0.15'},
+   {slot:8,backend:'native:dusk',selector:'#native-input-0-fx-8-duskTime',key:'time',value:'1800',restore:'1500'},
+   {slot:9,backend:'native:zigZ',selector:'#native-input-0-fx-9-zigZRate',key:'rate',value:'8',restore:'4'},
+   {slot:10,backend:'native:griz',selector:'#native-input-0-fx-10-grizRate',key:'rate',value:'6',restore:'4'}
+  ];
+  for(const item of defaultEdits){
+   const snapshotCondition=(target)=>`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(entry=>entry.slot===${item.slot});if(!fx||fx.backend!==${JSON.stringify(item.backend)}||Math.abs(Number(fx.parameters?.[${JSON.stringify(item.key)}])-${target})>1e-6)return false;const control=document.querySelector(${JSON.stringify(item.selector)});return !!control&&Math.abs(Number(control.value)-${target})<1e-6;})()`;
+   await edit(item.selector,item.value,'input');
+   await wait(snapshotCondition(item.value),'default placement '+item.slot+' edit syncs snapshot');
+   await edit(item.selector,item.restore,'input');
+   await wait(snapshotCondition(item.restore),'default placement '+item.slot+' restore syncs snapshot');
+  }
+  const restoredDefault=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  assert.deepEqual(restoredDefault.mixer.inputs[0].fxSlots.map(fx=>fx.slot),[...Array(11).keys()],'restored default input placements keep all eleven slots');
+  // Edit the real default Arp Delay placement (enable, time, voicing) and
+  // observe both panel/strip/snapshot synchronization; then restore defaults.
+  await evaluate(`(()=>{const e=document.querySelector('#native-input-0-fx-2-native-arp-enabled');if(!e.checked){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2);return fx?.backend==='native:arpDelay'&&fx.enabled===true&&document.querySelector('#native-input-0-fx-2-native-arp-enabled')?.checked===true&&document.querySelector('#native-input-fx-links input[data-slot="2"]')?.checked===true&&document.querySelector('#native-input-0-fx-2-state')?.textContent==='ACTIVE';})()`,'default Arp Delay enabled from panel syncs snapshot and strip');
+  await edit('#native-input-0-fx-2-arpDelayTime','0.75','input');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2);return fx?.backend==='native:arpDelay'&&Math.abs(Number(fx.parameters?.time)-0.75)<1e-6&&Math.abs(Number(document.querySelector('#native-input-0-fx-2-arpDelayTime')?.value)-0.75)<1e-6;})()`,'default Arp Delay time edit syncs snapshot');
+  await edit('#native-input-0-fx-2-native-arp-voicing','loose');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2);return fx?.backend==='native:arpDelay'&&fx.voicing==='loose'&&document.querySelector('#native-input-0-fx-2-native-arp-voicing')?.value==='loose';})()`,'default Arp Delay voicing edit syncs snapshot');
+  // Edit the real default Overdrive placement (enable, drive, tone) and restore.
+  await evaluate(`(()=>{const e=document.querySelector('#native-input-0-fx-5-native-overdrive-enabled');if(!e.checked){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===5);return fx?.backend==='native:overdrive'&&fx.enabled===true&&document.querySelector('#native-input-0-fx-5-native-overdrive-enabled')?.checked===true&&document.querySelector('#native-input-fx-links input[data-slot="5"]')?.checked===true&&document.querySelector('#native-input-0-fx-5-state')?.textContent==='ACTIVE';})()`,'default Overdrive enabled from panel syncs snapshot and strip');
+  await edit('#native-input-0-fx-5-overdriveDrive','18','input');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===5);return fx?.backend==='native:overdrive'&&Math.abs(Number(fx.parameters?.drive)-18)<1e-6&&Math.abs(Number(document.querySelector('#native-input-0-fx-5-overdriveDrive')?.value)-18)<1e-6;})()`,'default Overdrive drive edit syncs snapshot');
+  await edit('#native-input-0-fx-5-overdriveTone','3200','input');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===5);const other=s.mixer.inputs[0].fxSlots.find(item=>item.slot===3);return fx?.backend==='native:overdrive'&&Math.abs(Number(fx.parameters?.tone)-3200)<1e-6&&document.querySelector('#native-input-0-fx-3-native-distortion-enabled')?.checked===false&&other?.enabled===false;})()`,'default Overdrive tone edit syncs snapshot without touching Distortion');
+  const editedDefault=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  assert.equal(editedDefault.mixer.inputs[0].fxSlots.find(item=>item.slot===5).parameters.tone,3200,'Overdrive tone edit persisted in native snapshot');
+  // Restore the default bypassed values before the existing chain-layout cases.
+  await evaluate(`(()=>{const e=document.querySelector('#native-input-0-fx-5-native-overdrive-enabled');if(e.checked){e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===5);return fx?.backend==='native:overdrive'&&fx.enabled===false;})()`,'Overdrive restored to bypassed');
+  await edit('#native-input-0-fx-5-overdriveDrive','8','input');
+  await edit('#native-input-0-fx-5-overdriveTone','6000','input');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===5);return fx?.backend==='native:overdrive'&&Math.abs(Number(fx.parameters?.drive)-8)<1e-6&&Math.abs(Number(fx.parameters?.tone)-6000)<1e-6;})()`,'Overdrive defaults restored');
+  await evaluate(`(()=>{const e=document.querySelector('#native-input-0-fx-2-native-arp-enabled');if(e.checked){e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2);return fx?.backend==='native:arpDelay'&&fx.enabled===false;})()`,'Arp Delay restored to bypassed');
+  await edit('#native-input-0-fx-2-native-arp-voicing','original');
+  await edit('#native-input-0-fx-2-arpDelayTime','0.4','input');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2);return fx?.backend==='native:arpDelay'&&fx.voicing==='original'&&Math.abs(Number(fx.parameters?.time)-0.4)<1e-6;})()`,'Arp Delay defaults restored');
   await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[4]?.click();document.getElementById('native-inputs-tab-btn')?.click();})()`);
   await wait(`document.getElementById('ws-inputs-plugins')?.classList.contains('active')&&document.getElementById('native-inputs-panel')?.classList.contains('active')&&document.getElementById('inputTracksContainer')?.getBoundingClientRect().height>0`,'Inputs workspace strip visible for focus interactions');
   original=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  assert.equal(original.mixer.inputs[0].fxSlots.length,11,'fresh input chain exposes all eleven real native placements');
+  assert.equal(original.hostedEffectChain.order,'QCATFODBKZG','fresh input chain reports QCATFODBKZG');
+  assert(original.mixer.inputs[0].fxSlots.every(fx=>fx.enabled===false),'fresh default input placements stay bypassed');
   const originalTrackFx=JSON.stringify(original.tracks.map(t=>({equalizer:t.equalizer,compressor:t.compressor,delay:t.delay,drives:t.drives,reverb:t.reverb,dusk:t.dusk})));
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
   await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'letter links');
@@ -74,7 +156,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.equal(await evaluate(`!!document.querySelector('#native-input-fx-links input[data-backend="native:compressor"]')`),false,'omitted compressor has no link or checkbox');
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
   await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'full chain before input placement checks');
-  await edit('#native-input-fx-chain','QCDTQ');
+  await edit('#native-input-fx-chain','QCDTQCDTQCDTQ');
   assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').value`),'QCDT','over-capacity input chain is rejected without truncating existing placements');
   assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),4,'rejected over-capacity chain keeps exactly its existing toggles');
   // Regular input controls target only their explicit input placement.
@@ -641,7 +723,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    if(bypassPreset)assert((await request({operation:'mixer',action:'deletePreset',inputId:0,presetId:bypassPreset})).ok,'temporary bypass preset cleanup');
    if(visibilityPreset)assert((await request({operation:'mixer',action:'deletePreset',inputId:0,presetId:visibilityPreset})).ok,'preset visibility fixture cleanup');
    if(original){
-    for(let slot=0;slot<4;slot++){
+    for(let slot=0;slot<11;slot++){
      const fx=original.mixer.inputs[0].fxSlots.find(fx=>fx.slot===slot);
      let restore={backend:'empty'};
      if(fx){
@@ -651,6 +733,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
      }
      assert((await request({operation:'mixer',action:'fx',inputId:0,slot,...restore})).ok,'original effect placement restored');
     }
+    assert((await request({operation:'mixer',action:'chain',inputId:0,order:original.hostedEffectChain?.order||''})).ok,'original input chain order restored');
     const restored=await evaluate(`AionNative.request({operation:'snapshot'})`);
     assert.deepEqual(restored.mixer.inputs[0].fxSlots,original.mixer.inputs[0].fxSlots,'exact original effect values, bypass and preset identities restored');
    }

@@ -69,7 +69,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFxSharedCatalog=window.AionEffectCatalog;
         const inputFxSharedLetters=inputFxSharedCatalog.map(effect=>effect.letter);
         const inputFxSharedHelp=inputFxSharedCatalog.map(effect=>`${effect.letter} (${effect.name})`).join(', ');
-        const inputFxSharedChainExample=inputFxSharedLetters.slice(0,4).join('');
+        const inputFxSharedChainExample=inputFxSharedLetters.join('');
         const inputFxPanel=document.createElement('div');
         inputFxPanel.id='native-input-fx-panel';
         inputFxPanel.className='retro-module';
@@ -93,7 +93,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 </div>
             </details>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from ${inputFxSharedHelp}; loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports the shared regular effects ${inputFxSharedHelp} in any order; Reverse stays loop-only and unsupported or over-capacity chains are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
@@ -143,7 +143,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
 <div id="native-inputs-panel" class="inputs-plugins-panel active" data-inputs-plugins-panel="inputs" role="tabpanel" aria-labelledby="native-inputs-tab-btn"></div>
 <div id="native-plugins-panel" class="inputs-plugins-panel" data-inputs-plugins-panel="plugins" role="tabpanel" aria-labelledby="native-plugins-tab-btn">
  <div class="plugin-scan-row">
-  <label>SCAN PATH <input id="native-plugin-scan-path" type="text" maxlength="1024" placeholder="Optional folder or plugin file (default VST3/LV2 locations)" aria-label="Optional plugin scan folder"></label>
+  <label>SCAN PATH <input id="native-plugin-scan-path" type="text" maxlength="1024" placeholder="Optional folder or plugin file (empty uses Config persisted folders or default VST3/LV2 locations)" aria-label="Optional plugin scan folder"></label>
   <button type="button" class="small" id="native-plugin-scan">SCAN</button>
  </div>
  <p id="native-plugins-status" role="status" aria-live="polite">Plugins ready. SCAN reads installed VST3/LV2 plugin metadata; OPEN loads an instrument as InputId 0 source or an effect into InputId 0 WET effects.</p>
@@ -193,6 +193,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const masterLabel=masterHeader?.textContent??'MASTER OUTPUT';
         // Capture original semantic selectors before stripping inline browser audio handlers.
         const stopAll=document.querySelector('#mod-menu [onclick="stopAll()"]'); stopAll.id='native-stop-all';
+        const panicButton=document.querySelector('#mod-menu [onclick="panic()"]'); if(panicButton)panicButton.id='native-panic';
         const clearAll=document.querySelector('#mod-menu [onclick="clearAll()"]');
         // Remove legacy handlers before enabling any control; original source files remain intact.
         const stripHandlers = element => {
@@ -276,8 +277,22 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         const inputFxPresetHostedById=new Map();
+        function inputFxPresetOptionsList(){
+            const options=inputFxPresetSelect.options;
+            if(options&&options.length)return [...options];
+            const flattened=[];
+            const visit=nodes=>{
+                for(const node of nodes||[]){
+                    if(!node)continue;
+                    if(Array.isArray(node.children)&&node.children.length)visit(node.children);
+                    else flattened.push(node);
+                }
+            };
+            visit(inputFxPresetSelect.children);
+            return flattened;
+        }
         function optionShown(value){
-            return value===''||[...inputFxPresetSelect.children].some(option=>option.value===value);
+            return value===''||inputFxPresetOptionsList().some(option=>option.value===value);
         }
         function updatePresetButton(control,disabled){
             if(disabled&&document.activeElement===control)inputFxPresetLostFocus=control;
@@ -291,39 +306,62 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             }
         }
         function inputFxPresetIndex(value){
-            return [...inputFxPresetSelect.children].findIndex(option=>option.value!==''&&option.value===value);
+            return inputFxPresetOptionsList().findIndex(option=>option.value!==''&&option.value===value);
+        }
+        function inputFxSelectedUserPreset(){
+            return /^\d+$/.test(String(inputFxPresetSelection))&&Number(inputFxPresetSelection)>0;
         }
         function showInputFxPresetSelection(){
             const shown=optionShown(inputFxPresetSelection);
             inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
             const selected=inputFxPresetIndex(inputFxPresetSelection);
-            const last=inputFxPresetSelect.children.length-1;
-            updatePresetButton(inputFxPresetRename,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
-            updatePresetButton(inputFxPresetDuplicate,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
-            updatePresetButton(inputFxPresetMoveUp,inputFxPresetSelect.disabled||selected<0||selected<=1);
-            updatePresetButton(inputFxPresetMoveDown,inputFxPresetSelect.disabled||selected<0||selected>=last);
-            updatePresetButton(inputFxPresetDelete,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
+            const usable=shown&&inputFxSelectedUserPreset(inputFxPresetSelection);
+            const options=inputFxPresetOptionsList();
+            const last=options.length-1;
+            updatePresetButton(inputFxPresetRename,inputFxPresetSelect.disabled||!usable);
+            updatePresetButton(inputFxPresetDuplicate,inputFxPresetSelect.disabled||!usable);
+            updatePresetButton(inputFxPresetMoveUp,inputFxPresetSelect.disabled||!usable||selected<0||selected<=1);
+            updatePresetButton(inputFxPresetMoveDown,inputFxPresetSelect.disabled||!usable||selected<0||selected>=last);
+            updatePresetButton(inputFxPresetDelete,inputFxPresetSelect.disabled||!usable);
         }
         function syncInputFxPresetOptions(presets,active){
             const list=Array.isArray(presets)?presets:[];
+            const fullCatalog=(typeof snapshot!=='undefined'&&Array.isArray(snapshot?.inputFullPresets))
+                ?snapshot.inputFullPresets:[];
             inputFxPresetHostedById.clear();
             for(const preset of list)inputFxPresetHostedById.set(String(preset.id),!!preset.hosted);
-            const key=list.map(p=>`${Number(p.id)}:${String(p.name)}`).join('\n');
+            const key=JSON.stringify([list.map(p=>[Number(p.id),String(p.name)]),
+                fullCatalog.map(p=>[String(p.name??''),String(p.group??''),!!p.available,String(p.order??'')])]);
             if(key!==inputFxPresetKey){
                 inputFxPresetKey=key;
                 inputFxPresetSelect.replaceChildren();
                 const custom=document.createElement('option');
                 custom.value='';custom.textContent='FULL PRESET';inputFxPresetSelect.appendChild(custom);
+                // Curated factory full presets are independent of the user
+                // library and grouped by musical use. Factory names and saved
+                // user names stay independent (distinct option values).
+                const groups=new Map();
+                for(const preset of fullCatalog){
+                    const name=String(preset?.name??'');if(!name)continue;
+                    const available=!!preset?.available;
+                    const option=document.createElement('option');
+                    option.value='factory:'+name;
+                    option.textContent=available?`[FULL] ${name}`:`[FULL] ${name} — unavailable`;
+                    option.title=available?'Load curated factory Input FX preset':String(preset?.reason||'Unavailable');
+                    option.disabled=!available;
+                    const groupName=String(preset?.group??'');
+                    if(groupName){
+                        let group=groups.get(groupName);
+                        if(!group){group=document.createElement('optgroup');group.label=groupName;groups.set(groupName,group);inputFxPresetSelect.appendChild(group);}
+                        group.appendChild(option);
+                    }else inputFxPresetSelect.appendChild(option);
+                }
                 for(const preset of list){
                     const option=document.createElement('option');
                     option.value=String(preset.id);option.textContent=`[FULL] ${String(preset.name)}`;
                     inputFxPresetSelect.appendChild(option);
                 }
-                // Rebuild/removal is the only snapshot fact that retires a
-                // selection. A stale poll before a just-saved option is displayed
-                // must not discard the pending saved selection.
-                if(inputFxPresetSelection&&!list.some(p=>String(p.id)===inputFxPresetSelection))
-                    inputFxPresetSelection='';
+                if(inputFxPresetSelection&&!optionShown(inputFxPresetSelection))inputFxPresetSelection='';
             }
             const shown=optionShown(inputFxPresetSelection);
             inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
@@ -331,13 +369,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             inputFxPresetSelect.title='Load Complete Input FX Preset';
             inputFxPresetName.disabled=!active;
             inputFxPresetSave.disabled=!active;
+            const usable=shown&&inputFxSelectedUserPreset();
+            const options=inputFxPresetOptionsList();
             const index=inputFxPresetIndex(shown?inputFxPresetSelection:'');
-            const last=inputFxPresetSelect.children.length-1;
-            updatePresetButton(inputFxPresetRename,!active||!inputFxPresetSelection||!shown);
-            updatePresetButton(inputFxPresetDuplicate,!active||!inputFxPresetSelection||!shown);
-            updatePresetButton(inputFxPresetMoveUp,!active||!shown||index<0||index<=1);
-            updatePresetButton(inputFxPresetMoveDown,!active||!shown||index<0||index>=last);
-            updatePresetButton(inputFxPresetDelete,!active||!inputFxPresetSelection||!shown);
+            const last=options.length-1;
+            updatePresetButton(inputFxPresetRename,!active||!usable);
+            updatePresetButton(inputFxPresetDuplicate,!active||!usable);
+            updatePresetButton(inputFxPresetMoveUp,!active||!usable||index<0||index<=1);
+            updatePresetButton(inputFxPresetMoveDown,!active||!usable||index<0||index>=last);
+            updatePresetButton(inputFxPresetDelete,!active||!usable);
         }
         inputFxPresetSelect.addEventListener('change',async()=>{
             const value=inputFxPresetSelect.value;
@@ -347,6 +387,17 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return;
             }
             const previous=inputFxPresetSelection;
+            if(value.startsWith('factory:')){
+                const name=value.slice(8);
+                const applyFields={name};
+                const hostedCurrent=typeof snapshot!=='undefined'&&!!snapshot?.mixer?.inputs?.[0]?.hostedEffects?.length;
+                if(hostedCurrent)applyFields.expiresAt=Date.now()+4000;
+                const reply=await sendMixer(applyFields,false,'applyFactoryPreset');
+                inputFxPresetSelection=reply?.ok?value:previous;
+                showInputFxPresetSelection();
+                refresh();
+                return;
+            }
             const applyFields={presetId:Number(value)};
             const hostedCurrent=typeof snapshot!=='undefined'&&!!snapshot?.mixer?.inputs?.[0]?.hostedEffects?.length;
             if(hostedCurrent||inputFxPresetHostedById.get(String(value)))applyFields.expiresAt=Date.now()+4000;
@@ -368,7 +419,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         });
         inputFxPresetRename.addEventListener('click',async()=>{
             const value=inputFxPresetSelect.value;
-            if(!value){notify('Select an input FX preset to rename');return;}
+            if(!value||value.startsWith('factory:')){notify('Select an input FX preset to rename');return;}
             const name=inputFxPresetName.value;
             if(!name.trim()){notify('Enter an input FX preset name');return;}
             const reply=await sendMixer({presetId:Number(value),name},false,'renamePreset');
@@ -381,7 +432,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         });
         inputFxPresetDuplicate.addEventListener('click',async()=>{
             const value=inputFxPresetSelect.value;
-            if(!value){notify('Select an input FX preset to duplicate');return;}
+            if(!value||value.startsWith('factory:')){notify('Select an input FX preset to duplicate');return;}
             const name=inputFxPresetName.value;
             if(!name.trim()){notify('Enter an input FX preset name');return;}
             const reply=await sendMixer({presetId:Number(value),name},false,'duplicatePreset');
@@ -394,9 +445,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         });
         async function moveInputFxPreset(direction){
             const value=inputFxPresetSelect.value;
-            const values=[...inputFxPresetSelect.children].map(option=>option.value).filter(value=>value!=='');
+            const values=inputFxPresetOptionsList().map(option=>option.value).filter(value=>/^\d+$/.test(value));
             const index=values.indexOf(value);
-            if(!value||index<0){notify('Select an input FX preset to move');return;}
+            if(!value||value.startsWith('factory:')||index<0){notify('Select an input FX preset to move');return;}
             const target=index+(direction==='up'?-1:1);
             if(target<0||target>=values.length){
                 notify(direction==='up'?'Input FX preset is already first':'Input FX preset is already last');
@@ -411,7 +462,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         inputFxPresetMoveDown.addEventListener('click',()=>moveInputFxPreset('down'));
         inputFxPresetDelete.addEventListener('click',async()=>{
             const value=inputFxPresetSelect.value;
-            if(!value){notify('Select an input FX preset to delete');return;}
+            if(!value||value.startsWith('factory:')){notify('Select an input FX preset to delete');return;}
             const reply=await sendMixer({presetId:Number(value)},false,'deletePreset');
             if(reply?.ok)inputFxPresetSelection='';
             showInputFxPresetSelection();
@@ -797,6 +848,234 @@ body.aion-manual-page-open #native-manual-page{display:block}
         const mapping=document.getElementById('keyMappingUI');
         mapping.innerHTML='<div class="mapping-tabs"><button class="tab-btn active">Keyboard</button></div><div class="mapping-scroll-container"><table class="mapping-table">'+Array.from({length:20},(_,i)=>`<tr><td>Loop ${i+1}</td><td>${i<10?'':'Shift+'}${(i+1)%10}</td></tr>`).join('')+'<tr><td>Global OD</td><td>+</td></tr><tr><td>Global SUB</td><td>-</td></tr><tr><td>STOP ALL</td><td>Space</td></tr><tr><td>Metronome</td><td>N</td></tr><tr><td>Retrigger selected loop</td><td>/</td></tr><tr><td>Multiply selected loop</td><td>&#92;</td></tr></table></div>';
         const midi=window.AionMidiSetup({rpc,notify:message=>notify(message),setMode:next=>{mode=next;}});
+        // CONFIG workspace additions: native audio device (Standalone) and
+        // persistent multi-folder VST3/LV2 discovery. Existing ASCII styling.
+        const nativeConfigHost=document.querySelector('#mod-mapping .module-content');
+        const nativeConfigPanel=document.createElement('div');
+        nativeConfigPanel.id='native-config-extra';
+        nativeConfigPanel.style.cssText='margin-top:10px;border-top:1px dashed var(--term-dim,#444);padding-top:8px;font-size:10px';
+        nativeConfigPanel.innerHTML=`<div class="module-header" style="font-size:10px;color:#4fd"><span>AUDIO DEVICE</span><span>CONFIG</span></div>
+<div id="native-config-audio" style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:5px">
+ <label>DRIVER <select id="native-config-audio-type" class="effect-preset-select" aria-label="Audio device type"><option value="">-</option></select></label>
+ <label>OUTPUT <select id="native-config-audio-output" class="effect-preset-select" aria-label="Audio output device"><option value=""></option></select></label>
+ <label>INPUT <select id="native-config-audio-input" class="effect-preset-select" aria-label="Audio input device"><option value=""></option></select></label>
+ <label>RATE <select id="native-config-audio-rate" class="effect-preset-select" aria-label="Audio sample rate"><option value=""></option></select></label>
+ <label>BUFFER <select id="native-config-audio-buffer" class="effect-preset-select" aria-label="Audio buffer size"><option value=""></option></select></label>
+ <button type="button" class="small" id="native-config-audio-apply">APPLY</button>
+ <button type="button" class="small" id="native-config-audio-restart">RESTART</button>
+ <button type="button" class="small" id="native-config-audio-refresh">REFRESH</button>
+</div>
+<p id="native-config-audio-status" role="status" aria-live="polite" style="color:#888;margin:4px 0 8px;">Audio device configuration unavailable.</p>
+<div class="module-header" style="font-size:10px;color:#4fd;margin-top:8px;"><span>PLUGIN SCAN FOLDERS</span><span>MULTI-FOLDER RECURSIVE</span></div>
+<div id="native-config-plugin-paths" style="margin-top:5px">
+ <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px">
+  <label>ADD FOLDER <input id="native-config-plugin-path" type="text" maxlength="1024" placeholder="Absolute VST3/LV2 folder (Unicode and spaces supported)" aria-label="Plugin scan folder path" style="min-width:240px"></label>
+  <button type="button" class="small" id="native-config-plugin-add">ADD</button>
+  <button type="button" class="small" id="native-config-plugin-browse">BROWSE</button>
+  <button type="button" class="small" id="native-config-plugin-scan">SCAN FOLDERS</button>
+  <button type="button" class="small" id="native-config-plugin-cancel">CANCEL SCAN</button>
+ </div>
+ <div id="native-config-plugin-list" style="display:flex;flex-direction:column;gap:2px;margin:5px 0;"></div>
+ <p id="native-config-plugin-status" role="status" aria-live="polite" style="color:#888;margin:3px 0;">No persistent plugin scan folders yet. SCAN FOLDERS uses platform defaults when the list is empty.</p>
+</div>`;
+        nativeConfigHost?.append(nativeConfigPanel);
+        const audioTypeSel=document.getElementById('native-config-audio-type');
+        const audioOutputSel=document.getElementById('native-config-audio-output');
+        const audioInputSel=document.getElementById('native-config-audio-input');
+        const audioRateSel=document.getElementById('native-config-audio-rate');
+        const audioBufferSel=document.getElementById('native-config-audio-buffer');
+        const audioStatus=document.getElementById('native-config-audio-status');
+        const audioApplyBtn=document.getElementById('native-config-audio-apply');
+        const audioRestartBtn=document.getElementById('native-config-audio-restart');
+        const audioRefreshBtn=document.getElementById('native-config-audio-refresh');
+        const configPluginPath=document.getElementById('native-config-plugin-path');
+        const configPluginAdd=document.getElementById('native-config-plugin-add');
+        const configPluginBrowse=document.getElementById('native-config-plugin-browse');
+        const configPluginScan=document.getElementById('native-config-plugin-scan');
+        const configPluginCancel=document.getElementById('native-config-plugin-cancel');
+        const configPluginList=document.getElementById('native-config-plugin-list');
+        const configPluginStatus=document.getElementById('native-config-plugin-status');
+        let nativeAudioConfig=null,configPluginFoldersKey='',configPluginActionBusy=false;
+        const setSelectOptions=(select,values,current,allowEmpty)=>{
+            const options=[...new Set((values||[]).map(value=>String(value)).filter(value=>value!==''))];
+            if(allowEmpty&&!options.includes(''))options.unshift('');
+            const wanted=String(current??'');
+            if(wanted&&!options.includes(wanted))options.unshift(wanted);
+            const key=options.join('\u0001')+'|'+wanted;
+            if(select.dataset.configKey===key)return;
+            select.dataset.configKey=key;select.replaceChildren();
+            for(const value of options){const option=document.createElement('option');option.value=value;option.textContent=value||'(default)';select.append(option);}
+            select.value=wanted;
+        };
+        function populateAudioDevicesForType(keepValues){
+            if(!nativeAudioConfig)return;
+            const type=nativeAudioConfig.types?.find(item=>item.name===audioTypeSel.value);
+            const setup=nativeAudioConfig.setup||{};
+            setSelectOptions(audioOutputSel,type?.outputs||[],keepValues?audioOutputSel.value:(setup.outputDeviceName||''),true);
+            setSelectOptions(audioInputSel,type?.inputs||[],keepValues?audioInputSel.value:(setup.inputDeviceName||''),true);
+            setSelectOptions(audioRateSel,nativeAudioConfig.sampleRates||[setup.sampleRate].filter(Boolean),keepValues?audioRateSel.value:String(setup.sampleRate||''),true);
+            setSelectOptions(audioBufferSel,nativeAudioConfig.bufferSizes||[setup.bufferSize].filter(Boolean),keepValues?audioBufferSel.value:String(setup.bufferSize||''),true);
+        }
+        function renderNativeAudioConfig(config){
+            nativeAudioConfig=config||null;
+            const standalone=!!config?.standalone;
+            for(const control of [audioTypeSel,audioOutputSel,audioInputSel,audioRateSel,audioBufferSel,audioApplyBtn,audioRestartBtn])
+                control.disabled=!standalone;
+            audioRefreshBtn.disabled=false;
+            if(!standalone){
+                audioStatus.textContent=config?.error||'Audio device configuration is available only in the Standalone app.';
+                return;
+            }
+            const types=Array.isArray(config.types)?config.types:[];
+            setSelectOptions(audioTypeSel,types.map(item=>item.name),config.currentType||'',false);
+            populateAudioDevicesForType(false);
+            const setup=config.setup||{};
+            const rate=config.currentRate??setup.sampleRate??'';
+            const buffer=config.currentBufferSize??setup.bufferSize??'';
+            const parts=[config.asioEnabled?'ASIO enabled in build':'ASIO not compiled in this build',
+                `${config.currentType||'no type'}${config.deviceOpen?'':' (no open device)'}`,
+                config.deviceOpen?`${Number(rate||0).toFixed(0)} Hz / ${Number(buffer||0)} samples`:'',
+                config.status||''].filter(Boolean);
+            audioStatus.textContent=parts.join(' | ');
+        }
+        async function loadNativeAudioConfig(message=''){
+            audioRefreshBtn.disabled=true;
+            try{
+                const reply=await rpc({operation:'audioConfig',action:'get'});
+                if(!reply.ok)throw Error(reply.error||'Audio device configuration unavailable');
+                renderNativeAudioConfig(reply.audioConfig);
+                if(message)audioStatus.textContent=message+' | '+audioStatus.textContent;
+            }catch(e){audioStatus.textContent=String(e?.message||e);}
+            finally{audioRefreshBtn.disabled=false;}
+        }
+        audioTypeSel.addEventListener('change',()=>{populateAudioDevicesForType(false);});
+        audioRefreshBtn.addEventListener('click',()=>loadNativeAudioConfig());
+        audioApplyBtn.addEventListener('click',async()=>{
+            audioApplyBtn.disabled=true;
+            try{
+                const fields={operation:'audioConfig',action:'set',type:audioTypeSel.value};
+                if(audioOutputSel.value)fields.outputDeviceName=audioOutputSel.value;
+                if(audioInputSel.value)fields.inputDeviceName=audioInputSel.value;
+                if(audioRateSel.value)fields.sampleRate=Number(audioRateSel.value);
+                if(audioBufferSel.value)fields.bufferSize=Number(audioBufferSel.value);
+                const reply=await rpc(fields);
+                if(reply.audioConfig)renderNativeAudioConfig(reply.audioConfig);
+                if(!reply.ok){const error=reply.error||'Audio device configuration failed';audioStatus.textContent=error;notify(error);}
+                else audioStatus.textContent=`Audio settings saved | ${audioStatus.textContent}`;
+            }catch(e){audioStatus.textContent=String(e?.message||e);notify(e.message);}
+            finally{audioApplyBtn.disabled=!nativeAudioConfig?.standalone;}
+        });
+        audioRestartBtn.addEventListener('click',async()=>{
+            audioRestartBtn.disabled=true;
+            try{
+                const reply=await rpc({operation:'audioConfig',action:'restart'});
+                if(reply.audioConfig)renderNativeAudioConfig(reply.audioConfig);
+                if(!reply.ok){audioStatus.textContent=reply.error||'Audio device restart failed';notify(reply.error||'Audio device restart failed');}
+                else audioStatus.textContent=`Audio device restarted | ${audioStatus.textContent}`;
+            }catch(e){audioStatus.textContent=String(e?.message||e);notify(e.message);}
+            finally{audioRestartBtn.disabled=!nativeAudioConfig?.standalone;}
+        });
+        function renderNativeConfigPluginState(){
+            if(!snapshot)return;
+            const folders=Array.isArray(snapshot.pluginScanFolders)?snapshot.pluginScanFolders:[];
+            const key=JSON.stringify(folders);
+            if(key!==configPluginFoldersKey){
+                configPluginFoldersKey=key;configPluginList.replaceChildren();
+                if(!folders.length){
+                    const none=document.createElement('span');none.style.color='#888';
+                    none.textContent='No persistent folders configured.';configPluginList.append(none);
+                }else for(const folder of folders){
+                    const row=document.createElement('div');row.className='native-plugin-row';
+                    row.style.cssText='display:flex;align-items:center;gap:6px;justify-content:space-between';
+                    const pathText=document.createElement('span');pathText.textContent=String(folder);pathText.style.cssText='color:#ccc;word-break:break-all';
+                    const remove=document.createElement('button');remove.type='button';remove.className='small';remove.textContent='REMOVE';
+                    remove.setAttribute('aria-label','Remove plugin scan folder '+folder);
+                    remove.addEventListener('click',async()=>{
+                        if(configPluginActionBusy)return;configPluginActionBusy=true;
+                        try{
+                            const reply=await rpc({operation:'pluginLibrary',action:'removePath',path:String(folder)});
+                            if(!reply.ok)notify(reply.error||'Could not remove plugin scan folder');
+                            else configPluginStatus.textContent='Removed plugin scan folder';
+                        }catch(e){notify(e.message);}finally{configPluginActionBusy=false;refresh();}
+                    });
+                    row.append(pathText,remove);configPluginList.append(row);
+                }
+            }
+            const scan=snapshot.pluginScan||{};
+            const active=!!scan.active;
+            configPluginScan.disabled=active||configPluginActionBusy;
+            configPluginCancel.disabled=!active;
+            configPluginAdd.disabled=configPluginActionBusy;
+            configPluginBrowse.disabled=configPluginActionBusy;
+            if(scan.chooserOpen)configPluginStatus.textContent=scan.chooserStatus||'Choose a folder in the native dialog...';
+            else if(scan.status&&scan.status!=='Idle')configPluginStatus.textContent=String(scan.status)+(scan.error?` (${scan.error})`:'');
+        }
+        async function refreshConfigPluginPaths(){
+            if(configPluginActionBusy)return;
+            configPluginActionBusy=true;
+            try{
+                const reply=await rpc({operation:'pluginLibrary',action:'getPaths'});
+                if(reply.ok&&Array.isArray(reply.folders)){
+                    if(snapshot)snapshot.pluginScanFolders=reply.folders;
+                    if(snapshot&&reply.scanState)snapshot.pluginScan=reply.scanState;
+                    configPluginFoldersKey='';renderNativeConfigPluginState();
+                }else if(!reply.ok)configPluginStatus.textContent=reply.error||'Plugin folder settings unavailable';
+            }catch(e){configPluginStatus.textContent=String(e?.message||e);}
+            finally{configPluginActionBusy=false;}
+        }
+        configPluginAdd.addEventListener('click',async()=>{
+            if(configPluginActionBusy)return;
+            const path=String(configPluginPath.value||'').trim();
+            if(!path){notify('Enter a plugin scan folder path');return;}
+            configPluginActionBusy=true;
+            try{
+                const reply=await rpc({operation:'pluginLibrary',action:'addPath',path});
+                if(!reply.ok){const error=reply.error||'Could not add plugin scan folder';configPluginStatus.textContent=error;notify(error);}
+                else{configPluginPath.value='';configPluginStatus.textContent='Added plugin scan folder';if(snapshot&&Array.isArray(reply.folders)){snapshot.pluginScanFolders=reply.folders;configPluginFoldersKey='';}renderNativeConfigPluginState();}
+            }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
+            finally{configPluginActionBusy=false;refresh();}
+        });
+        configPluginPath.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();configPluginAdd.click();}});
+        configPluginBrowse.addEventListener('click',async()=>{
+            if(configPluginActionBusy)return;
+            configPluginActionBusy=true;
+            try{
+                const reply=await rpc({operation:'pluginLibrary',action:'browsePath'});
+                if(!reply.ok){const error=reply.error||'Could not open folder chooser';configPluginStatus.textContent=error;notify(error);}
+                else configPluginStatus.textContent='Choose a folder in the native dialog...';
+            }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
+            finally{configPluginActionBusy=false;refresh();}
+        });
+        configPluginScan.addEventListener('click',async()=>{
+            if(configPluginActionBusy)return;
+            configPluginActionBusy=true;configPluginStatus.textContent='Starting plugin scan...';
+            try{
+                const reply=await rpc({operation:'pluginLibrary',action:'scanFolders'});
+                if(!reply.ok){const error=reply.error||'Plugin scan could not start';configPluginStatus.textContent=error;notify(error);}
+                else{
+                    let state=reply.scanState||{active:true,status:'Scanning...'};
+                    const startedSerial=Number(state.serial??0);
+                    configPluginStatus.textContent=String(state.status||'Scanning...');
+                    for(let n=0;n<1200;++n){
+                        await new Promise(resolve=>setTimeout(resolve,100));
+                        const statusReply=await rpc({operation:'pluginLibrary',action:'scanResult'});
+                        if(!statusReply.ok)break;
+                        state=statusReply.scanState||state;
+                        configPluginStatus.textContent=String(state.status||statusReply.status||'Scanning...')+(state.error?` (${state.error})`:'');
+                        if(!state.active||Number(state.completedSerial??0)>=startedSerial&&Number(state.serial??startedSerial)===startedSerial&&!state.active)break;
+                        if(!state.active)break;
+                    }
+                }
+            }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
+            finally{configPluginActionBusy=false;refresh();}
+        });
+        configPluginCancel.addEventListener('click',async()=>{
+            try{const reply=await rpc({operation:'pluginLibrary',action:'cancelScan'});if(reply.scanState?.status)configPluginStatus.textContent=String(reply.scanState.status);}
+            catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
+            refresh();
+        });
+        loadNativeAudioConfig();
+
         let selected=0;
         const enabled = () => snapshot?.audioReady && Date.now()-advancedAt < 1000;
         const scheduler = new window.AionCommandQueue({ready:()=>enabled()||scheduler.items[0]?.metadata===true,
@@ -1040,8 +1319,10 @@ body.aion-manual-page-open #native-manual-page{display:block}
             // A user chain preset carries its stable library ID; factory choices
             // keep the exact historical name request.
             const user=typeof preset==='string'&&preset.startsWith('user:');
+            const curated=!user&&Array.isArray(snapshot?.presetCatalog?.chain?.loop)
+                &&snapshot.presetCatalog.chain.loop.some(entry=>String(entry?.name)===String(preset));
             const request=user?{operation:'signalChain',action:'presetById',track,presetId:Number(preset.slice(5)),generation,expiresAt:Date.now()+3000}
-                :{operation:'signalChain',action:'preset',track,preset,generation,expiresAt:Date.now()+3000};
+                :{operation:'signalChain',action:'preset',track,preset,generation,expiresAt:Date.now()+3000,...(curated?{curated:true}:{})};
             const reply=await rpc(request);
             if(!reply.ok)throw Error(reply.error||'Chain preset rejected');
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
@@ -1158,7 +1439,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         // equalizer.js; no input-only catalog or approximate slider cards exist.
         const inputFxCatalog=window.AionEffectCatalog;
         const trackFx=window.AionTrackFx;
-        function inputFxChainTitle(catalog){return `Manual FX Chain — ${catalog.map(effect=>effect.letter).join('/')}, up to four placements; other loop effects and Reverse are unavailable on inputs`;}
+        function inputFxChainTitle(catalog){return `Manual FX Chain — ${catalog.map(effect=>effect.letter).join('/')}, Reverse is unavailable on inputs`;}
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
         // The regular loop-track row follows the canonical signal-chain order.
@@ -1166,7 +1447,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         // familiar left-to-right effect order (Reverse stays loop-only).
         const inputFxRegularChainOrder=trackFx.defaultChainOrder;
         const inputFxOrderedCatalog=trackFx.orderedCatalog(inputFxCatalog,inputFxRegularChainOrder);
-        const inputFxOrderPattern=trackFx.orderPattern(inputFxCatalog,4);
+        const inputFxOrderPattern=trackFx.orderPattern(inputFxCatalog,11);
         // Same labels/colours as the regular loop-track toggle hyperlinks.
         const inputFxToggleMeta=meta=>trackFx.toggleMeta(meta);
         const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map(),inputFxAddIntents=new Map();
@@ -1181,7 +1462,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         }
         function inputFxMutationAccepted(fields,action,monitorOnly){
             if(monitorOnly)return;
-            if(action==='chain'||action==='applyChainPreset'||action==='applyPreset'){inputFxEnabledIntents.clear();inputFxAddIntents.clear();return;}
+            if(action==='chain'||action==='applyChainPreset'||action==='applyPreset'||action==='applyFactoryPreset'){inputFxEnabledIntents.clear();inputFxAddIntents.clear();return;}
             if(action!=='fx'||Object.prototype.hasOwnProperty.call(fields||{},'enabled'))return;
             const slot=fields?.slot;
             if(typeof slot==='number')for(const [key,intent] of [...inputFxEnabledIntents])if(intent.slot===slot)inputFxEnabledIntents.delete(key);
@@ -1210,14 +1491,14 @@ body.aion-manual-page-open #native-manual-page{display:block}
         }
         function inputFxFirstEmptySlot(){
             const used=new Set(inputFxSlots().map(fx=>fx.slot));
-            for(let slot=0;slot<4;++slot)if(!used.has(slot))return slot;
+            for(let slot=0;slot<11;++slot)if(!used.has(slot))return slot;
             return -1;
         }
         async function inputFxAddPlacement(meta){
             if(!inputFxActive||!enabled())return null;
             const slot=inputFxFirstEmptySlot();
             if(slot<0){
-                notify(`Input 0 FX chain is full (4 placements). Remove an effect before adding ${meta.name}.`);
+                notify(`Input 0 FX chain is full (11 placements). Remove an effect before adding ${meta.name}.`);
                 return null;
             }
             clearInputFxPresetSelection();
@@ -1245,6 +1526,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(meta.key==='eq')return {enabled,preset:fx.preset||'',values};
                 if(meta.key==='delay'){values.sync=Number(values.sync??0);return {enabled,preset:fx.preset||'',values};}
                 if(meta.key==='reverb')return {enabled,preset:fx.preset||'',engine:'convolution',values};
+                if(meta.key==='arpDelay')return {enabled,preset:fx.preset||'',voicing:fx.voicing||'original',values};
                 return {enabled,preset:fx.preset||'',values};
             };
             const dispatch=(action,data={},key)=>{
@@ -1258,10 +1540,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         fields={preset:String(data.preset)};
                     }else fields={preset:String(data.preset)};
                 }
+                else if(action==='voicing')fields={voicing:String(data.voicing)};
                 else if(action==='reset')fields={reset:true};
                 else if(action==='width')fields={width:{band:Number(data.band),edge:Number(data.edge)}};
                 else if(action==='set'){
-                    if(meta.key==='eq'||meta.key==='compressor'||meta.key==='drive'||meta.key==='fuzz')fields={parameters:data.values||{}};
+                    if(meta.key==='eq'||meta.key==='compressor'||meta.key==='drive'||meta.key==='fuzz'||meta.key==='overdrive'||meta.key==='arpDelay')fields={parameters:data.values||{[data.parameter]:Number(data.value)}};
                     else if(data.parameter!==undefined)fields={parameters:{[data.parameter]:Number(data.value)}};
                     else fields={parameters:data.values||{}};
                 }
@@ -1272,8 +1555,8 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 inputId:0,slot,backend,
                 id:name=>`native-input-0-fx-${slot}-${name}`,
                 mount:null,capabilities:{presets:true,exactRepeats:false,machineEngine:false},
-                variant:meta.key==='fuzz'?{name:'fuzz',code:'F',color:'orange'}:{name:'distortion',code:'T',color:'yellow'},
-                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='fuzz'?'FUZZ (F)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':meta.key==='griz'?'GRIZ (G)':'DUSK (K)'}`,
+                variant:meta.key==='fuzz'?{name:'fuzz',code:'F',color:'orange'}:meta.key==='overdrive'?{name:'overdrive',code:'O',color:'red'}:{name:'distortion',code:'T',color:'yellow'},
+                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='fuzz'?'FUZZ (F)':meta.key==='overdrive'?'OVERDRIVE (O)':meta.key==='arpDelay'?'ARP DELAY (A)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':meta.key==='griz'?'GRIZ (G)':'DUSK (K)'}`,
                 identity,state,
                 ready:snapshot=>inputFxActive&&!!snapshot?.audioReady,
                 dispatch,
@@ -1344,7 +1627,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             const mount=document.createElement('div');mount.className='input-fx-panel-mount';
             wrapper.append(header,mount);
             const target=createInputFxTarget(meta,slot);target.mount=mount;
-            const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
+            const panel=window.AionCreateEffectPanel({key:meta.panelKey||meta.key,target,rpc,current:()=>snapshot,notify});
             window.AionFxNavigation?.addReturn(panel.module,()=>input,'Return to Input 0');
             labelInputFxPlacementControls(wrapper,meta,slot);
             return {slot,backend,meta,wrapper,panel,clear,status};
@@ -1641,32 +1924,32 @@ body.aion-manual-page-open #native-manual-page{display:block}
             // stable id). Only factory entries belong to the historical
             // name-based path; user entries are sourced once from the mixer
             // library so each preset has exactly one id-based option.
-            const factoryPresets=(snapshot.chainPresets??[]).filter(p=>p.kind!=='user'&&p.id==null).map(p=>({name:p.name,order:String(p.order??''),kind:'factory'}));
+            const curatedFactory=Array.isArray(snapshot.presetCatalog?.chain?.input)?snapshot.presetCatalog.chain.input:null;
+            const legacyFactory=(snapshot.chainPresets??[]).filter(p=>p.kind!=='user'&&p.id==null).map(p=>({
+                name:p.name,order:String(p.inputOrder??p.order??''),group:String(p.group??''),kind:'factory'}));
+            const factoryPresets=curatedFactory?curatedFactory.map(p=>({
+                name:String(p.name),order:String(p.order??''),group:String(p.group??''),kind:'factory'})):legacyFactory;
             const savedPresets=(snapshot.mixer?.presets??[]).map(p=>({name:p.name,id:p.id,kind:'saved'}));
             const userChainPresets=(snapshot.mixer?.chainPresets??[]).map(p=>({name:p.name,id:p.id,order:String(p.order??''),kind:'userChain'}));
             const presets=[...factoryPresets,...savedPresets,...userChainPresets];
             const presetEntries=presets.map(preset=>{
                 if(preset.kind==='factory'||preset.kind==='userChain'){
-                    // Applicability mirrors what native can accept for INPUT 0:
-                    // catalog letters/bracket references and placement limits. The
-                    // option stays listed (label/layout unchanged) but is
-                    // marked unavailable instead of offering a doomed choice.
                     const order=String(preset.order??'').toUpperCase();
                     const bracketed=order.includes('[')||order.includes(']');
                     const applicable=bracketed?inputFxChainTextValid(order):inputFxOrderPattern.test(order);
                     const nativeOnly=order.replace(/\[[^\]]*\]/g,'');
                     const loopOnly=[...new Set([...nativeOnly].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
-                    const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',!bracketed&&order.length>4?'more than four placements':''].filter(Boolean);
+                    const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',!bracketed&&order.length>11?'more than eleven placements':''].filter(Boolean);
                     return {
                         value:preset.kind==='factory'?('factory:'+preset.name):('chain:'+preset.id),
-                        label:'[CHAIN] '+preset.name,disabled:!applicable,
+                        label:'[CHAIN] '+preset.name,disabled:!applicable,group:String(preset.group||(preset.kind==='userChain'?'User chain presets':'')),
                         title:applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')||'invalid chain syntax'} (${order||'empty'})`
                     };
                 }
-                return {value:'preset:'+preset.id,label:'[CHAIN] '+preset.name,disabled:false,
+                return {value:'preset:'+preset.id,label:'[CHAIN] '+preset.name,disabled:false,group:'Saved input presets',
                     title:'Order only; keep current input FX settings'};
             });
-            const presetKey=JSON.stringify(presetEntries.map(entry=>[entry.value,entry.label,entry.title,entry.disabled]));
+            const presetKey=JSON.stringify(presetEntries.map(entry=>[entry.value,entry.label,entry.title,entry.disabled,entry.group||'']));
             if(presetKey!==inputFxChainPresetKey){
                 inputFxChainPresetKey=presetKey;
                 for(const select of [inputFxChainPreset,inputFxScopeChainPreset])
@@ -1690,7 +1973,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     i=close;
                 }else{
                     if(!inputFxCatalog.some(effect=>effect.letter===ch))return false;
-                    if(++native>4)return false;
+                    if(++native>11)return false;
                 }
             }
             return true;
@@ -1708,8 +1991,8 @@ body.aion-manual-page-open #native-manual-page{display:block}
             }
             if(presetId===null&&!inputFxChainTextValid(order)){
                 if(String(order||'').includes('[')||String(order||'').includes(']'))
-                    notify('Use input effect letters or up to sixteen bracketed [REF] plugin references; only Q C D T F B K Z G and library effects are available on Input 0');
-                else notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
+                    notify('Use input effect letters or up to sixteen bracketed [REF] plugin references; only '+inputFxCatalog.map(effect=>effect.letter).join(' ')+' and library effects are available on Input 0');
+                else notify('Use up to eleven input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; unknown/loop-only effects and Reverse are unavailable on inputs');
                 inputFxRejectedChain=true;syncInputFxStrip(inputFxActive);return;
             }
             const action=presetId===null?'chain':(presetKind==='userChain'?'applyUserChainPreset':'applyChainPreset');
@@ -1740,8 +2023,12 @@ body.aion-manual-page-open #native-manual-page{display:block}
             if(value.startsWith('preset:'))pending=applyInputFxOrder(null,Number(value.slice(7)));
             else if(value.startsWith('chain:'))pending=applyInputFxOrder(null,Number(value.slice(6)),'userChain');
             else if(value.startsWith('factory:')){
-                const name=value.slice(8),preset=(snapshot?.chainPresets??[]).find(item=>String(item.name)===name);
-                if(preset)pending=applyInputFxOrder(String(preset.order??'').toUpperCase());
+                const name=value.slice(8);
+                const curated=Array.isArray(snapshot?.presetCatalog?.chain?.input)
+                    ?snapshot.presetCatalog.chain.input.find(item=>String(item.name)===name):null;
+                const preset=curated||(snapshot?.chainPresets??[]).find(item=>String(item.name)===name);
+                const order=String(preset?.order??'').toUpperCase();
+                if(preset&&order)pending=applyInputFxOrder(order);
                 else notify('Unknown factory chain preset');
             }else if(value)pending=applyInputFxOrder(value);
             inputFxChainPreset.value='';inputFxScopeChainPreset.value='';
@@ -1850,7 +2137,26 @@ body.aion-manual-page-open #native-manual-page{display:block}
         const releaseCapturedPointers=()=>rows.forEach(r=>releaseCapturedPointer(r.main));
         const stopDrones=()=>{try{const reply=rpc({operation:'drone',action:'stopAll',id:0});if(reply&&reply.catch)reply.catch(()=>{});}catch{}};
         const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();stopDrones();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
+        // Non-destructive live panic is a distinct, immediate hardware-style
+        // reset. It cancels local held gestures/deferred work and dispatches the
+        // one native panic command immediately, never behind a busy scheduler.
+        const panicSession=()=>{
+            mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();
+            const interrupted=pending;pending=null;busy=false;
+            if(interrupted){try{interrupted.reject(Error('Panic interrupted the pending action'));}catch{}}
+            scheduler.enqueue(()=>null,{stop:true});scheduler.pump();
+            error='';
+            if(typeof rpc!=='function')return;
+            let reply;
+            try{reply=rpc({operation:'panic'});}catch(e){notify(e.message);return;}
+            Promise.resolve(reply).then(reply=>{
+                if(!alive)return;
+                if(reply&&reply.ok){error='';refresh();}
+                else notify(reply?.error||'Panic failed');
+            }).catch(e=>{if(alive)notify(e.message);});
+        };
         stopAll.addEventListener('click', stopSession);
+        if(panicButton)panicButton.addEventListener('click', panicSession);
         globalUndo.title='Undo Last Action';globalRedo.title='Redo Last Action';
         globalUndo.addEventListener('click',()=>restoreHistory(false));
         globalRedo.addEventListener('click',()=>restoreHistory(true));
@@ -2508,14 +2814,33 @@ body.aion-manual-page-open #native-manual-page{display:block}
             const raw=String(pluginScanPath?.value||'').trim();
             const paths=raw?raw.split(/[;\n]+/).map(part=>part.trim()).filter(Boolean):null;
             if(paths&&paths.length>8){notify('Use at most eight plugin scan paths');return;}
-            const payload={action:'scan'};if(paths)payload.paths=paths;
-            const reply=await sendPluginLibrary(payload);
-            if(!reply)return;
-            pluginScanResults=Array.isArray(reply.plugins)?reply.plugins:[];
-            pluginScanPerformed=true;pluginScanKey='';
-            const count=pluginScanResults.length;
-            setPluginStatus(`Scan complete: ${count} plugin${count===1?'':'s'} discovered${reply.truncated?' (results truncated)':''}`);
-            refresh();
+            const generation=Number(snapshot?.generation);
+            if(!Number.isInteger(generation)||generation<=0){notify('Audio is not ready');return;}
+            const payload={operation:'pluginLibrary',generation,expiresAt:Date.now()+4000,action:'scan',async:true};
+            if(paths)payload.paths=paths;
+            pluginBusy=true;error='';refresh();
+            try{
+                const reply=await rpc(payload);
+                if(!reply.ok)throw Error(reply.error||'Plugin scan could not start');
+                let state=reply.scanState||{active:true,status:'Scanning plugin metadata...'};
+                setPluginStatus(String(state.status||'Scanning plugin metadata...'));
+                for(let n=0;n<2400;++n){
+                    await new Promise(resolve=>setTimeout(resolve,50));
+                    const statusReply=await rpc({operation:'pluginLibrary',action:'scanResult'});
+                    if(!statusReply.ok)throw Error(statusReply.error||'Plugin scan status unavailable');
+                    state=statusReply.scanState||state;
+                    if(!state.active){
+                        pluginScanResults=Array.isArray(statusReply.plugins)?statusReply.plugins:[];
+                        pluginScanPerformed=true;pluginScanKey='';
+                        const count=pluginScanResults.length;
+                        const warning=statusReply.error?` (${statusReply.error})`:'';
+                        setPluginStatus(`${statusReply.status||state.status||'Scan complete'}: ${count} plugin${count===1?'':'s'}${state.truncated?' (results truncated)':''}${warning}`);
+                        break;
+                    }
+                    setPluginStatus(String(state.status||'Scanning plugin metadata...'));
+                }
+            }catch(e){notify(e.message);setPluginStatus(e.message);}
+            finally{pluginBusy=false;refresh();}
         }
         async function addPlugin(plugin){
             const reference=String(pluginAddReference?.value||'').trim();
@@ -2686,6 +3011,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             samplerUi.refresh();
             const active=enabled();
             syncInputFxPresetOptions(snapshot.mixer?.presets,active);
+            renderNativeConfigPluginState();
             if(document.activeElement!==master)master.value=snapshot.masterGain;
             if(document.activeElement!==monitor)monitor.checked=snapshot.inputMonitor;
             output.querySelector('#native-master-value').textContent=snapshot.masterGain===0?'MUTED':snapshot.masterGain.toFixed(2);
@@ -2768,6 +3094,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             if(document.activeElement!==metroVolume)metroVolume.value=snapshot.metronomeVolume??0.5;
             document.getElementById('metroVolDisplay').textContent=Number(snapshot.metronomeVolume??0.5).toFixed(2);
             stopAll.disabled=!active;clearAll.disabled=!active||busy;
+            if(panicButton)panicButton.disabled=!snapshot?.audioReady;
             const historyAvailable=id=>Number.isInteger(id)&&id>=0&&['playing','stopped','stopping','queued'].includes(snapshot.tracks[id]?.state);
             globalUndo.disabled=!active||!historyAvailable(snapshot.nextUndo);
             globalRedo.disabled=!active||!historyAvailable(snapshot.nextRedo);
@@ -3796,6 +4123,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
                         <button type="button" data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Go to FX Controls">FX CHAIN:</button>
+                        <select data-drone-full-preset style="font-size:10px;width:95px;" aria-label="Drone FX Full Preset" title="Load complete drone FX preset: order, enabled state and tuned values (synth parameters, notes, media and routing stay)"><option value="">-- FULL --</option></select>
                         <select data-drone-chain-preset style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset" title="Load chain order only; keep current effect settings"><option value="">-- CHAIN --</option></select>
                         <input type="text" data-drone-chain value="${escapeAttr(d.signalChain)}" style="width:110px;font-size:10px;font-family:monospace;background:#000;color:#0ff;border:1px solid #044;" aria-label="Manual FX Chain">
                         <div data-drone-fx-links style="display:flex;flex-wrap:wrap;gap:5px;flex-basis:100%"></div>
@@ -3861,6 +4189,13 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     requestDroneExport(id);
                 });
                 root.querySelector('[data-drone-chain]').addEventListener('change', event => droneFxOrder(id, event.target.value.toUpperCase()));
+                const fullPreset = root.querySelector('[data-drone-full-preset]');
+                if(fullPreset)fullPreset.addEventListener('change', event => {
+                    const select = event.target;
+                    const name = select.value;
+                    select.value = '';
+                    if (name) droneFx.request(id, { action: 'fullPreset', preset: name }, null);
+                });
                 const chainPreset = root.querySelector('[data-drone-chain-preset]');
                 chainPreset.addEventListener('change', event => {
                     const select = event.target;
@@ -3967,7 +4302,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
                     else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
                 });
-                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, preset, steps, drag, stepCount: d.stepsCount, solo: root.querySelector('[data-drone-solo]') };
+                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), chainPreset, fullPreset, preset, steps, drag, stepCount: d.stepsCount, solo: root.querySelector('[data-drone-solo]') };
             };
             const rebuild = list => {
                 entries.length = 0;
@@ -4046,6 +4381,14 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         entry.solo.setAttribute('aria-pressed', String(soloed));
                     }
                     syncDroneChainPresetOptions(entry.chainPreset, presetCatalog);
+                    if(entry.fullPreset){
+                        const fullSource=Array.isArray(snapshot?.presetCatalog?.full?.drone)
+                            ?snapshot.presetCatalog.full.drone:(Array.isArray(snapshot?.droneFullPresets)?snapshot.droneFullPresets:[]);
+                        const fullEntries=fullSource.map(entry=>({value:String(entry?.name??''),label:entry?.available?('[FULL] '+entry.name):('[FULL] '+entry.name+' unavailable'),
+                            group:String(entry?.group??''),disabled:!entry?.available,title:entry?.available?'Full FX preset (order, values, enabled state)':String(entry?.reason||'Unavailable')})).filter(entry=>entry.value);
+                        window.AionTrackFx.syncOptions(entry.fullPreset,fullEntries,'-- FULL --');
+                        entry.fullPreset.disabled=!enabled();
+                    }
                     syncDroneSynthPresetOptions(entry.preset, synthPresetCatalogByModel[activeModel] || [], d.synthPreset, synthPresetCatalogKeys[activeModel], activeModel);
                     renderDroneFx(d);renderDroneLinks(d,entry.root);
                     if (entry.stepCount !== d.stepsCount) {

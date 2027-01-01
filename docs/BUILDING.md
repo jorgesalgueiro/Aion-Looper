@@ -100,12 +100,31 @@ After a version bump, verify Windows file metadata matches CMake's project versi
 The WebView2 SDK version above is the version recommended by pinned JUCE's
 FindWebView2.cmake. Users also require the Evergreen WebView2 Runtime. The CMake
 option selects WebView2 explicitly, preventing legacy Internet Explorer fallback.
-Optional ASIO (JUCE 9 bundles the default headers; their licence still applies):
+Windows ASIO is enabled by the `windows` CMake preset and can also be requested
+explicitly with `-DAION_ENABLE_ASIO=ON`; the CMake option itself defaults to OFF.
+JUCE 9 bundles the default ASIO headers; their licence still applies and the notice
+is installed with packaged builds. For a repeatable Release package/verification
+build, use an explicit clean configure and build (never reuse a cache from an older
+ASIO=OFF tree):
 
 ```powershell
+# Remove the old build tree first if it predates ASIO=ON (never edit CMakeCache by hand).
 cmake --preset windows -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$PWD/.deps/nuget" `
   -DAION_ENABLE_ASIO=ON
+cmake --build --preset windows --config Release --parallel 2
+# Verify the cache and generated Release project really compile ASIO under JUCE_ASIO=1.
+Select-String build/windows/CMakeCache.txt -Pattern '^AION_ENABLE_ASIO:BOOL=ON$'
+(Select-String build/windows/AionLooper.vcxproj -Pattern 'JUCE_ASIO=1').Count -gt 0
+ctest --test-dir build/windows -C Release --output-on-failure
+cmake --install build/windows --config Release --prefix dist/windows
+cpack --config build/windows/CPackConfig.cmake -C Release -B dist -G ZIP
 ```
+
+The Standalone CONFIG tab exposes audio driver/device, sample-rate and buffer
+selection with native JUCE persistence; `AionNative.request({operation:"audioConfig",
+action:"get"})` reports the compiled `asioEnabled` flag and the types/devices found on
+the running machine. Physical ASIO hardware and unavailable-driver behavior must be
+reported from that machine separately from compile/type enumeration tests.
 
 To use separately obtained headers, add `-DAION_ASIO_SDK="D:/SDKs/ASIOSDK"`.
 That root must contain `common/iasiodrv.h`; the build enables JUCE_ASIO_USE_EXTERNAL_SDK.

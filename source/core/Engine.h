@@ -344,6 +344,13 @@ public:
     }
     void stopTracker() noexcept {trackerPlayback->requestStop();}
     void pauseTracker() noexcept {trackerPlayback->requestPause();}
+    // Priority non-destructive live panic. Lock-free message-owner admission;
+    // the audio owner consumes it before any ordinary FIFO work in the next
+    // callback, discarding only entries admitted at or before this boundary.
+    void requestPanic(std::uint32_t boundaryRequestId = ~std::uint32_t{0}) noexcept {
+        panicBoundary.store(boundaryRequestId, std::memory_order_relaxed);
+        panicCount.fetch_add(1, std::memory_order_release);
+    }
     TrackerView trackerView() const noexcept {return trackerPlayback->view();}
     bool canEnqueueLoop() const noexcept {return loopCommands->canPush();}
     bool enqueueLoop(LoopCommand command) noexcept;
@@ -737,6 +744,8 @@ private:
     std::uint32_t seenMidiOverflow=0;
     bool midiInputAvailable=true;
     bool applyLoop(LoopAction,std::uint32_t,double,bool preserveTracker=false) noexcept;
+    void discardPendingLoopWork(std::uint32_t boundaryRequestId) noexcept;
+    bool consumePriorityPanic() noexcept;
     static bool applyTrackerEvent(void* context,LoopAction action,std::uint32_t track,double value) noexcept {
         return static_cast<Engine*>(context)->applyLoop(action,track,value);
     }
@@ -947,6 +956,10 @@ private:
     std::array<std::uint64_t,LoopBank::trackCount> sentWaveforms{};
     unsigned waveformCursor=0;
     std::atomic<std::uint32_t> epoch{0};
+    std::atomic<std::uint32_t> panicCount{0};
+    std::atomic<std::uint32_t> panicBoundary{0};
+    std::uint32_t seenPanicCount=0;
+    std::uint64_t panicMuteRemaining=0;
     LoopCommand pendingLoop{};
     bool hasPendingLoop = false, monitoring = true, rejected = false, audioReset = false;
     double preparedRate = 0;

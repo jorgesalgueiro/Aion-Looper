@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "plugin/LocalCommandServer.h"
 #include "plugin/Processor.h"
+#include "core/MusicalPresetCatalog.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -5536,6 +5539,1612 @@ static int droneProcessorTests(int block) {
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
 }
+static int panicProcessorTests(int block) {
+    using namespace aion;
+    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-panic-" + juce::Uuid().toString());
+    check(root.createDirectory().wasOk(), "Panic fixture directory");
+    const double rate = 8000.0;
+    auto p = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{}, nullptr, nullptr, root.getChildFile("recent.json"),
+        root.getChildFile("recovery"));
+    p->setMasterRecordLocalStorageForTest(root.getChildFile("master-local"));
+    p->setPlayConfigDetails(2, 2, static_cast<int>(rate), block);
+    p->prepareToPlay(static_cast<int>(rate), block);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    auto pump = [&] { audio.clear(); p->processBlock(audio, midi); midi.clear(); };
+    auto snap = [&] { return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")}); };
+    pump();
+    auto req = [&](juce::var request) {
+        const auto current = snap();
+        request.getDynamicObject()->setProperty("generation", current["generation"]);
+        request.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+        return p->request({request});
+    };
+    auto command = [&](const char* json) { return req(juce::JSON::parse(json)); };
+    auto waitFor = [&](const std::function<bool(const juce::var&)>& predicate, const char* why) {
+        for (unsigned n = 0; n < 20000; ++n) {
+            const auto value = snap();
+            if (predicate(value)) return value;
+            pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false, why);
+        return snap();
+    };
+    auto blockEnergy = [&](int blocks, bool feedInput = false) {
+        double energy = 0;
+        for (int b = 0; b < blocks; ++b) {
+            audio.clear();
+            if (feedInput) {
+                for (int i = 0; i < block; ++i) {
+                    audio.setSample(0, i, 0.25f);
+                    audio.setSample(1, i, -0.2f);
+                }
+            }
+            p->processBlock(audio, midi);
+            midi.clear();
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < block; ++i)
+                    energy += std::abs(static_cast<double>(audio.getSample(c, i)));
+        }
+        return energy;
+    };
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+          "Panic fixture sync off");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+          "Panic fixture master gain");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"inputMonitor","value":0})")["ok"]),
+          "Panic fixture monitor off");
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"metronomeEnabled","value":0})")["ok"]),
+          "Panic fixture metronome off");
+    // Synthetic loop and sampler media.
+    std::vector<float> loopLeft(512), loopRight(512);
+    for (unsigned i = 0; i < loopLeft.size(); ++i) {
+        const double t = static_cast<double>(i) / rate;
+        loopLeft[i] = static_cast<float>(0.35 * std::sin(2.0 * 3.141592653589793 * t * 220.0));
+        loopRight[i] = static_cast<float>(0.30 * std::cos(2.0 * 3.141592653589793 * t * 330.0));
+    }
+    const auto loopFile = root.getChildFile("panic-loop.wav");
+    const auto loopWav = encodeWav(loopLeft, loopRight, rate, 2, WavEncoding::float32);
+    check(loopFile.replaceWithData(loopWav.data(), loopWav.size()), "Panic loop fixture written");
+    {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "loadLoop");
+        object->setProperty("track", 0);
+        object->setProperty("path", loopFile.getFullPathName());
+        object->setProperty("clearEpoch", static_cast<double>(snap()["tracks"][0]["clearEpoch"]));
+        const auto reply = req(juce::var(object));
+        check(static_cast<bool>(reply["ok"]), reply["error"].toString().toRawUTF8());
+        waitFor([](const juce::var& s) {
+            const auto row = s["tracks"][0];
+            return row["state"].toString() == "stopped"
+                && static_cast<juce::int64>(row["length"]) == 512
+                && static_cast<juce::int64>(row["waveformId"]) != 0;
+        }, "Panic loop load commits");
+    }
+    std::vector<float> samplerLeft(400);
+    for (unsigned i = 0; i < samplerLeft.size(); ++i)
+        samplerLeft[i] = static_cast<float>(0.4 * std::sin(0.05 * static_cast<float>(i)));
+    const auto samplerFile = root.getChildFile("panic-sampler.wav");
+    const auto samplerWav = encodeWav(samplerLeft, {}, rate, 1, WavEncoding::float32);
+    check(samplerFile.replaceWithData(samplerWav.data(), samplerWav.size()), "Panic sampler fixture written");
+    {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "sampler");
+        object->setProperty("action", "load");
+        object->setProperty("id", 0);
+        object->setProperty("path", samplerFile.getFullPathName());
+        const auto reply = req(juce::var(object));
+        check(static_cast<bool>(reply["ok"]), reply["error"].toString().toRawUTF8());
+        waitFor([](const juce::var& s) {
+            const auto row = s["samplers"][0];
+            return static_cast<bool>(row["hasClip"])
+                && static_cast<juce::int64>(row["clipFrames"]) == 400;
+        }, "Panic sampler load commits");
+        pump();
+    }
+    // Drone, loop, sampler, tracker and master recording all active together.
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})")["ok"]), "Panic drone steps");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":32})")["ok"]), "Panic drone rate");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"volume","value":1.0})")["ok"]), "Panic drone volume");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"attack","value":0.001})")["ok"]), "Panic drone attack");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"sustain","value":0.8})")["ok"]), "Panic drone sustain");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"param","id":0,"key":"release","value":0.01})")["ok"]), "Panic drone release");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":0})")["ok"]), "Panic drone play");
+    check(static_cast<bool>(command(R"({"operation":"loop","action":"play","track":0,"value":0})")["ok"]), "Panic loop play admitted");
+    check(static_cast<bool>(command(R"({"operation":"loop","action":"record","track":1,"value":0})")["ok"]), "Panic active loop record admitted");
+    blockEnergy(4, true); // Capture live input into the active take.
+    check(static_cast<bool>(command(R"({"operation":"sampler","action":"play","id":0})")["ok"]), "Panic sampler play admitted");
+    const auto trackerPlay = command(R"({"operation":"tracker","action":"play","mode":"pattern","pattern":0})");
+    check(static_cast<bool>(trackerPlay["ok"]), trackerPlay["error"].toString().toRawUTF8());
+    {
+        auto* master = new juce::DynamicObject();
+        master->setProperty("operation", "masterRecord");
+        master->setProperty("action", "start");
+        master->setProperty("local", true);
+        master->setProperty("generation", snap()["generation"]);
+        const auto reply = p->request({juce::var(master)});
+        check(static_cast<bool>(reply["ok"]), reply["error"].toString().toRawUTF8());
+    }
+    const auto active = waitFor([](const juce::var& s) {
+        return s["masterRecordState"].toString() == "recording"
+            && s["tracks"][0]["state"].toString() == "playing"
+            && s["tracks"][1]["state"].toString() == "recording"
+            && static_cast<bool>(s["drones"][0]["playing"])
+            && static_cast<bool>(s["samplers"][0]["playing"])
+            && static_cast<bool>(s["tracker"]["playing"])
+            && static_cast<juce::int64>(s["masterRecordFrames"]) > 0;
+    }, "Panic fixture all sources and recording active");
+    const auto loopLength = static_cast<juce::int64>(active["tracks"][0]["length"]);
+    const auto loopWaveform = static_cast<juce::int64>(active["tracks"][0]["waveformId"]);
+    const auto samplerClipId = static_cast<juce::int64>(active["samplers"][0]["clipId"]);
+    const auto droneVolume = static_cast<double>(active["drones"][0]["params"]["volume"]);
+    const auto masterFramesBefore = static_cast<juce::int64>(active["masterRecordFrames"]);
+    check(blockEnergy(2) > 1e-6, "Panic fixture is audibly sounding before panic");
+    // Saturate regular queues without pumping so panic must bypass capacity.
+    unsigned loopAdmitted = 0, samplerAdmitted = 0;
+    for (unsigned n = 0; n < 300; ++n) {
+        auto reply = command(R"({"operation":"loop","action":"play","track":0,"value":0})");
+        if (static_cast<bool>(reply["ok"])) ++loopAdmitted;
+    }
+    for (unsigned n = 0; n < 200; ++n) {
+        auto* object = new juce::DynamicObject();
+        object->setProperty("operation", "sampler");
+        object->setProperty("action", "play");
+        object->setProperty("id", 0);
+        const auto reply = req(juce::var(object));
+        if (static_cast<bool>(reply["ok"])) ++samplerAdmitted;
+    }
+    check(loopAdmitted >= 200 && samplerAdmitted >= 100, "Panic fixture saturates regular loop and sampler queues");
+    const auto panicReply = p->request({juce::JSON::parse(R"({"operation":"panic"})")});
+    check(static_cast<bool>(panicReply["ok"]) && static_cast<bool>(panicReply["panic"]),
+          panicReply["error"].toString().toRawUTF8());
+    const auto repeatedPanic = p->request({juce::JSON::parse(R"({"operation":"panic"})")});
+    check(static_cast<bool>(repeatedPanic["ok"]), "Repeated panic accepted");
+    // The priority audio path stops every source and discards pre-panic loop
+    // work even though both regular queues were saturated.
+    pump();
+    check(blockEnergy(12) == 0.0, "Panic immediately silences audible sources including pre-panic queue backlog");
+    const auto saved = waitFor([](const juce::var& s) {
+        return s["masterRecordState"].toString() == "saved"
+            && static_cast<bool>(s["masterRecordLocalFinalized"])
+            && s["tracks"][1]["state"].toString() == "stopped"
+            && static_cast<juce::int64>(s["tracks"][1]["length"]) > 0
+            && static_cast<juce::int64>(s["tracks"][1]["waveformId"]) != 0;
+    }, "Panic finalizes the active master and loop takes");
+    check(static_cast<juce::int64>(saved["masterRecordFrames"]) >= masterFramesBefore
+          && static_cast<juce::int64>(saved["masterRecordFrames"]) > 0,
+          "Panic preserves the recording taken before it");
+    const auto savedPath = juce::File(saved["masterRecordPath"].toString());
+    check(savedPath.existsAsFile() && savedPath.isAChildOf(root.getChildFile("master-local")),
+          "Panic finalized local master take exists");
+    const auto after = snap();
+    check(after["tracks"][0]["state"].toString() == "stopped"
+          && static_cast<juce::int64>(after["tracks"][0]["length"]) == loopLength
+          && static_cast<juce::int64>(after["tracks"][0]["waveformId"]) == loopWaveform,
+          "Panic keeps the loaded loop clip and stale queued PLAY never restarts it");
+    check(after["tracks"][1]["state"].toString() == "stopped"
+          && static_cast<juce::int64>(after["tracks"][1]["length"]) > 0
+          && static_cast<juce::int64>(after["tracks"][1]["waveformId"]) != 0,
+          "Panic stops and finalizes the active loop recording without losing the completed take");
+    check(!static_cast<bool>(after["drones"][0]["playing"])
+          && std::abs(static_cast<double>(after["drones"][0]["params"]["volume"]) - droneVolume) < 1e-9,
+          "Panic stops the drone and preserves its settings");
+    check(!static_cast<bool>(after["samplers"][0]["playing"])
+          && static_cast<bool>(after["samplers"][0]["hasClip"])
+          && static_cast<juce::int64>(after["samplers"][0]["clipId"]) == samplerClipId,
+          "Panic stops the sampler while keeping its loaded clip and stale PLAY cannot restart it");
+    check(!static_cast<bool>(after["tracker"]["playing"]), "Panic stops tracker playback");
+    check(blockEnergy(20) == 0.0, "Panic leaves master output silent after the emergency gate");
+    // Fresh post-panic playback recovers through the same shared command path.
+    check(static_cast<bool>(command(R"({"operation":"loop","action":"play","track":0,"value":0})")["ok"]), "Panic recovery loop play");
+    check(static_cast<bool>(command(R"({"operation":"sampler","action":"play","id":0})")["ok"]), "Panic recovery sampler play");
+    check(static_cast<bool>(command(R"({"operation":"drone","action":"play","id":0})")["ok"]), "Panic recovery drone play");
+    const auto recovered = waitFor([](const juce::var& s) {
+        return s["tracks"][0]["state"].toString() == "playing"
+            && static_cast<bool>(s["samplers"][0]["playing"])
+            && static_cast<bool>(s["drones"][0]["playing"]);
+    }, "Panic recovery restarts sources");
+    check(static_cast<bool>(recovered["audioReady"]) && blockEnergy(20) > 1e-6,
+          "Panic recovery produces audible master output again");
+    // A fresh command admitted immediately after panic (before the next audio
+    // callback) is newer than the panic boundary and must still recover.
+    check(static_cast<bool>(command(R"({"operation":"loop","action":"stop","track":0,"value":0})")["ok"]), "Panic boundary loop stop");
+    pump();
+    check(static_cast<bool>(p->request({juce::JSON::parse(R"({"operation":"panic"})")})["ok"]), "Panic boundary admission");
+    check(static_cast<bool>(command(R"({"operation":"loop","action":"play","track":0,"value":0})")["ok"]), "Post-panic play admitted before callback");
+    pump();
+    check(snap()["tracks"][0]["state"].toString() == "playing",
+          "Post-panic play is preserved while pre-panic queued work is discarded");
+    check(blockEnergy(16) > 1e-6, "Post-panic recovery becomes audible after the emergency gate");
+    // Monitored live input is gated by panic and resumes with settings intact.
+    check(static_cast<bool>(command(R"({"operation":"setParameter","id":"inputMonitor","value":1})")["ok"]), "Panic monitor enable");
+    check(blockEnergy(2, true) > 1e-6, "Monitored live input is audible before panic");
+    check(static_cast<bool>(p->request({juce::JSON::parse(R"({"operation":"panic"})")})["ok"]), "Panic with monitored input");
+    check(blockEnergy(4, true) == 0.0, "Panic emergency gate mutes monitored live input immediately");
+    check(blockEnergy(20, true) > 1e-6, "Monitored live input resumes after the emergency gate");
+    check(static_cast<bool>(snap()["inputMonitor"]) && static_cast<bool>(snap()["tracks"][0]["state"].toString() == "stopped"),
+          "Panic preserves monitoring settings and stops loops with monitored input");
+    p.reset();
+    root.deleteRecursively();
+    std::cout << "PASS: live panic stops loops/drones/samplers/tracker/master recording, drops stale queued work under full queues, preserves clips/settings and finalizes completed takes at " << block << "\n";
+    return 0;
+}
+
+static void writeScanFixtureLv2(const juce::File& bundle,const juce::String& uri,const juce::String& name){
+    check(bundle.createDirectory().wasOk(),"scan fixture LV2 directory");
+    const auto manifest=bundle.getChildFile("manifest.ttl");
+    const auto plugin=bundle.getChildFile("plugin.ttl");
+    check(manifest.replaceWithText(
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\n"
+        "<"+uri+">\n"
+        "    a lv2:Plugin ;\n"
+        "    lv2:binary <aion-scan-test.so> ;\n"
+        "    rdfs:seeAlso <plugin.ttl> .\n"),"scan fixture manifest");
+    check(plugin.replaceWithText(
+        "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n"
+        "@prefix doap: <http://usefulinc.com/ns/doap#> .\n\n"
+        "<"+uri+">\n"
+        "    a lv2:Plugin, lv2:GeneratorPlugin ;\n"
+        "    doap:name \""+name+"\" ;\n"
+        "    lv2:port [\n"
+        "        a lv2:AudioPort, lv2:OutputPort ;\n"
+        "        lv2:index 0 ;\n"
+        "        lv2:symbol \"out_l\" ;\n"
+        "        lv2:name \"Out L\" ;\n"
+        "    ], [\n"
+        "        a lv2:AudioPort, lv2:OutputPort ;\n"
+        "        lv2:index 1 ;\n"
+        "        lv2:symbol \"out_r\" ;\n"
+        "        lv2:name \"Out R\" ;\n"
+        "    ] .\n"),"scan fixture plugin");
+}
+static void writeScanFixtureVst3(const juce::File& bundle,const juce::String& name,
+                                 const juce::String& cid,const juce::String& category){
+    check(bundle.createDirectory().wasOk(),"scan fixture VST3 directory");
+    const auto resources=bundle.getChildFile("Contents").getChildFile("Resources");
+    check(resources.createDirectory().wasOk(),"scan fixture VST3 resources");
+    const auto moduleinfo=resources.getChildFile("moduleinfo.json");
+    check(moduleinfo.replaceWithText(
+        "{\n"
+        "  \"Name\": \"Aion Scan Fixture\",\n"
+        "  \"Version\": \"1.0\",\n"
+        "  \"Factory Info\": {\n"
+        "    \"Vendor\": \"Aion Scan Test\",\n"
+        "    \"URL\": \"https://aion.invalid\",\n"
+        "    \"E-Mail\": \"mailto:scan@aion.invalid\",\n"
+        "    \"Flags\": {\"Unicode\": true, \"Classes Discardable\": false, \"Component Non Discardable\": false}\n"
+        "  },\n"
+        "  \"Classes\": [{\n"
+        "    \"CID\": \""+cid+"\",\n"
+        "    \"Category\": \"Audio Module Class\",\n"
+        "    \"Name\": \""+name+"\",\n"
+        "    \"Vendor\": \"Aion Scan Test\",\n"
+        "    \"Version\": \"1.0\",\n"
+        "    \"SDKVersion\": \"VST 3.7.4\",\n"
+        "    \"Sub Categories\": [\""+category+"\"],\n"
+        "    \"Class Flags\": 0,\n"
+        "    \"Cardinality\": 2147483647,\n"
+        "    \"Snapshots\": []\n"
+        "  }]\n"
+        "}\n"),"scan fixture VST3 moduleinfo");
+}
+static bool createScanDirectoryCycle(const juce::File& link,const juce::File& target){
+    std::error_code error;
+    auto nativePath=[](const juce::File& file){
+#if JUCE_WINDOWS
+        return std::filesystem::path(file.getFullPathName().toWideCharPointer());
+#else
+        return std::filesystem::path(file.getFullPathName().toRawUTF8());
+#endif
+    };
+    std::filesystem::create_directory_symlink(nativePath(target),nativePath(link),error);
+    if(!error)return true;
+#if JUCE_WINDOWS
+    // Windows symlink privilege is often unavailable; an NTFS junction is a
+    // reparse-point directory cycle and is created without elevation.
+    error.clear();
+    juce::ChildProcess child;
+    if(!child.start(juce::StringArray{"cmd.exe","/c","mklink","/J",
+        link.getFullPathName(),target.getFullPathName()}))return false;
+    return child.waitForProcessToFinish(5000)&&child.getExitCode()==0&&link.isDirectory();
+#else
+    return false;
+#endif
+}
+static void curatedPresetAudioTests(int block,const juce::File& root){
+    using namespace aion;
+    const auto metadataFile=root.getChildFile("curated-config").getChildFile("recent.json");
+    check(metadataFile.getParentDirectory().createDirectory().wasOk(),"curated audio config dir");
+    auto makeProcessor=[&](){
+        auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,root.getChildFile("curated-recovery"));
+        p->setPlayConfigDetails(2,2,8000,block);
+        p->prepareToPlay(8000,block);
+        return p;
+    };
+    auto snapOf=[&](AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    // Curated full preset audio: every musical recipe must produce real,
+    // distinct, finite stereo DSP through the production input mixer and loop
+    // full-preset transaction (not just populated menu/state values).
+    {
+        const char* curatedNames[]={"Vocal Air","Guitar Crunch","Bass Heavy","Dub Echo","Arp Cascade","Ethereal",
+            "Drone Void","Drone Grit","Lo-Fi Tape","Industrial Drums","Master Glue"};
+        std::array<std::vector<float>,11> inputWindows{};
+        for(std::size_t index=0;index<11;++index){
+            const auto name=curatedNames[index];
+            const auto chain=musicalPresetInputChain(name);
+            check(validInputFxChain(chain),"curated input chain valid");
+            const auto order=musicalPresetOrder(name,MusicalPresetTarget::input);
+            std::string chainOrder;
+            for(const auto& fx:chain)if(const char letter=inputFxLetter(fx.backend))chainOrder+=letter;
+            check(chainOrder==std::string(order.text()),"curated input chain order matches catalog");
+            auto bypassSettings=std::make_unique<MixerSettings>();
+            check(validMixerSettings(*bypassSettings),"bypass mixer settings");
+            auto recipeSettings=std::make_unique<MixerSettings>();
+            recipeSettings->input.fx=chain;
+            check(validMixerSettings(*recipeSettings),"curated input mixer settings");
+            auto bypassMixer=std::make_unique<InputMixer>();
+            auto recipeMixer=std::make_unique<InputMixer>();
+            check(bypassMixer->configure(*bypassSettings)&&recipeMixer->configure(*recipeSettings),
+                "curated input mixer config");
+            bypassMixer->prepare(8000.0);recipeMixer->prepare(8000.0);
+            double difference=0.0,peak=0.0,stereo=0.0;
+            std::vector<float> window;window.reserve(4096*2);
+            for(int n=0;n<24000;++n){
+                if(n%block==0){bypassMixer->begin();recipeMixer->begin();}
+                const float phase=static_cast<float>(n)*0.011f;
+                const float left=0.25f*std::sin(phase)+0.08f*std::sin(phase*3.0f);
+                const float right=0.20f*std::cos(phase*1.25f)+0.07f*std::sin(phase*2.9f);
+                const auto dry=bypassMixer->process(left,right);
+                const auto wet=recipeMixer->process(left,right);
+                check(std::isfinite(wet.wet.left)&&std::isfinite(wet.wet.right),"curated input PCM finite");
+                difference+=std::abs(static_cast<double>(wet.wet.left)-dry.wet.left)
+                    +std::abs(static_cast<double>(wet.wet.right)-dry.wet.right);
+                peak=std::max(peak,std::max(std::abs(static_cast<double>(wet.wet.left)),
+                    std::abs(static_cast<double>(wet.wet.right))));
+                stereo+=std::abs(static_cast<double>(wet.wet.left)-wet.wet.right);
+                if(n>=24000-4096){window.push_back(wet.wet.left);window.push_back(wet.wet.right);}
+            }
+            check(difference>0.05,"curated input recipe audibly changes PCM");
+            check(peak>0.005&&peak<2.0,"curated input recipe has sane finite peak");
+            check(stereo>1e-3,"curated input recipe preserves stereo");
+            inputWindows[index]=std::move(window);
+            std::cerr<<"AUDIT curated input preset "<<name<<" diff="<<difference<<" peak="<<peak
+                <<" stereo="<<stereo<<'\n';
+        }
+        for(std::size_t a=0;a<11;++a)for(std::size_t b=a+1;b<11;++b){
+            double diff=0.0;
+            for(std::size_t i=0;i<inputWindows[a].size()&&i<inputWindows[b].size();++i)
+                diff+=std::abs(static_cast<double>(inputWindows[a][i])-inputWindows[b][i]);
+            check(diff>1e-3,"curated input recipes are audibly distinct");
+        }
+        // Production loop full-preset path with a real loaded stereo clip.
+        auto loopProcessor=makeProcessor();
+        juce::AudioBuffer<float> loopAudio(2,block);
+        juce::MidiBuffer loopMidi;
+        auto loopSend=[&](juce::var value){
+            auto state=snapOf(*loopProcessor);
+            auto* object=value.getDynamicObject();
+            if(!object)return juce::var{};
+            object->setProperty("generation",state["generation"]);
+            object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return loopProcessor->request({value});
+        };
+        auto loopCommand=[&](const char* json){return loopSend(juce::JSON::parse(json));};
+        auto loopPump=[&]{
+            loopAudio.clear();loopProcessor->processBlock(loopAudio,loopMidi);loopMidi.clear();
+        };
+        auto waitLoop=[&](const std::function<bool(const juce::var&)>& predicate,const char* why){
+            for(unsigned n=0;n<40000;++n){
+                const auto state=snapOf(*loopProcessor);
+                if(predicate(state))return state;
+                loopPump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(false,why);
+            return snapOf(*loopProcessor);
+        };
+        loopPump();
+        check(static_cast<bool>(loopCommand(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+            "curated loop fixture sync off");
+        check(static_cast<bool>(loopCommand(R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+            "curated loop fixture master gain");
+        check(static_cast<bool>(loopCommand(R"({"operation":"setParameter","id":"inputMonitor","value":0})")["ok"]),
+            "curated loop fixture monitor off");
+        check(static_cast<bool>(loopCommand(R"({"operation":"setParameter","id":"metronomeEnabled","value":0})")["ok"]),
+            "curated loop fixture metronome off");
+        std::vector<float> loopLeft(512),loopRight(512);
+        for(unsigned i=0;i<loopLeft.size();++i){
+            const double t=static_cast<double>(i)/8000.0;
+            loopLeft[i]=static_cast<float>(0.34*std::sin(2.0*3.141592653589793*t*220.0)
+                +0.10*std::sin(2.0*3.141592653589793*t*660.0));
+            loopRight[i]=static_cast<float>(0.28*std::cos(2.0*3.141592653589793*t*330.0)
+                +0.08*std::sin(2.0*3.141592653589793*t*880.0));
+        }
+        const auto loopFile=root.getChildFile("curated-loop.wav");
+        const auto loopWav=encodeWav(loopLeft,loopRight,8000.0,2,WavEncoding::float32);
+        check(loopFile.replaceWithData(loopWav.data(),loopWav.size()),"curated loop fixture written");
+        {
+            juce::var load(new juce::DynamicObject());
+            auto* object=load.getDynamicObject();
+            object->setProperty("operation","loadLoop");
+            object->setProperty("track",0);
+            object->setProperty("path",loopFile.getFullPathName());
+            object->setProperty("clearEpoch",static_cast<double>(snapOf(*loopProcessor)["tracks"][0]["clearEpoch"]));
+            const auto reply=loopSend(load);
+            check(static_cast<bool>(reply["ok"]),reply["error"].toString().toRawUTF8());
+            const auto loaded=waitLoop([](const juce::var& s){
+                return s["tracks"][0]["state"].toString()=="stopped"
+                    &&static_cast<juce::int64>(s["tracks"][0]["length"])==512
+                    &&static_cast<juce::int64>(s["tracks"][0]["waveformId"])!=0;
+            },"curated loop fixture loads");
+            check(static_cast<juce::int64>(loaded["tracks"][0]["length"])==512,"curated loop length");
+        }
+        const auto baseline=snapOf(*loopProcessor);
+        const auto baselineWaveform=static_cast<juce::int64>(baseline["tracks"][0]["waveformId"]);
+        const auto baselineLength=static_cast<juce::int64>(baseline["tracks"][0]["length"]);
+        auto stopLoop=[&]{
+            check(static_cast<bool>(loopCommand(R"({"operation":"loop","action":"stopImmediate","track":0,"value":0})")["ok"]),
+                "curated loop stop admitted");
+            waitLoop([](const juce::var& s){return s["tracks"][0]["state"].toString()=="stopped";},
+                "curated loop stopped");
+            check(static_cast<bool>(loopCommand(R"({"operation":"panic"})")["ok"]),"curated loop panic reset admitted");
+            for(int n=0;n<4;++n)loopPump();
+        };
+        auto applyCurated=[&](const char* name){
+            juce::var request(new juce::DynamicObject());
+            auto* object=request.getDynamicObject();
+            object->setProperty("operation","fullPreset");
+            object->setProperty("action","apply");
+            object->setProperty("track",0);
+            object->setProperty("name",name);
+            const auto reply=loopSend(request);
+            check(static_cast<bool>(reply["ok"]),reply["error"].toString().toRawUTF8());
+            const auto requestId=static_cast<juce::int64>(reply["requestId"]);
+            const auto done=waitLoop([&](const juce::var& s){
+                const auto terminal=s["fullPresetTerminal"];
+                return !static_cast<bool>(s["fullPresetPending"])
+                    &&static_cast<bool>(terminal["present"])
+                    &&static_cast<juce::int64>(terminal["request"])==requestId
+                    &&static_cast<int>(terminal["target"])==0
+                    &&terminal["status"].toString()=="ready"
+                    &&static_cast<bool>(terminal["audioReady"]);
+            },"curated full preset ready");
+            check(static_cast<int>(done["fullPresetTarget"])==0,"curated full preset target");
+            return done;
+        };
+        auto captureLoopWindow=[&](int settleBlocks,int measureBlocks){
+            check(static_cast<bool>(loopCommand(R"({"operation":"loop","action":"play","track":0,"value":0})")["ok"]),
+                "curated loop play admitted");
+            const auto playing=waitLoop([](const juce::var& s){
+                return s["tracks"][0]["state"].toString()=="playing";
+            },"curated loop playing");
+            check(static_cast<juce::int64>(playing["tracks"][0]["waveformId"])==baselineWaveform
+                &&static_cast<juce::int64>(playing["tracks"][0]["length"])==baselineLength,
+                "curated full preset preserves loop clip identity");
+            std::vector<float> samples;samples.reserve(static_cast<std::size_t>(measureBlocks)*block*2);
+            for(int b=0;b<settleBlocks+measureBlocks;++b){
+                loopPump();
+                if(b>=settleBlocks)for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+                    samples.push_back(loopAudio.getSample(c,i));
+            }
+            return samples;
+        };
+        stopLoop();
+        applyCurated("Init / Clean");
+        const auto clean=captureLoopWindow(20,64);
+        stopLoop();
+        std::array<std::vector<float>,11> loopWindows{};
+        for(std::size_t index=0;index<11;++index){
+            const auto name=curatedNames[index];
+            const auto applied=applyCurated(name);
+            if(std::string_view(name)=="Lo-Fi Tape"){
+                const auto* curated=musicalPresetSettings(name);
+                check(curated!=nullptr,"curated Lo-Fi Tape recipe available");
+                check(applied["tracks"][0]["signalChain"].toString()=="ZGCQDATFOBK",
+                    "Lo-Fi Tape loop full preset resolves the curated no-V chain");
+                const auto settings=applied["fullPresetTerminal"]["settings"];
+                const auto enabled=[&](const char* path){
+                    return static_cast<bool>(settings[path]["enabled"]);
+                };
+                check(enabled("equalizer")==curated->equalizer.enabled
+                    &&enabled("compressor")==curated->compressor.enabled
+                    &&enabled("delay")==curated->delay.enabled
+                    &&enabled("reverb")==curated->reverb.enabled
+                    &&enabled("dusk")==curated->dusk.enabled
+                    &&enabled("zigZ")==curated->zigZ.enabled
+                    &&enabled("griz")==curated->griz.enabled
+                    &&enabled("arp")==curated->arp.enabled
+                    &&static_cast<bool>(settings["drives"]["distortion"]["enabled"])==curated->drives[0].enabled
+                    &&static_cast<bool>(settings["drives"]["overdrive"]["enabled"])==curated->drives[1].enabled
+                    &&static_cast<bool>(settings["drives"]["fuzz"]["enabled"])==curated->drives[2].enabled,
+                    "Lo-Fi Tape loop full preset restores curated enables");
+                check(std::abs(static_cast<double>(settings["equalizer"]["values"]["lcFreq"])
+                        -static_cast<double>(curated->equalizer.values[0]))<1e-4
+                    &&std::abs(static_cast<double>(settings["compressor"]["values"]["threshold"])
+                        -static_cast<double>(curated->compressor.values[0]))<1e-4
+                    &&std::abs(static_cast<double>(settings["delay"]["values"]["time"])
+                        -static_cast<double>(curated->delay.values[0]))<1e-6
+                    &&std::abs(static_cast<double>(settings["drives"]["overdrive"]["values"]["drive"])
+                        -static_cast<double>(curated->drives[1].values[0]))<1e-4
+                    &&std::abs(static_cast<double>(settings["zigZ"]["values"]["rate"])
+                        -static_cast<double>(curated->zigZ.values[0]))<1e-6
+                    &&std::abs(static_cast<double>(settings["griz"]["values"]["rate"])
+                        -static_cast<double>(curated->griz.values[0]))<1e-6,
+                    "Lo-Fi Tape loop full preset restores curated tuned values");
+            }
+            const auto samples=captureLoopWindow(20,64);
+            stopLoop();
+            double energy=0.0,peak=0.0,stereo=0.0,difference=0.0;
+            check(samples.size()==clean.size(),"curated loop capture size");
+            for(std::size_t i=0;i+1<samples.size();i+=2){
+                const float l=samples[i],r=samples[i+1];
+                check(std::isfinite(l)&&std::isfinite(r),"curated loop PCM finite");
+                energy+=static_cast<double>(l)*l+static_cast<double>(r)*r;
+                peak=std::max(peak,std::max(std::abs(static_cast<double>(l)),std::abs(static_cast<double>(r))));
+                stereo+=std::abs(static_cast<double>(l)-r);
+                difference+=std::abs(static_cast<double>(l)-clean[i])+std::abs(static_cast<double>(r)-clean[i+1]);
+            }
+            check(energy>1e-4,"curated loop preset produces audible output");
+            check(peak>0.01&&peak<0.98,"curated loop preset has sane non-rail peak");
+            check(stereo>1e-2,"curated loop preset preserves stereo output");
+            check(difference>1.0,"curated loop preset audibly differs from clean");
+            loopWindows[index]=samples;
+            std::cerr<<"AUDIT curated loop preset "<<name<<" energy="<<energy<<" peak="<<peak
+                <<" stereo="<<stereo<<" cleanDiff="<<difference<<'\n';
+        }
+        for(std::size_t a=0;a<11;++a)for(std::size_t b=a+1;b<11;++b){
+            const auto& x=loopWindows[a];const auto& y=loopWindows[b];
+            double diff=0.0;
+            for(std::size_t i=0;i<x.size()&&i<y.size();++i)
+                diff+=std::abs(static_cast<double>(x[i])-y[i]);
+            check(diff>1e-2,"curated loop recipes are audibly distinct");
+        }
+        // Safe live transitions while a loop is already playing.
+        stopLoop();
+        applyCurated("Init / Clean");
+        check(static_cast<bool>(loopCommand(R"({"operation":"loop","action":"play","track":0,"value":0})")["ok"]),
+            "curated transition play admitted");
+        waitLoop([](const juce::var& s){return s["tracks"][0]["state"].toString()=="playing";},
+            "curated transition playing");
+        for(const char* name:{"Master Glue","Dub Echo","Vocal Air","Lo-Fi Tape","Init / Clean"}){
+            applyCurated(name);
+            double peak=0.0;
+            for(int b=0;b<8;++b){
+                loopPump();
+                for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+                    const float sample=loopAudio.getSample(c,i);
+                    check(std::isfinite(sample),"curated live transition PCM finite");
+                    peak=std::max(peak,std::abs(static_cast<double>(sample)));
+                }
+            }
+            const auto state=snapOf(*loopProcessor);
+            check(state["tracks"][0]["state"].toString()=="playing","curated live transition keeps playing");
+            check(static_cast<juce::int64>(state["tracks"][0]["waveformId"])==baselineWaveform
+                &&static_cast<juce::int64>(state["tracks"][0]["length"])==baselineLength,
+                "curated live transition preserves loop clip");
+            check(peak>0.005&&peak<=0.98,"curated live transition has sane output");
+        }
+        loopCommand(R"({"operation":"loop","action":"stopImmediate","track":0,"value":0})");
+        loopProcessor.reset();
+    }
+}
+static int liveWorkflowDisabledArpConfigureTests(){
+    using namespace aion;
+    // Bypassed Arp configuration must not prepare a graph or allocate; an
+    // enabled Arp slot still prepares its graph off the audio callback.
+    {
+        using namespace aion;
+        InputMixer mixer;
+        mixer.prepare(48000.0);
+        MixerSettings disabled{};
+        disabled.input.fx[2].backend=InputFxBackend::arpDelay;
+        check(validMixerSettings(disabled),"disabled input Arp configuration valid");
+        const auto before=operations;
+        watching=true;
+        const bool configured=mixer.configure(disabled);
+        watching=false;
+        check(configured&&operations==before,
+            "bypassed input Arp configure prepares no graph or allocation");
+        auto enabled=disabled;
+        enabled.input.fx[2].enabled=true;enabled.input.fx[2].arp.enabled=true;
+        check(validMixerSettings(enabled),"enabled input Arp configuration valid");
+        const auto beforeEnabled=operations;
+        watching=true;
+        const bool prepared=mixer.configure(enabled);
+        watching=false;
+        check(prepared&&operations>beforeEnabled,
+            "enabled input Arp configure prepares a graph off audio");
+        mixer.begin();
+        const auto tap=mixer.process(0.25f,-0.2f);
+        check(std::isfinite(tap.wet.left)&&std::isfinite(tap.wet.right),
+            "prepared input Arp processes finite output");
+    }
+    return 0;
+}
+static int liveWorkflowOverdriveTests(int block,const juce::File& root){
+    using namespace aion;
+    const auto metadataFile=root.getChildFile("config").getChildFile("recent.json");
+    auto makeProcessor=[&](){
+        auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,root.getChildFile("aux-recovery"));
+        p->setPlayConfigDetails(2,2,8000,block);
+        p->prepareToPlay(8000,block);
+        return p;
+    };
+    auto pressAudio=[&](AionProcessor& p){
+        juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;audio.clear();
+        p.processBlock(audio,midi);
+    };
+    auto snapOf=[&](AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto sendTo=[&](AionProcessor& p,juce::DynamicObject* object){
+        const auto state=snapOf(p);
+        juce::var value(object);
+        object->setProperty("generation",state["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p.request({value});
+    };
+    auto commandTo=[&](AionProcessor& p,const char* json){
+        auto value=juce::JSON::parse(json);
+        return sendTo(p,value.getDynamicObject());
+    };
+    // Input Overdrive production processing is real DSP with zero callback
+    // allocation/free, including the live bypass transition in the probe.
+    {
+        auto p=makeProcessor();
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+            "input Overdrive probe sync off");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+            "input Overdrive probe master gain");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"inputMonitor","value":1})")["ok"]),
+            "input Overdrive probe monitor on");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"metronomeEnabled","value":0})")["ok"]),
+            "input Overdrive probe metronome off");
+        for(int n=0;n<8;++n)pressAudio(*p);
+        const int probeBlocks=192;
+        auto probe=[&](AionProcessor& proc,std::vector<float>* record,const std::vector<float>* reference,
+                       double& energy,double& difference){
+            juce::AudioBuffer<float> buffer(2,block);
+            juce::MidiBuffer midi;
+            energy=0.0;difference=0.0;
+            for(int b=0;b<probeBlocks;++b){
+                for(int i=0;i<block;++i){
+                    const int n=b*block+i;
+                    const float phase=static_cast<float>(n)*0.031f;
+                    buffer.setSample(0,i,0.25f*std::sin(phase)+0.08f*std::sin(phase*3.0f));
+                    buffer.setSample(1,i,0.20f*std::cos(phase*1.25f)+0.07f*std::sin(phase*2.9f));
+                }
+                watching=true;
+                proc.processBlock(buffer,midi);
+                watching=false;
+                midi.clear();
+                for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+                    const float sample=buffer.getSample(c,i);
+                    check(std::isfinite(sample),"input Overdrive probe finite PCM");
+                    energy+=std::abs(static_cast<double>(sample));
+                    const std::size_t offset=(static_cast<std::size_t>(b)*block+i)*2u+static_cast<std::size_t>(c);
+                    if(record)(*record)[offset]=sample;
+                    if(reference)difference+=std::abs(static_cast<double>(sample)-(*reference)[offset]);
+                }
+            }
+        };
+        auto setOverdrive=[&](AionProcessor& proc,bool enabled){
+            juce::var request=juce::JSON::parse(R"({"operation":"mixer","action":"fx","inputId":0,"slot":5})");
+            auto* object=request.getDynamicObject();
+            object->setProperty("enabled",enabled);
+            return sendTo(proc,object);
+        };
+        const auto initial=snapOf(*p);
+        const auto* slots=initial["mixer"]["inputs"][0]["fxSlots"].getArray();
+        check(slots&&slots->size()==11
+            &&(*slots)[5].getProperty("backend",{}).toString()=="native:overdrive"
+            &&!static_cast<bool>((*slots)[5].getProperty("enabled",true)),
+            "fresh default input Overdrive slot is bypassed native:overdrive");
+        std::vector<float> baseline(static_cast<std::size_t>(probeBlocks)*block*2u,0.0f);
+        double baseEnergy=0.0,baseDiff=0.0;
+        probe(*p,&baseline,nullptr,baseEnergy,baseDiff);
+        check(baseEnergy>0.5,"input Overdrive dry baseline is audible");
+        const auto enabledReply=setOverdrive(*p,true);
+        check(static_cast<bool>(enabledReply["ok"]),enabledReply["error"].toString().toRawUTF8());
+        double onEnergy=0.0,onDiff=0.0;
+        const auto beforeOnOps=operations;
+        probe(*p,nullptr,&baseline,onEnergy,onDiff);
+        check(operations==beforeOnOps,"input Overdrive callback zero allocation/free");
+        check(onEnergy>0.5&&onDiff>1e-4,"live input Overdrive produces real DSP");
+        const auto disabledReply=setOverdrive(*p,false);
+        check(static_cast<bool>(disabledReply["ok"]),disabledReply["error"].toString().toRawUTF8());
+        // Let the bounded 10 ms bypass fade settle before requiring dry output.
+        const int settleBlocks=(4096+block-1)/block;
+        for(int n=0;n<settleBlocks;++n)pressAudio(*p);
+        double offEnergy=0.0,offDiff=0.0;
+        probe(*p,nullptr,&baseline,offEnergy,offDiff);
+        check(offEnergy>0.5&&offDiff<1e-6,"input Overdrive bypass returns exact dry output");
+        p.reset();
+    }
+    return 0;
+}
+static int liveWorkflowDirectMixerTempoRaceTests(int block){
+    using namespace aion;
+    // Concurrent audio tempo publication and message Arp graph preparation.
+    // Both production configure and project-open prepareAdopt paths are
+    // exercised while the audio owner changes tempo and processes blocks.
+    {
+        using namespace aion;
+        InputMixer mixer;
+        MixerSettings arpSettings{};
+        arpSettings.input.fx[2].backend=InputFxBackend::arpDelay;
+        arpSettings.input.fx[2].enabled=true;
+        arpSettings.input.fx[2].arp.enabled=true;
+        MixerSettings emptySettings=arpSettings;
+        emptySettings.input.fx[2]={};
+        check(validMixerSettings(arpSettings)&&validMixerSettings(emptySettings),
+            "concurrent input Arp settings valid");
+        check(mixer.configure(emptySettings),"concurrent input Arp base configure");
+        mixer.prepare(48000.0);
+        std::atomic<bool> stop{false},finite{true};
+        std::atomic<unsigned> configs{0},adopts{0};
+        std::thread audio([&]{
+            unsigned frame=0,blocks=0;
+            double bpm=90.0;
+            while(!stop.load(std::memory_order_acquire)){
+                mixer.setTempo(bpm);
+                mixer.begin();
+                for(int i=0;i<block;++i,++frame){
+                    const float phase=static_cast<float>(frame)*0.017f;
+                    const auto tap=mixer.process(0.25f*std::sin(phase),0.21f*std::cos(phase*1.1f));
+                    if(!std::isfinite(tap.wet.left)||!std::isfinite(tap.wet.right))
+                        finite.store(false,std::memory_order_relaxed);
+                }
+                bpm=30.0+static_cast<double>((blocks*37)%240)+0.5;
+                if((++blocks&63u)==0)std::this_thread::yield();
+            }
+        });
+        std::thread message([&]{
+            for(int cycle=0;cycle<80;++cycle){
+                for(const auto* settings: {&emptySettings,&arpSettings}){
+                    for(int tries=0;tries<400;++tries){
+                        if(mixer.configure(*settings)){++configs;break;}
+                        std::this_thread::yield();
+                    }
+                }
+                for(int tries=0;tries<400;++tries){
+                    if(mixer.prepareAdopt(arpSettings,48000.0)){++adopts;break;}
+                    std::this_thread::yield();
+                }
+                mixer.cancelAdopt();
+            }
+            stop.store(true,std::memory_order_release);
+        });
+        message.join();
+        audio.join();
+        check(finite.load(std::memory_order_relaxed),
+            "concurrent input tempo/prepare PCM finite");
+        check(configs.load()>=160,"concurrent input configure completed graph handoffs");
+        check(adopts.load()>=80,"concurrent input prepareAdopt completed graph handoffs");
+    }
+    return 0;
+}
+static int liveWorkflowProcessorTempoRaceTests(int block,const juce::File& root){
+    using namespace aion;
+    const auto metadataFile=root.getChildFile("config").getChildFile("recent.json");
+    auto makeProcessor=[&](){
+        auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,root.getChildFile("aux-recovery"));
+        p->setPlayConfigDetails(2,2,8000,block);
+        p->prepareToPlay(8000,block);
+        return p;
+    };
+    auto pressAudio=[&](AionProcessor& p){
+        juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;audio.clear();
+        p.processBlock(audio,midi);
+    };
+    auto snapOf=[&](AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto sendTo=[&](AionProcessor& p,juce::DynamicObject* object){
+        const auto state=snapOf(p);
+        juce::var value(object);
+        object->setProperty("generation",state["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p.request({value});
+    };
+    auto commandTo=[&](AionProcessor& p,const char* json){
+        auto value=juce::JSON::parse(json);
+        return sendTo(p,value.getDynamicObject());
+    };
+    {
+        auto p=makeProcessor();
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+            "tempo race sync mode off");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+            "tempo race master gain");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"inputMonitor","value":1})")["ok"]),
+            "tempo race monitor on");
+        check(static_cast<bool>(commandTo(*p,R"({"operation":"setParameter","id":"metronomeEnabled","value":0})")["ok"]),
+            "tempo race metronome off");
+        for(int n=0;n<8;++n)pressAudio(*p);
+        const auto generation=snapOf(*p)["generation"];
+        auto sendEnvelope=[&](juce::DynamicObject* object){
+            object->setProperty("generation",generation);
+            object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return p->request({juce::var(object)});
+        };
+        auto fxEdit=[&](const char* backend,const char* expected,bool enabled){
+            auto* object=new juce::DynamicObject();
+            object->setProperty("operation","mixer");object->setProperty("action","fx");
+            object->setProperty("inputId",0);object->setProperty("slot",2);
+            object->setProperty("backend",backend);object->setProperty("expectedBackend",expected);
+            object->setProperty("enabled",enabled);
+            return static_cast<bool>(sendEnvelope(object)["ok"]);
+        };
+        check(fxEdit("empty","native:arpDelay",false),"tempo race base slot clear");
+        std::atomic<bool> stop{false},finite{true};
+        operations=0;
+        std::thread audio([&]{
+            juce::AudioBuffer<float> buffer(2,block);
+            juce::MidiBuffer midi;
+            unsigned frame=0,blocks=0;
+            while(!stop.load(std::memory_order_acquire)){
+                for(int i=0;i<block;++i,++frame){
+                    const float phase=static_cast<float>(frame)*0.021f;
+                    buffer.setSample(0,i,0.25f*std::sin(phase)+0.07f*std::sin(phase*3.1f));
+                    buffer.setSample(1,i,0.20f*std::cos(phase*1.2f));
+                }
+                watching=true;
+                p->processBlock(buffer,midi);
+                watching=false;
+                midi.clear();
+                for(int c=0;c<2;++c)for(int i=0;i<block;++i)
+                    if(!std::isfinite(buffer.getSample(c,i)))
+                        finite.store(false,std::memory_order_relaxed);
+                if((++blocks&63u)==0)std::this_thread::yield();
+            }
+        });
+        for(int iter=0;iter<120;++iter){
+            auto* param=new juce::DynamicObject();
+            param->setProperty("operation","setParameter");param->setProperty("id","syncBpm");
+            param->setProperty("value",30.0+static_cast<double>((iter*37)%240)+0.5);
+            check(static_cast<bool>(sendEnvelope(param)["ok"]),"tempo race syncBpm accepted");
+            const bool enable=(iter%2)==0;
+            bool edited=false;
+            for(int tries=0;tries<600&&!edited;++tries){
+                edited=enable?fxEdit("native:arpDelay","empty",true)
+                             :fxEdit("empty","native:arpDelay",false);
+                if(!edited)std::this_thread::yield();
+            }
+            check(edited,"tempo race input Arp handoff accepted");
+        }
+        stop.store(true,std::memory_order_release);
+        audio.join();
+        check(finite.load(std::memory_order_relaxed),"tempo race processor PCM finite");
+        check(operations==0,"tempo race processor callback zero allocation/free");
+        for(int n=0;n<8;++n)pressAudio(*p);
+        check(snapOf(*p)["mixer"]["inputs"][0]["fxSlots"][2]["backend"].toString()!="native:arpDelay",
+            "tempo race final mixer state reflects the last accepted transition");
+        p.reset();
+    }
+    return 0;
+}
+int liveWorkflowBatchTests(int block){
+    using namespace aion;
+    check(block==64||block==128,"live workflow block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-live-batch-"+juce::Uuid().toString());
+    check(root.createDirectory().wasOk(),"live batch isolated root");
+    const auto configDir=root.getChildFile("config");
+    check(configDir.createDirectory().wasOk(),"live batch config dir");
+    const auto metadataFile=configDir.getChildFile("recent.json");
+    auto makeProcessor=[&](){
+        auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,root.getChildFile("recovery"));
+        p->setPlayConfigDetails(2,2,8000,block);
+        p->prepareToPlay(8000,block);
+        return p;
+    };
+    auto pressAudio=[&](AionProcessor& p){
+        juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;audio.clear();
+        p.processBlock(audio,midi);
+    };
+    auto snapOf=[&](AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto sendTo=[&](AionProcessor& p,juce::DynamicObject* object){
+        const auto state=snapOf(p);
+        juce::var value(object);
+        object->setProperty("generation",state["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p.request({value});
+    };
+    auto commandTo=[&](AionProcessor& p,const char* json){
+        auto value=juce::JSON::parse(json);
+        return sendTo(p,value.getDynamicObject());
+    };
+    auto pluginCall=[&](AionProcessor& p,const char* action,
+                        const std::function<void(juce::DynamicObject&)>& build={}){
+        auto* request=new juce::DynamicObject();
+        request->setProperty("operation","pluginLibrary");
+        request->setProperty("action",action);
+        const auto state=snapOf(p);
+        request->setProperty("generation",state["generation"]);
+        request->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        if(build)build(*request);
+        juce::var value(request);
+        return p.request({value});
+    };
+    auto findEntry=[](const juce::var& array,const char* name)->juce::var{
+        if(const auto* list=array.getArray())
+            for(const auto& entry:*list)
+                if(entry.getProperty("name",{}).toString()==name)return entry;
+        return {};
+    };
+    // Curated catalogs and the real 11-slot input default.
+    {
+        auto p=makeProcessor();
+        pressAudio(*p);
+        auto state=snapOf(*p);
+        const auto* slots=state["mixer"]["inputs"][0]["fxSlots"].getArray();
+        const char* expectedBackends[]={"native:eq","native:compressor","native:arpDelay","native:drive",
+            "native:fuzz","native:overdrive","native:delay","native:reverb","native:dusk","native:zigZ","native:griz"};
+        check(slots&&slots->size()==11,"fresh input chain has eleven native placements");
+        for(std::size_t i=0;i<11;++i){
+            check(static_cast<int>((*slots)[i].getProperty("slot",{}))==static_cast<int>(i)
+                &&(*slots)[i].getProperty("backend",{}).toString()==expectedBackends[i]
+                &&!static_cast<bool>((*slots)[i].getProperty("enabled",true)),
+                "fresh input slot order/bypass matches QCATFODBKZG");
+        }
+        check(state["hostedEffectChain"]["order"].toString()=="QCATFODBKZG","fresh input chain order excludes V");
+        check(state["tracks"][0]["signalChain"].toString()==defaultSignalChain.data(),
+            "loop default chain remains unchanged");
+        const auto* chainInput=state["presetCatalog"]["chain"]["input"].getArray();
+        check(chainInput&&chainInput->size()==11,"curated input chain catalog has eleven choices");
+        auto checkOrder=[&](const juce::var& catalog,const char* name,const char* order){
+            const auto entry=findEntry(catalog,name);
+            check(entry.getProperty("name",{}).toString()==name
+                &&entry.getProperty("order",{}).toString()==order
+                &&!entry.getProperty("group",{}).toString().isEmpty(),
+                "curated catalog name/group/order");
+        };
+        checkOrder(state["presetCatalog"]["chain"]["input"],"Vocal Air","CQATFODBKZG");
+        checkOrder(state["presetCatalog"]["chain"]["input"],"Guitar Crunch","OCQATFDBKZG");
+        checkOrder(state["presetCatalog"]["chain"]["input"],"Dub Echo","DQCATFOBKZG");
+        checkOrder(state["presetCatalog"]["chain"]["input"],"Drone Grit","FTQCAODBKZG");
+        for(const auto& entry:*chainInput){
+            const auto order=entry.getProperty("order",{}).toString();
+            check(order.length()<=11&&!order.containsChar('V')&&!order.containsChar('v'),
+                "input curated orders stay within eleven letters and exclude V");
+        }
+        for(const char* target:{"loop","drone","sampler"}){
+            const auto* targetList=state["presetCatalog"]["chain"][target].getArray();
+            check(targetList&&targetList->size()==11,"curated chain catalog for loop/drone/sampler");
+        }
+        const auto* fullLoop=state["presetCatalog"]["full"]["loop"].getArray();
+        check(fullLoop&&fullLoop->size()>=31,"grouped factory full catalog includes legacy and curated choices");
+        for(const auto& entry:*fullLoop)
+            check(!entry.getProperty("group",{}).toString().isEmpty(),"every factory full preset carries a use group");
+        for(const char* name:{"Vocal Air","Guitar Crunch","Bass Heavy","Dub Echo","Arp Cascade","Ethereal",
+                              "Drone Void","Drone Grit","Lo-Fi Tape","Industrial Drums","Master Glue"}){
+            const auto entry=findEntry(state["fullPresets"],name);
+            check(entry.getProperty("name",{}).toString()==name,"curated full preset present in loop catalog");
+            const auto inputEntry=findEntry(state["presetCatalog"]["full"]["input"],name);
+            check(inputEntry.getProperty("name",{}).toString()==name&&static_cast<bool>(inputEntry.getProperty("available",false)),
+                "curated full preset available for input");
+            check(static_cast<bool>(entry.getProperty("available",false)),
+                "curated loop full preset available");
+        }
+        // Apply full input preset: values, enabled state and order together.
+        auto applied=commandTo(*p.get(),R"({"operation":"mixer","action":"applyFactoryPreset","inputId":0,"name":"Vocal Air"})");
+        check(static_cast<bool>(applied["ok"]),"input full preset applies");
+        const auto after=snapOf(*p);
+        check(after["hostedEffectChain"]["order"].toString()=="CQATFODBKZG","input full preset sets order");
+        const auto* afterSlots=after["mixer"]["inputs"][0]["fxSlots"].getArray();
+        check(afterSlots&&afterSlots->size()==11,"input full preset retains all eleven real slots");
+        const auto* vocal=musicalPresetSettings("Vocal Air");
+        check(vocal!=nullptr,"curated vocal settings available");
+        check((*afterSlots)[0].getProperty("backend",{}).toString()=="native:compressor"
+            &&static_cast<bool>((*afterSlots)[0].getProperty("enabled",false))
+            &&static_cast<double>((*afterSlots)[0]["parameters"]["threshold"])==static_cast<double>(vocal->compressor.values[0]),
+            "input full preset restores tuned compressor settings and enable");
+        check((*afterSlots)[1].getProperty("backend",{}).toString()=="native:eq"
+            &&static_cast<bool>((*afterSlots)[1].getProperty("enabled",false))
+            &&static_cast<double>((*afterSlots)[1]["parameters"]["p1Freq"])==static_cast<double>(vocal->equalizer.values[3]),
+            "input full preset restores tuned EQ settings and enable");
+        check((*afterSlots)[7].getProperty("backend",{}).toString()=="native:reverb"
+            &&static_cast<bool>((*afterSlots)[7].getProperty("enabled",false))
+            &&static_cast<double>((*afterSlots)[7]["parameters"]["mix"])==static_cast<double>(vocal->reverb.values[1]),
+            "input full preset restores tuned reverb settings and enable");
+        int activeCount=0;for(const auto& slot:*afterSlots)if(static_cast<bool>(slot.getProperty("enabled",false)))++activeCount;
+        check(activeCount==3,"input full preset enabled only the tuned effects");
+        // Chain preset changes order only, preserving retained settings/enabled.
+        auto reordered=commandTo(*p.get(),R"({"operation":"mixer","action":"chain","inputId":0,"order":"DQCATFOBKZG"})");
+        check(static_cast<bool>(reordered["ok"]),"curated chain order applies");
+        const auto chainState=snapOf(*p);
+        const auto* ordered=chainState["mixer"]["inputs"][0]["fxSlots"].getArray();
+        check(chainState["hostedEffectChain"]["order"].toString()=="DQCATFOBKZG"
+            &&ordered&&ordered->size()==11,"input chain preset changes order only");
+        check((*ordered)[0].getProperty("backend",{}).toString()=="native:delay"
+            &&!static_cast<bool>((*ordered)[0].getProperty("enabled",true))
+            &&(*ordered)[1].getProperty("backend",{}).toString()=="native:eq"
+            &&static_cast<bool>((*ordered)[1].getProperty("enabled",false))
+            &&static_cast<double>((*ordered)[1]["parameters"]["p1Freq"])==static_cast<double>(vocal->equalizer.values[3])
+            &&(*ordered)[2].getProperty("backend",{}).toString()=="native:compressor"
+            &&static_cast<bool>((*ordered)[2].getProperty("enabled",false))
+            &&static_cast<double>((*ordered)[2]["parameters"]["threshold"])==static_cast<double>(vocal->compressor.values[0])
+            &&(*ordered)[7].getProperty("backend",{}).toString()=="native:reverb"
+            &&static_cast<bool>((*ordered)[7].getProperty("enabled",false)),
+            "input chain recall preserves matching effect settings and enables");
+        // Drone/sampler full presets adapt the same curated recipe.
+        auto droneFull=commandTo(*p.get(),R"({"operation":"drone","action":"fullPreset","id":0,"preset":"Drone Grit"})");
+        check(static_cast<bool>(droneFull["ok"]),"drone curated full preset accepted");
+        const auto droneOrder=musicalPresetOrder("Drone Grit",MusicalPresetTarget::drone).text();
+        const auto droneOrderText=juce::String::fromUTF8(droneOrder.data(),static_cast<int>(droneOrder.size()));
+        juce::var droneState;
+        for(unsigned n=0;n<500;++n){
+            pressAudio(*p);droneState=snapOf(*p);
+            if(droneState["drones"][0]["signalChain"].toString()==droneOrderText)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(droneState["drones"][0]["signalChain"].toString()==droneOrderText,
+            "drone full preset sets adapted supported order");
+        check(static_cast<bool>(droneState["drones"][0]["chain"]["equalizer"]["enabled"])
+            &&!droneState["drones"][0]["signalChain"].toString().containsChar('A'),
+            "drone full preset restores tuned values without unsupported Arp");
+        auto samplerFull=commandTo(*p.get(),R"({"operation":"sampler","action":"fullPreset","id":0,"name":"Drone Grit"})");
+        check(static_cast<bool>(samplerFull["ok"]),samplerFull["error"].toString().toRawUTF8());
+        const auto samplerOrder=musicalPresetOrder("Drone Grit",MusicalPresetTarget::sampler).text();
+        const auto samplerOrderText=juce::String::fromUTF8(samplerOrder.data(),static_cast<int>(samplerOrder.size()));
+        juce::var samplerState;
+        for(unsigned n=0;n<500;++n){
+            pressAudio(*p);samplerState=snapOf(*p);
+            if(samplerState["samplers"][0]["signalChain"].toString()==samplerOrderText)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(samplerState["samplers"][0]["signalChain"].toString()==samplerOrderText,
+            "sampler full preset sets adapted supported order");
+        // Explicit empty chain persists; missing MixerState falls back to default.
+        check(static_cast<bool>(commandTo(*p.get(),R"({"operation":"mixer","action":"chain","inputId":0,"order":""})")["ok"]),
+            "explicit empty input chain admitted");
+        const auto emptyState=snapOf(*p);
+        check(emptyState["mixer"]["inputs"][0]["fxSlots"].size()==0
+            &&emptyState["hostedEffectChain"]["order"].toString().isEmpty(),
+            "explicit empty chain remains empty");
+        juce::MemoryBlock savedEmpty;p->getStateInformation(savedEmpty);
+        auto pEmpty=makeProcessor();
+        pEmpty->setStateInformation(savedEmpty.getData(),static_cast<int>(savedEmpty.getSize()));
+        for(unsigned n=0;n<8;++n)pressAudio(*pEmpty);
+        const auto restoredEmpty=snapOf(*pEmpty);
+        check(restoredEmpty["mixer"]["inputs"][0]["fxSlots"].size()==0
+            &&restoredEmpty["hostedEffectChain"]["order"].toString().isEmpty(),
+            "saved explicit empty chain restores empty");
+        juce::MemoryBlock savedDefault;
+        auto pDefault=makeProcessor();pDefault->getStateInformation(savedDefault);
+        auto xml=pDefault->getXmlFromBinary(savedDefault.getData(),static_cast<int>(savedDefault.getSize()));
+        check(xml!=nullptr,"default state XML decodes");
+        xml->removeChildElement(xml->getChildByName("MixerState"),true);
+        juce::MemoryBlock missingMixer;pDefault->copyXmlToBinary(*xml,missingMixer);
+        auto pMissing=makeProcessor();
+        pMissing->setStateInformation(missingMixer.getData(),static_cast<int>(missingMixer.getSize()));
+        for(unsigned n=0;n<8;++n)pressAudio(*pMissing);
+        const auto restoredMissing=snapOf(*pMissing);
+        check(restoredMissing["mixer"]["inputs"][0]["fxSlots"].size()==11
+            &&restoredMissing["hostedEffectChain"]["order"].toString()=="QCATFODBKZG",
+            "missing MixerState falls back to QCATFODBKZG");
+        // Direct InputMixer processing proves slots beyond four and both new
+        // native backends are real DSP rather than list-only entries.
+        {
+            InputMixer bypass, slot10;
+            MixerSettings base{};base.input.fx[10].backend=InputFxBackend::griz;base.input.fx[10].enabled=true;
+            MixerSettings off=base;off.input.fx[10].enabled=false;
+            check(validMixerSettings(base)&&slot10.configure(base)&&bypass.configure(off),
+                "slot ten Griz configuration admitted on both mixers");
+            slot10.prepare(48000);bypass.prepare(48000);
+            double difference=0.0;
+            for(int n=0;n<4096;++n){
+                if(n%block==0){slot10.begin();bypass.begin();}
+                const float phase=static_cast<float>(n)*0.13f;
+                const float left=0.25f*std::sin(phase),right=0.2f*std::cos(phase);
+                const auto on=slot10.process(left,right);
+                const auto dry=bypass.process(left,right);
+                difference+=std::abs(static_cast<double>(on.wet.left)-dry.wet.left)
+                    +std::abs(static_cast<double>(on.wet.right)-dry.wet.right);
+                check(std::isfinite(on.wet.left)&&std::isfinite(on.wet.right),"slot ten processing finite");
+            }
+            check(difference>1e-4,"slot ten processes audible DSP beyond old four-slot capacity");
+            auto realBackend=[&](InputFxBackend backend,bool arp){
+                InputMixer mixer;MixerSettings settings{};
+                auto& fx=settings.input.fx[0];fx.backend=backend;fx.enabled=true;
+                if(arp){fx.arp=ArpSettings{};fx.arp.enabled=true;}
+                check(validMixerSettings(settings),"input backend validation");
+                check(mixer.configure(settings),"input mixer configure");
+                mixer.prepare(48000);
+                double changed=0.0;
+                for(int n=0;n<26000;++n){
+                    if(n%block==0)mixer.begin();
+                    const float phase=static_cast<float>(n)*0.11f;
+                    const float left=0.3f*std::sin(phase),right=0.22f*std::cos(phase);
+                    const auto taps=mixer.process(left,right);
+                    changed+=std::abs(static_cast<double>(taps.wet.left)-left)
+                        +std::abs(static_cast<double>(taps.wet.right)-right);
+                }
+                check(changed>1e-3,"real input DSP changes output for new/upper input backend");
+            };
+            realBackend(InputFxBackend::arpDelay,true);
+            realBackend(InputFxBackend::overdrive,false);
+        }
+        // Live InputId 0 Arp Delay graph handoff after fresh prepare. The default
+        // QCATFODBKZG slot 2 is bypassed native:arpDelay; a later shared mixer enable,
+        // toggle or curated input preset must reuse the prepared graph with real Arp
+        // DSP and zero audio-callback allocations at 64/128.
+        {
+            auto setInputProbe=[&](AionProcessor& p){
+                check(static_cast<bool>(commandTo(p,R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"]),
+                    "input Arp probe sync off");
+                check(static_cast<bool>(commandTo(p,R"({"operation":"setParameter","id":"masterGain","value":1})")["ok"]),
+                    "input Arp probe master gain");
+                check(static_cast<bool>(commandTo(p,R"({"operation":"setParameter","id":"inputMonitor","value":1})")["ok"]),
+                    "input Arp probe monitor on");
+                check(static_cast<bool>(commandTo(p,R"({"operation":"setParameter","id":"metronomeEnabled","value":0})")["ok"]),
+                    "input Arp probe metronome off");
+                for(int n=0;n<8;++n)pressAudio(p);
+            };
+            const int probeBlocks=192;
+            auto probeInput=[&](AionProcessor& p,std::vector<float>* record,const std::vector<float>* reference,
+                    double& energy,double& difference){
+                juce::AudioBuffer<float> buffer(2,block);
+                juce::MidiBuffer midi;
+                energy=0.0;difference=0.0;
+                for(int b=0;b<probeBlocks;++b){
+                    for(int i=0;i<block;++i){
+                        const int n=b*block+i;
+                        const float phase=static_cast<float>(n)*0.031f;
+                        buffer.setSample(0,i,0.25f*std::sin(phase)+0.08f*std::sin(phase*3.0f));
+                        buffer.setSample(1,i,0.20f*std::cos(phase*1.25f)+0.07f*std::sin(phase*2.9f));
+                    }
+                    watching=true;p.processBlock(buffer,midi);watching=false;
+                    midi.clear();
+                    for(int c=0;c<2;++c)for(int i=0;i<block;++i){
+                        const float sample=buffer.getSample(c,i);
+                        check(std::isfinite(sample),"input Arp probe finite PCM");
+                        energy+=std::abs(static_cast<double>(sample));
+                        const std::size_t offset=(static_cast<std::size_t>(b)*block+i)*2u+static_cast<std::size_t>(c);
+                        if(record)(*record)[offset]=sample;
+                        if(reference)difference+=std::abs(static_cast<double>(sample)-(*reference)[offset]);
+                    }
+                }
+            };
+            auto mixerFxSet=[&](AionProcessor& p,int slot,bool enabled){
+                juce::var request=juce::JSON::parse(R"({"operation":"mixer","action":"fx","inputId":0})");
+                auto* object=request.getDynamicObject();
+                object->setProperty("slot",slot);
+                object->setProperty("enabled",enabled);
+                return sendTo(p,object);
+            };
+            {
+                auto p=makeProcessor();
+                setInputProbe(*p);
+                const auto dryState=snapOf(*p);
+                const auto* drySlots=dryState["mixer"]["inputs"][0]["fxSlots"].getArray();
+                check(drySlots&&drySlots->size()==11
+                    &&(*drySlots)[2].getProperty("backend",{}).toString()=="native:arpDelay"
+                    &&!static_cast<bool>((*drySlots)[2].getProperty("enabled",true)),
+                    "fresh default input Arp slot is bypassed native:arpDelay");
+                std::vector<float> baseline(static_cast<std::size_t>(probeBlocks)*block*2u,0.0f);
+                double baseEnergy=0.0,baseDiff=0.0;
+                probeInput(*p,&baseline,nullptr,baseEnergy,baseDiff);
+                check(baseEnergy>0.5,"live input Arp dry baseline is audible");
+                const auto enabledReply=mixerFxSet(*p,2,true);
+                check(static_cast<bool>(enabledReply["ok"]),enabledReply["error"].toString().toRawUTF8());
+                double onEnergy=0.0,onDiff=0.0;
+                const auto beforeOnOps=operations;
+                probeInput(*p,nullptr,&baseline,onEnergy,onDiff);
+                check(operations==beforeOnOps,"live input Arp enable callback zero allocation/free");
+                check(onEnergy>0.5&&onDiff>1e-4,"live-enabled input Arp produces real DSP");
+                const auto disabledReply=mixerFxSet(*p,2,false);
+                check(static_cast<bool>(disabledReply["ok"]),disabledReply["error"].toString().toRawUTF8());
+                double offEnergy=0.0,offDiff=0.0;
+                probeInput(*p,nullptr,&baseline,offEnergy,offDiff);
+                check(offEnergy>0.5&&offDiff<1e-6,"input Arp bypass returns exact dry output");
+                const auto reenabledReply=mixerFxSet(*p,2,true);
+                check(static_cast<bool>(reenabledReply["ok"]),reenabledReply["error"].toString().toRawUTF8());
+                double reEnergy=0.0,reDiff=0.0;
+                const auto beforeReOps=operations;
+                probeInput(*p,nullptr,&baseline,reEnergy,reDiff);
+                check(operations==beforeReOps,"re-enabled input Arp callback zero allocation/free");
+                check(reEnergy>0.5&&reDiff>1e-4,"re-enabled input Arp produces real DSP");
+                p.reset();
+            }
+            {
+                auto makeEthereal=[&](bool disableArp){
+                    auto p=makeProcessor();
+                    setInputProbe(*p);
+                    auto applied=commandTo(*p,R"({"operation":"mixer","action":"applyFactoryPreset","inputId":0,"name":"Ethereal"})");
+                    check(static_cast<bool>(applied["ok"]),applied["error"].toString().toRawUTF8());
+                    if(disableArp){
+                        auto disabled=mixerFxSet(*p,2,false);
+                        check(static_cast<bool>(disabled["ok"]),disabled["error"].toString().toRawUTF8());
+                    }
+                    return p;
+                };
+                auto withArp=makeEthereal(false);
+                const auto etherealState=snapOf(*withArp);
+                const auto* etherealSlots=etherealState["mixer"]["inputs"][0]["fxSlots"].getArray();
+                check(etherealState["hostedEffectChain"]["order"].toString()=="KBAQCTFODZG"
+                    &&etherealSlots&&etherealSlots->size()==11
+                    &&(*etherealSlots)[2].getProperty("backend",{}).toString()=="native:arpDelay"
+                    &&static_cast<bool>((*etherealSlots)[2].getProperty("enabled",false)),
+                    "Ethereal input preset keeps enabled A at slot 2");
+                auto withoutArp=makeEthereal(true);
+                const auto withoutState=snapOf(*withoutArp);
+                const auto* withoutSlots=withoutState["mixer"]["inputs"][0]["fxSlots"].getArray();
+                check(withoutSlots&&withoutSlots->size()==11
+                    &&(*withoutSlots)[2].getProperty("backend",{}).toString()=="native:arpDelay"
+                    &&!static_cast<bool>((*withoutSlots)[2].getProperty("enabled",true)),
+                    "Ethereal A-disabled reference keeps slot 2 bypassed");
+                std::vector<float> withWindow(static_cast<std::size_t>(probeBlocks)*block*2u,0.0f);
+                std::vector<float> withoutWindow(withWindow.size(),0.0f);
+                double withEnergy=0.0,dummy=0.0,withoutEnergy=0.0;
+                const auto beforeEtherealOps=operations;
+                probeInput(*withArp,&withWindow,nullptr,withEnergy,dummy);
+                check(operations==beforeEtherealOps,"Ethereal input Arp callback zero allocation/free");
+                probeInput(*withoutArp,&withoutWindow,nullptr,withoutEnergy,dummy);
+                double arpDifference=0.0;
+                for(std::size_t i=0;i<withWindow.size();++i)
+                    arpDifference+=std::abs(static_cast<double>(withWindow[i])-withoutWindow[i]);
+                check(withEnergy>0.5&&withoutEnergy>0.5,"Ethereal input window is audible");
+                check(arpDifference>1e-4,"Ethereal slot-2 A adds real Arp DSP");
+                withArp.reset();withoutArp.reset();
+            }
+        }
+        // Enabled native input A with an unavailable prepared graph must fail
+        // closed to silence instead of silently bypassing to the dry signal,
+        // with zero allocation on the audio callback.
+        {
+            InputMixer unavailable;
+            MixerSettings settings{};
+            auto& arp=settings.input.fx[0];
+            arp.backend=InputFxBackend::arpDelay;arp.enabled=true;arp.arp=ArpSettings{};arp.arp.enabled=true;
+            check(validMixerSettings(settings),"fail-closed input Arp settings valid");
+            check(unavailable.configure(settings),"fail-closed input Arp configure");
+            unavailable.forceArpGraphUnavailableForTest(true);
+            unavailable.prepare(48000.0);
+            const auto beforeOps=operations;
+            watching=true;
+            double wetEnergy=0.0,dryEnergy=0.0;
+            bool finite=true;
+            for(int n=0;n<4096;++n){
+                if(n%block==0)unavailable.begin();
+                const float phase=static_cast<float>(n)*0.017f;
+                const float left=0.30f*std::sin(phase),right=0.22f*std::cos(phase*1.1f);
+                const auto taps=unavailable.process(left,right);
+                finite=finite&&std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right);
+                wetEnergy+=std::abs(static_cast<double>(taps.wet.left))
+                    +std::abs(static_cast<double>(taps.wet.right));
+                dryEnergy+=std::abs(static_cast<double>(taps.dry.left))
+                    +std::abs(static_cast<double>(taps.dry.right));
+            }
+            watching=false;
+            check(operations==beforeOps,"unavailable input Arp callback zero allocation/free");
+            check(finite&&dryEnergy>1.0,"unavailable input Arp dry tap remains valid input");
+            check(wetEnergy==0.0,"enabled input Arp without prepared graph fails closed instead of dry bypass");
+        }
+        // Non-Standalone unit tests must fail closed for device configuration.
+        auto noStandalone=commandTo(*p.get(),R"({"operation":"audioConfig","action":"get"})");
+        check(!static_cast<bool>(noStandalone["ok"])
+            &&noStandalone["error"].toString().containsIgnoreCase("Standalone"),
+            "audioConfig rejects unavailable Standalone holder");
+        p.reset();pEmpty.reset();pDefault.reset();pMissing.reset();
+    }
+    if(const auto result=liveWorkflowDisabledArpConfigureTests())return result;
+    if(const auto result=liveWorkflowOverdriveTests(block,root))return result;
+    if(const auto result=liveWorkflowDirectMixerTempoRaceTests(block))return result;
+    if(const auto result=liveWorkflowProcessorTempoRaceTests(block,root))return result;
+    curatedPresetAudioTests(block,root);
+    // Persistent multi-folder discovery, Unicode/spaces, nested bundles, dedupe,
+    // async scan, cancellation and safe failure handling.
+    {
+        const auto rootA=root.getChildFile(juce::String::fromUTF8("scan root \xC3\xBC with spaces"));
+        const auto rootB=root.getChildFile("scan root B");
+        const auto rootC=root.getChildFile("scan root C slow");
+        check(rootA.createDirectory().wasOk()&&rootB.createDirectory().wasOk()&&rootC.createDirectory().wasOk(),
+            "scan test roots create");
+        const auto nested=rootA.getChildFile("nested").getChildFile("deep");
+        check(nested.createDirectory().wasOk(),"nested scan directory");
+        const auto bundleA=nested.getChildFile("nested-a.lv2");
+        const auto bundleB=rootB.getChildFile("root-b.lv2");
+        writeScanFixtureLv2(bundleA,"http://aion.invalid/scan/nested-a","Scan Nested A");
+        writeScanFixtureLv2(bundleB,"http://aion.invalid/scan/root-b","Scan Root B");
+        // Metadata-only VST3 bundles: moduleinfo.json describes the classes and
+        // there is no binary module to load. Invalid bundles are skipped safely.
+        const auto bundleVst3A=nested.getChildFile("nested-vst3.vst3");
+        const auto bundleVst3B=rootB.getChildFile("root-vst3.vst3");
+        writeScanFixtureVst3(bundleVst3A,"Scan Nested VST3","41494F4E5343414E0000000000000001","Instrument");
+        writeScanFixtureVst3(bundleVst3B,"Scan Root VST3","41494F4E5343414E0000000000000002","Fx");
+        const auto invalidVst3=rootB.getChildFile("invalid-vst3.vst3");
+        check(invalidVst3.getChildFile("Contents").getChildFile("Resources").createDirectory().wasOk(),
+            "invalid VST3 fixture directory");
+        check(invalidVst3.getChildFile("Contents").getChildFile("Resources")
+            .getChildFile("moduleinfo.json").replaceWithText("{ not valid json"),"invalid VST3 moduleinfo");
+        const auto invalidLv2=rootB.getChildFile("invalid-lv2.lv2");
+        check(invalidLv2.createDirectory().wasOk(),"invalid LV2 fixture directory");
+        // Optional symlink/junction cycle; if the platform denies creation,
+        // report it in evidence instead of claiming cycle coverage.
+        const auto cycleLink=rootA.getChildFile("nested").getChildFile("cycle-to-root");
+        auto nativePath=[](const juce::File& file){
+#if JUCE_WINDOWS
+            return std::filesystem::path(file.getFullPathName().toWideCharPointer());
+#else
+            return std::filesystem::path(file.getFullPathName().toRawUTF8());
+#endif
+        };
+        const bool cycleCreated=createScanDirectoryCycle(cycleLink,rootA);
+        auto p=makeProcessor();
+        pressAudio(*p);
+        p->setProjectAutosaveDebounceForTest(0);
+        p->setProjectAutosaveRetryDelayForTest(0);
+        const auto configRevisionBefore=p->projectOpenEditRevisionForTest();
+        auto paths=pluginCall(*p,"getPaths");
+        check(static_cast<bool>(paths["ok"])&&paths["folders"].size()==0,"fresh plugin scan folders empty");
+        const auto notDirectory=root.getChildFile("not-a-directory.txt");
+        check(notDirectory.replaceWithText("x"),"non-directory fixture");
+        auto invalid=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",root.getChildFile("missing").getFullPathName());});
+        check(!static_cast<bool>(invalid["ok"]),"missing plugin scan folder rejected");
+        invalid=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",notDirectory.getFullPathName());});
+        check(!static_cast<bool>(invalid["ok"]),"file plugin scan path rejected");
+        auto added=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",rootA.getFullPathName());});
+        check(static_cast<bool>(added["ok"])&&added["folders"].size()==1,"root A added persistently");
+        auto duplicate=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",rootA.getFullPathName()+"/");});
+        check(!static_cast<bool>(duplicate["ok"])&&duplicate["error"].toString().containsIgnoreCase("already exists"),
+            "duplicate canonical plugin folder rejected");
+        added=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",rootB.getFullPathName());});
+        check(static_cast<bool>(added["ok"])&&added["folders"].size()==2,"multiple plugin scan folders persist");
+        // Overlapping configured roots prove canonical candidate deduplication.
+        added=pluginCall(*p,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",nested.getFullPathName());});
+        check(static_cast<bool>(added["ok"])&&added["folders"].size()==3,"overlapping nested plugin scan folder persists");
+        check(snapOf(*p)["pluginScanFolders"].size()==3,"snapshot exposes persistent plugin folders");
+        check(configDir.getChildFile("plugin-scan-folders.json").existsAsFile(),"plugin folder metadata persisted beside config");
+        for(unsigned n=0;n<32;++n){pressAudio(*p);(void)snapOf(*p);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        check(p->projectOpenEditRevisionForTest()==configRevisionBefore
+            &&p->projectAutosaveAttemptsForTest()==0
+            &&snapOf(*p)["projectAutosaveState"].toString()=="idle",
+            "plugin folder add/remove is not a durable project edit or autosave trigger");
+        p.reset();
+        auto reloaded=makeProcessor();
+        pressAudio(*reloaded);
+        reloaded->setProjectAutosaveDebounceForTest(0);
+        reloaded->setProjectAutosaveRetryDelayForTest(0);
+        const auto reloadedConfigRevision=reloaded->projectOpenEditRevisionForTest();
+        paths=pluginCall(*reloaded,"getPaths");
+        check(static_cast<bool>(paths["ok"])&&paths["folders"].size()==3,"plugin folders reload after restart");
+        auto started=pluginCall(*reloaded,"scanFolders");
+        check(static_cast<bool>(started["ok"])&&static_cast<bool>(started["scanning"]),"async plugin scan starts");
+        const auto startedSerial=static_cast<juce::int64>(started["scanState"]["serial"]);
+        juce::var result;
+        bool finished=false;
+        for(unsigned n=0;n<5000;++n){
+            result=pluginCall(*reloaded,"scanResult");
+            if(static_cast<bool>(result["ok"])&&!static_cast<bool>(result["scanState"]["active"])
+                &&static_cast<juce::int64>(result["scanState"]["completedSerial"])>=startedSerial){finished=true;break;}
+            pressAudio(*reloaded);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(finished,"async plugin scan completes with message-owned service");
+        check(result["status"].toString().startsWith("Scan complete"),result["status"].toString().toRawUTF8());
+        const auto* found=result["plugins"].getArray();
+        check(found!=nullptr,"scan result plugin array");
+        int countA=0,countB=0,countVst3A=0,countVst3B=0,countInvalid=0;
+        for(const auto& item:*found){
+            const auto name=item.getProperty("name",{}).toString();
+            const auto format=item.getProperty("format",{}).toString();
+            const auto identifier=item.getProperty("identifier",{}).toString();
+            if(name=="Scan Nested A"
+                &&identifier=="http://aion.invalid/scan/nested-a"
+                &&format=="LV2")++countA;
+            if(name=="Scan Root B"
+                &&identifier=="http://aion.invalid/scan/root-b"
+                &&format=="LV2")++countB;
+            if(name=="Scan Nested VST3"&&format=="VST3"
+                &&identifier.toLowerCase().contains("nested-vst3.vst3")
+                &&static_cast<bool>(item.getProperty("isInstrument",false))
+                &&static_cast<juce::int64>(item.getProperty("uniqueId",static_cast<juce::int64>(0)))!=0)++countVst3A;
+            if(name=="Scan Root VST3"&&format=="VST3"
+                &&identifier.toLowerCase().contains("root-vst3.vst3")
+                &&!static_cast<bool>(item.getProperty("isInstrument",true))
+                &&static_cast<juce::int64>(item.getProperty("uniqueId",static_cast<juce::int64>(0)))!=0)++countVst3B;
+            if(name.containsIgnoreCase("invalid"))++countInvalid;
+        }
+        check(countA==1&&countB==1&&countVst3A==1&&countVst3B==1&&countInvalid==0
+            &&found->size()==4,
+            "nested recursive scan deduplicates VST3/LV2 bundles, skips invalid bundles and rejects cycles");
+        // Cancellation: a large harmless folder makes cancellation deterministic;
+        // worker checks the atomic flag inside directory/file iteration.
+        for(unsigned n=0;n<3500;++n){
+            const auto file=rootC.getChildFile("noise-"+juce::String(static_cast<int>(n))+".txt");
+            std::ofstream stream(file.getFullPathName().toStdString(),std::ios::binary);
+            stream.put('x');
+        }
+        added=pluginCall(*reloaded,"addPath",[&](juce::DynamicObject& o){o.setProperty("path",rootC.getFullPathName());});
+        check(static_cast<bool>(added["ok"])&&added["folders"].size()==4,"slow scan folder added");
+        started=pluginCall(*reloaded,"scanFolders");
+        check(static_cast<bool>(started["ok"]),"slow plugin scan starts");
+        auto cancelled=pluginCall(*reloaded,"cancelScan");
+        check(static_cast<bool>(cancelled["ok"]),"cancelScan admitted");
+        finished=false;
+        for(unsigned n=0;n<5000;++n){
+            result=pluginCall(*reloaded,"scanResult");
+            if(!static_cast<bool>(result["scanState"]["active"])){finished=true;break;}
+            pressAudio(*reloaded);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(finished&&result["status"].toString().containsIgnoreCase("cancel"),
+            "plugin scan cancellation reports honest cancelled status");
+        // Safe failures: configured root disappears before scan.
+        auto removed=pluginCall(*reloaded,"removePath",[&](juce::DynamicObject& o){o.setProperty("path",rootC.getFullPathName());});
+        check(static_cast<bool>(removed["ok"])&&removed["folders"].size()==3,"slow scan root removed");
+        removed=pluginCall(*reloaded,"removePath",[&](juce::DynamicObject& o){o.setProperty("path",rootB.getFullPathName());});
+        check(static_cast<bool>(removed["ok"])&&removed["folders"].size()==2,"second scan root removed");
+        if(cycleCreated){std::error_code removeError;std::filesystem::remove(nativePath(cycleLink),removeError);}
+        check(rootA.deleteRecursively(),"scan root A removed for failure fixture");
+        started=pluginCall(*reloaded,"scanFolders");
+        check(static_cast<bool>(started["ok"]),"failing scan starts");
+        finished=false;
+        for(unsigned n=0;n<5000;++n){
+            result=pluginCall(*reloaded,"scanResult");
+            if(!static_cast<bool>(result["scanState"]["active"])){finished=true;break;}
+            pressAudio(*reloaded);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(finished&&result["status"].toString().startsWith("Scan failed")
+            &&result["error"].toString().containsIgnoreCase("Unavailable scan path"),
+            "missing plugin root fails safely with useful status");
+        removed=pluginCall(*reloaded,"removePath",[&](juce::DynamicObject& o){o.setProperty("path",nested.getFullPathName());});
+        check(static_cast<bool>(removed["ok"])&&removed["folders"].size()==1,"overlapping nested scan root removed");
+        removed=pluginCall(*reloaded,"removePath",[&](juce::DynamicObject& o){o.setProperty("path",rootA.getFullPathName());});
+        check(static_cast<bool>(removed["ok"])&&removed["folders"].size()==0,"all persistent plugin roots removed");
+        for(unsigned n=0;n<32;++n){pressAudio(*reloaded);(void)snapOf(*reloaded);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        check(reloaded->projectOpenEditRevisionForTest()==reloadedConfigRevision
+            &&reloaded->projectAutosaveAttemptsForTest()==0
+            &&snapOf(*reloaded)["projectAutosaveState"].toString()=="idle",
+            "plugin scans and folder removal are not durable project edits or autosave triggers");
+        reloaded.reset();
+        auto finalCheck=makeProcessor();
+        paths=pluginCall(*finalCheck,"getPaths");
+        check(static_cast<bool>(paths["ok"])&&paths["folders"].size()==0,"removed plugin roots persist across restart");
+        std::cout<<"PASS live workflow batch at "<<block<<": curated full/chain presets, default 11-slot input processing, "
+            "explicit/missing state, concurrent input tempo/Arp handoff, zero-allocation Arp/Overdrive, "
+            "persistent VST3/LV2 recursive scan/dedupe/invalid/failure"
+            <<(cycleCreated?" with symlink cycle":" (symlink cycle unavailable on this host)")<<"\n";
+    }
+    root.deleteRecursively();
+    return 0;
+}
+// Explicit saved-state compatibility: curated Lo-Fi Tape state round-trips
+// order/enables/values, and an older saved chain containing reverse V remains
+// loadable unchanged. Kept shallow (main -> helper -> setStateInformation) to
+// avoid stacking the large host-state parser on top of the live-batch frames.
+static int savedStateCompatibilityTests(int block){
+    using namespace aion;
+    check(block==64||block==128,"saved state compatibility block size");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-saved-state-"+juce::Uuid().toString());
+    check(root.createDirectory().wasOk(),"saved state isolated root");
+    const auto metadataFile=root.getChildFile("config").getChildFile("recent.json");
+    check(metadataFile.getParentDirectory().createDirectory().wasOk(),"saved state config dir");
+    auto makeProcessor=[&](){
+        auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,root.getChildFile("recovery"));
+        p->setPlayConfigDetails(2,2,8000,block);
+        p->prepareToPlay(8000,block);
+        return p;
+    };
+    juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+    auto pumpOne=[&](AionProcessor& p){
+        audio.clear();p.processBlock(audio,midi);midi.clear();
+    };
+    auto snapshotOf=[](AionProcessor& p){
+        return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+    };
+    auto sendCommand=[&](AionProcessor& p,juce::var request){
+        auto state=snapshotOf(p);
+        auto* object=request.getDynamicObject();
+        object->setProperty("generation",state["generation"]);
+        object->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p.request({request});
+    };
+    auto matchesCuratedLoFi=[&](const juce::var& track){
+        const auto* curated=musicalPresetSettings("Lo-Fi Tape");
+        if(!curated)return false;
+        return track["signalChain"].toString()=="ZGCQDATFOBK"
+            &&static_cast<bool>(track["equalizer"]["enabled"])==curated->equalizer.enabled
+            &&static_cast<bool>(track["compressor"]["enabled"])==curated->compressor.enabled
+            &&static_cast<bool>(track["delay"]["enabled"])==curated->delay.enabled
+            &&static_cast<bool>(track["reverb"]["enabled"])==curated->reverb.enabled
+            &&static_cast<bool>(track["dusk"]["enabled"])==curated->dusk.enabled
+            &&static_cast<bool>(track["zigZ"]["enabled"])==curated->zigZ.enabled
+            &&static_cast<bool>(track["griz"]["enabled"])==curated->griz.enabled
+            &&static_cast<bool>(track["drives"]["overdrive"]["enabled"])==curated->drives[1].enabled
+            &&std::abs(static_cast<double>(track["equalizer"]["values"]["lcFreq"])
+                -static_cast<double>(curated->equalizer.values[0]))<1e-4
+            &&std::abs(static_cast<double>(track["compressor"]["values"]["threshold"])
+                -static_cast<double>(curated->compressor.values[0]))<1e-4
+            &&std::abs(static_cast<double>(track["delay"]["values"]["time"])
+                -static_cast<double>(curated->delay.values[0]))<1e-6
+            &&std::abs(static_cast<double>(track["drives"]["overdrive"]["values"]["drive"])
+                -static_cast<double>(curated->drives[1].values[0]))<1e-4
+            &&std::abs(static_cast<double>(track["zigZ"]["values"]["rate"])
+                -static_cast<double>(curated->zigZ.values[0]))<1e-6
+            &&std::abs(static_cast<double>(track["griz"]["values"]["rate"])
+                -static_cast<double>(curated->griz.values[0]))<1e-6;
+    };
+    {
+        auto p=makeProcessor();
+        for(int n=0;n<4;++n)pumpOne(*p);
+        juce::var request(new juce::DynamicObject());
+        auto* object=request.getDynamicObject();
+        object->setProperty("operation","fullPreset");
+        object->setProperty("action","apply");
+        object->setProperty("track",0);
+        object->setProperty("name","Lo-Fi Tape");
+        const auto reply=sendCommand(*p,request);
+        check(static_cast<bool>(reply["ok"]),reply["error"].toString().toRawUTF8());
+        const auto wanted=static_cast<int>(reply["requestId"]);
+        juce::var applied;
+        for(unsigned n=0;n<40000;++n){
+            pumpOne(*p);applied=snapshotOf(*p);
+            const auto terminal=applied["fullPresetTerminal"];
+            if(!static_cast<bool>(applied["fullPresetPending"])
+                &&static_cast<bool>(terminal["present"])
+                &&static_cast<int>(terminal["request"])==wanted
+                &&terminal["status"].toString()=="ready"
+                &&static_cast<bool>(terminal["audioReady"]))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(static_cast<bool>(applied["fullPresetTerminal"]["audioReady"])
+            &&matchesCuratedLoFi(applied["tracks"][0]),
+            "curated Lo-Fi Tape full preset applies order/enables/values before save");
+        juce::MemoryBlock saved;p->getStateInformation(saved);
+        auto restored=makeProcessor();
+        restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+        juce::var restoredState;
+        bool restoredReady=false;
+        for(unsigned n=0;n<20000;++n){
+            pumpOne(*restored);restoredState=snapshotOf(*restored);
+            if(matchesCuratedLoFi(restoredState["tracks"][0])){restoredReady=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(restoredReady,
+            "saved curated Lo-Fi Tape state restores order/enables/values");
+    }
+    {
+        auto legacy=makeProcessor();
+        for(int n=0;n<4;++n)pumpOne(*legacy);
+        juce::var chainRequest(new juce::DynamicObject());
+        auto* object=chainRequest.getDynamicObject();
+        object->setProperty("operation","signalChain");
+        object->setProperty("action","set");
+        object->setProperty("track",0);
+        object->setProperty("order","ZGCQDATFOVBK");
+        const auto chainReply=sendCommand(*legacy,chainRequest);
+        check(static_cast<bool>(chainReply["ok"]),chainReply["error"].toString().toRawUTF8());
+        for(int n=0;n<8;++n)pumpOne(*legacy);
+        check(snapshotOf(*legacy)["tracks"][0]["signalChain"].toString()=="ZGCQDATFOVBK",
+            "legacy reversed-V chain applied before save");
+        juce::MemoryBlock saved;legacy->getStateInformation(saved);
+        auto restored=makeProcessor();
+        restored->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+        juce::var restoredState;
+        bool restoredLegacy=false;
+        for(unsigned n=0;n<20000;++n){
+            pumpOne(*restored);restoredState=snapshotOf(*restored);
+            if(restoredState["tracks"][0]["signalChain"].toString()=="ZGCQDATFOVBK"){
+                restoredLegacy=true;break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(restoredLegacy,"saved legacy Lo-Fi reversed-V chain restores unchanged");
+    }
+    root.deleteRecursively();
+    return 0;
+}
 int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
@@ -5555,6 +7164,9 @@ int main(int argc, char **argv) {
         if(droneResult)return droneResult;
         const auto masterResult=masterRecordProcessorTests(block);
         if(masterResult)return masterResult;
+        if(const auto panicResult=panicProcessorTests(block))return panicResult;
+        if(const auto liveBatchResult=liveWorkflowBatchTests(block))return liveBatchResult;
+        if(const auto savedStateResult=savedStateCompatibilityTests(block))return savedStateResult;
         if(const auto hostedCore=hostedInstrumentCoreTests(block))return hostedCore;
         return hostedInstrumentProcessorTests(block);
     }
@@ -5562,6 +7174,13 @@ int main(int argc, char **argv) {
         const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
         if(const auto result=hostedInstrumentCoreTests(block))return result;
         return hostedInstrumentProcessorTests(block);
+    }
+    if (argc >= 2 && juce::String(argv[1]) == "--panic")
+        return panicProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--live-batch") {
+        const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
+        if(const auto result=liveWorkflowBatchTests(block))return result;
+        return savedStateCompatibilityTests(block);
     }
     if (argc >= 2 && juce::String(argv[1]) == "--master-record") {
         const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
@@ -5574,6 +7193,7 @@ int main(int argc, char **argv) {
         return reaperExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;
     check(block == 64 || block == 128, "block");
+    if(const auto liveBatchResult=liveWorkflowBatchTests(block))return liveBatchResult;
     // The external-CLI wait can outlive the 30 s autosave debounce. Keep this
     // long-lived processor away from the owner's real app-data recovery archive.
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
@@ -5717,18 +7337,11 @@ int main(int argc, char **argv) {
                                             server.id(), exportRoot.getFullPathName()}),
               "external CLI start");
         const auto deadline = juce::Time::getMillisecondCounterHiRes() + 40000;
-        struct Pump final : juce::Timer {
-            std::function<void()> tick;
-            void timerCallback() override { tick(); }
-        } timer;
-        timer.tick = [&] {
+        while (child.isRunning() && juce::Time::getMillisecondCounterHiRes() < deadline) {
+            server.serviceOnceForTest();
             pump();
-            if (!child.isRunning() || juce::Time::getMillisecondCounterHiRes() > deadline)
-                juce::MessageManager::getInstance()->stopDispatchLoop();
-        };
-        timer.startTimer(3);
-        juce::MessageManager::getInstance()->runDispatchLoop();
-        timer.stopTimer();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         const bool timedOut = child.isRunning();
         if (timedOut)
             child.kill();

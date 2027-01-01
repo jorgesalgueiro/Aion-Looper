@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/LoopBank.h"
+#include "core/ArpDelayGraph.h"
+#include "core/ArpSettings.h"
 #include "core/SignalChain.h"
 #include "core/Equalizer.h"
 #include "core/EqSettings.h"
@@ -22,6 +24,11 @@
 #include <string_view>
 #include <type_traits>
 namespace aion {
+// Tempo is published by the audio owner (configureSync) and read by the
+// message owner when preparing Arp graphs. Keep it lock-free so neither side
+// allocates or blocks; the two owners never share mutable graph state.
+static_assert(std::atomic<double>::is_always_lock_free,
+    "InputMixer tempo atomic must be lock-free");
 // One-strip input mixer/router foundation. InputId 0 is the stable logical
 // input strip; device/channel indices are never identities. All processing and
 // meter taps are bounded, allocation-free and lock-free on the audio owner.
@@ -36,14 +43,18 @@ enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Drive kernel with the fixed owner-approved fuzz DriveKind) and native:griz
 // (the existing native Griz DSP); the bounded registry can gain backends later
 // without renumbering existing IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7,fuzz=8,griz=9};
-// Fixed native:drive/native:fuzz kind contracts. No kind UI or per-slot kind
-// field exists; each backend reuses its existing Drive controls/ranges/presets.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7,fuzz=8,griz=9,arpDelay=10,overdrive=11};
+// Fixed native:drive/native:fuzz/native:overdrive kind contracts. No kind UI
+// or per-slot kind field exists; each backend reuses its existing Drive
+// controls/ranges/presets.
 inline constexpr DriveKind inputDriveKind=DriveKind::distortion;
 inline constexpr DriveKind inputFuzzKind=DriveKind::fuzz;
+inline constexpr DriveKind inputOverdriveKind=DriveKind::overdrive;
 inline DriveValues inputDriveDefaults() noexcept {return driveDefaults(inputDriveKind).values;}
 inline DriveValues inputFuzzDefaults() noexcept {return driveDefaults(inputFuzzKind).values;}
-inline constexpr std::size_t inputFxCapacity=4;
+inline DriveValues inputOverdriveDefaults() noexcept {return driveDefaults(inputOverdriveKind).values;}
+inline constexpr std::uint32_t inputArpSeed(std::size_t slot) noexcept {return 0x3001u+static_cast<std::uint32_t>(slot);}
+inline constexpr std::size_t inputFxCapacity=11;
 inline constexpr int inputFxChunkCapacity=4096;
 // Fixed native:reverb contract: convolution engine only, existing six controls
 // and frozen convolution preset names/values; no engine selector or kind field.
@@ -62,6 +73,11 @@ inline constexpr std::uint32_t inputDuskSeed(std::size_t slot) noexcept {
     return 0x2001u+static_cast<std::uint32_t>(slot);
 }
 inline constexpr std::size_t inputDuskPoolPerSlot=3;
+// Arp Delay prepared graphs use the same off-audio pool handoff: a graph owns
+// a 4 s ring, so it is built only for enabled/needed A slots and retired
+// lock-free for message-thread collection. Direct prepare/open graphs cover
+// restored enabled A slots; live enables allocate off audio.
+inline constexpr std::size_t inputArpPoolPerSlot=2;
 struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
     bool enabled=false;
@@ -83,6 +99,9 @@ struct InputFxSettings {
     std::uint8_t zigZPreset=0;
     GrizValues griz=grizDefaults();
     std::uint8_t grizPreset=0;
+    ArpSettings arp{};
+    DriveValues overdrive=inputOverdriveDefaults();
+    std::uint8_t overdrivePreset=0;
 };
 inline ZigZSettings inputZigZSettings(const InputFxSettings& fx) noexcept {
     ZigZSettings state{};
@@ -104,6 +123,18 @@ inline GrizSettings inputGrizSettings(const InputFxSettings& fx) noexcept {
     state.enabled=fx.enabled;
     state.preset=fx.grizPreset;
     return state;
+}
+inline DriveSettings inputOverdriveSettings(const InputFxSettings& fx) noexcept {
+    DriveSettings state{};
+    state.values=fx.overdrive;
+    state.enabled=fx.enabled;
+    state.preset=fx.overdrivePreset;
+    return state;
+}
+inline void normalizeInputFxEnabled(InputFxSettings& fx) noexcept {
+    const bool active=fx.backend==InputFxBackend::empty?false:fx.enabled;
+    if(fx.backend==InputFxBackend::empty)fx.enabled=false;
+    fx.arp.enabled=fx.backend==InputFxBackend::arpDelay?active:false;
 }
 inline DuskSettings inputDuskSettings(const InputFxSettings& fx) noexcept {
     DuskSettings state{};
@@ -177,6 +208,8 @@ inline char inputFxLetter(InputFxBackend backend) noexcept {
         case InputFxBackend::zigZ:return 'Z';
         case InputFxBackend::fuzz:return 'F';
         case InputFxBackend::griz:return 'G';
+        case InputFxBackend::arpDelay:return 'A';
+        case InputFxBackend::overdrive:return 'O';
         default:return '\0';
     }
 }
@@ -186,7 +219,7 @@ inline bool reorderInputFx(InputFxChain& chain,std::string_view order) noexcept 
     std::array<bool,inputFxCapacity> used{};
     for(std::size_t i=0;i<order.size();++i){
         InputFxBackend backend=InputFxBackend::empty;
-        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::griz);++b)
+        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::overdrive);++b)
             if(inputFxLetter(static_cast<InputFxBackend>(b))==order[i])backend=static_cast<InputFxBackend>(b);
         if(backend==InputFxBackend::empty)return false;
         next[i].backend=backend;
@@ -202,8 +235,11 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay
         &&fx.backend!=InputFxBackend::drive&&fx.backend!=InputFxBackend::reverb
         &&fx.backend!=InputFxBackend::dusk&&fx.backend!=InputFxBackend::zigZ
-        &&fx.backend!=InputFxBackend::fuzz&&fx.backend!=InputFxBackend::griz)return false;
+        &&fx.backend!=InputFxBackend::fuzz&&fx.backend!=InputFxBackend::griz
+        &&fx.backend!=InputFxBackend::arpDelay&&fx.backend!=InputFxBackend::overdrive)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
+    if(fx.backend!=InputFxBackend::arpDelay&&fx.arp.enabled)return false;
+    if(fx.backend==InputFxBackend::arpDelay&&fx.arp.enabled!=fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.equalizerPreset>eqPresetNames.size())return false;
     if(fx.equalizerPreset&&fx.parameters!=eqPresetValues(fx.equalizerPreset))return false;
@@ -219,6 +255,10 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     driveState.values=fx.drive;driveState.enabled=fx.enabled;driveState.preset=fx.drivePreset;
     if(!validDriveSettings(inputDriveKind,driveState))return false;
     if(!validDriveSettings(inputFuzzKind,inputFuzzSettings(fx)))return false;
+    if(!validDriveSettings(inputOverdriveKind,inputOverdriveSettings(fx)))return false;
+    if(fx.backend==InputFxBackend::arpDelay){
+        if(!validArpSettings(fx.arp))return false;
+    }else if(fx.arp!=ArpSettings{}||fx.arp.enabled)return false;
     if(fx.reverbPreset>reverbPresetNames.size())return false;
     const auto reverbState=inputReverbSettings(fx);
     if(reverbState.engine!=ReverbEngine::convolution||!validReverbSettings(reverbState))return false;
@@ -245,13 +285,15 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&(fx.fuzz!=inputFuzzDefaults()||fx.fuzzPreset!=0))return false;
     if(fx.backend!=InputFxBackend::griz
         &&(fx.griz!=grizDefaults()||fx.grizPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::overdrive
+        &&(fx.overdrive!=inputOverdriveDefaults()||fx.overdrivePreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
     for(const auto& fx:chain)if(!validInputFxSettings(fx))return false;
     return true;
 }
-// Input FX-only preset library. Presets capture the complete four-slot FX chain
+// Input FX-only preset library. Presets capture the complete bounded FX chain
 // and never strip gain/routing/monitor fields. IDs are stable monotonic anchors
 // separate from the user-facing UTF-8 name. Library ownership is message-side;
 // the audio owner only receives the resolved InputFxChain through MixerSettings.
@@ -405,7 +447,7 @@ struct InputStripSettings {
     bool solo=false; // Monitor-only; never edits M, DRY or WET.
     LoopCaptureTap loopCaptureTap=LoopCaptureTap::wet;
     InputFxChain fx{};
-    InputChainOrder order{}; // Explicit native+hosted order; empty means native slots 0..3.
+    InputChainOrder order{}; // Explicit native+hosted order; empty means native slots in placement order.
     std::uint64_t chainEpoch=0; // Runtime-only host handoff boundary; never persisted.
 };
 struct MixerSettings {
@@ -437,7 +479,7 @@ struct InputStripView {
 struct InputTapSample {Stereo dry{},wet{},metered{},performed{};};
 class InputMixer {
 public:
-    InputMixer(){snap();adoptHandles.fill(-1);adoptDuskHandles.fill(-1);}
+    InputMixer(){snap();adoptHandles.fill(-1);adoptDuskHandles.fill(-1);adoptArpHandles.fill(-1);}
     void prepare(double sampleRate) noexcept {
         rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000.0;
         rampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
@@ -445,27 +487,35 @@ public:
         duskFadeFrames=reverbFadeFrames;
         zigZFadeFrames=reverbFadeFrames;
         grizFadeFrames=reverbFadeFrames;
-        tempo=120.0;
+        tempo.store(120.0,std::memory_order_release);
         MixerConfig pending{};
-        for(unsigned n=0;n<63&&configs.pop(pending);++n)
+        for(unsigned n=0;n<63&&configs->pop(pending);++n)
             if(validMixerSettings(pending.settings))settings=pending.settings;
         resetReverbRuntime(true);
         resetDuskRuntime(true);
+        resetArpRuntime(true);
         ReverbPoolReturn returned{};
         while(reverbReturns.pop(returned)){}
         DuskPoolReturn returnedDusk{};
         while(duskReturns.pop(returnedDusk)){}
+        ArpPoolReturn returnedArp{};
+        while(arpReturns.pop(returnedArp)){}
         for(std::size_t i=0;i<inputFxCapacity;++i){
             reverbPoolFree[i]=static_cast<std::uint16_t>((1u<<inputReverbPoolPerSlot)-1u);
             for(auto& graph:reverbPool[i])graph.reset();
             duskPoolFree[i]=static_cast<std::uint16_t>((1u<<inputDuskPoolPerSlot)-1u);
             for(auto& graph:duskPool[i])graph.reset();
+            arpPoolFree[i]=static_cast<std::uint16_t>((1u<<inputArpPoolPerSlot)-1u);
+            for(auto& graph:arpPool[i])graph.reset();
+            directArps[i].reset();
         }
         adoptStaged.store(false,std::memory_order_release);
         adoptHandles.fill(-1);
         adoptDuskHandles.fill(-1);
+        adoptArpHandles.fill(-1);
         seenReverbOpenSerial=reverbOpenSerial.load(std::memory_order_acquire);
         seenDuskOpenSerial=duskOpenSerial.load(std::memory_order_acquire);
+        seenArpOpenSerial=arpOpenSerial.load(std::memory_order_acquire);
         inputMeter.prepare(rate);
         recordMeter.prepare(rate);
         snap();prepareDelayStorage();
@@ -473,6 +523,7 @@ public:
         // native:dusk slots already prepared by an earlier prepare().
         prepareZigZStorage();
         prepareGrizStorage();
+        prepareArpStorage();
         fxPrepared=false;prepareFx();
         fxPrepared=true;
         for(std::size_t i=0;i<inputFxCapacity;++i){
@@ -480,27 +531,36 @@ public:
             messageReverbShapeValid[i]=fx.backend==InputFxBackend::reverb;
             if(messageReverbShapeValid[i])messageReverbShape[i]=fx.reverb;
             messageDuskBackend[i]=fx.backend==InputFxBackend::dusk&&effects[i].duskActive!=nullptr;
+            messageArpBackend[i]=fx.backend==InputFxBackend::arpDelay&&effects[i].arpActive!=nullptr;
         }
     }
     // Audio-owner tempo update. Delay sync derives its read position without
     // allocating; unrelated/disabled slots and non-synced delays do no work.
     void setTempo(double bpm) noexcept {
         if(!std::isfinite(bpm)||bpm<10.0||bpm>999.0)bpm=120.0;
-        if(tempo==bpm)return;
-        tempo=bpm;
+        if(tempo.load(std::memory_order_acquire)==bpm)return;
+        tempo.store(bpm,std::memory_order_release);
         for(std::size_t i=0;i<inputFxCapacity;++i){
-            (*zigZs)[i].setBpm(tempo);
+            (*zigZs)[i].setBpm(bpm);
             auto& runtime=effects[i];auto& delay=(*delays)[i];
+            if(runtime.arpActive){
+                ArpRenderSettings comp;
+                auto arp=settings.input.fx[i].arp;arp.enabled=settings.input.fx[i].enabled;
+                if(compileArpSettings(arp,bpm,inputArpSeed(i),comp))runtime.arpActive->setBpmImmediate(comp.values[6]);
+            }
             if(!runtime.delayEngaged||!runtime.delaySettings.values[6])continue;
             if(!runtime.delaySettings.enabled&&delay.idle())continue;
-            (void)delay.set(runtime.delaySettings,tempo);
+            (void)delay.set(runtime.delaySettings,bpm);
         }
     }
+    // Native test seam only: simulate a prepared Arp graph becoming unavailable.
+    void forceArpGraphUnavailableForTest(bool unavailable) noexcept {arpGraphUnavailableForTest=unavailable;}
     bool configure(const MixerSettings& next) noexcept {
         if(!validMixerSettings(next))return false;
         reclaimReverbHandles();
         reclaimDuskHandles();
-        if(!configs.canPush())return false;
+        reclaimArpHandles();
+        if(!configs->canPush())return false;
         const auto openSerial=reverbOpenSerial.load(std::memory_order_acquire);
         if(openSerial!=seenReverbOpenSerial){
             for(std::size_t i=0;i<inputFxCapacity;++i)messageReverbShapeValid[i]=false;
@@ -511,14 +571,22 @@ public:
             for(std::size_t i=0;i<inputFxCapacity;++i)messageDuskBackend[i]=false;
             seenDuskOpenSerial=duskSerial;
         }
+        const auto arpSerial=arpOpenSerial.load(std::memory_order_acquire);
+        if(arpSerial!=seenArpOpenSerial){
+            for(std::size_t i=0;i<inputFxCapacity;++i)messageArpBackend[i]=false;
+            seenArpOpenSerial=arpSerial;
+        }
         MixerConfig config{};
         config.settings=next;
         config.reverbHandle.fill(-1);
         config.duskHandle.fill(-1);
+        config.arpHandle.fill(-1);
         std::array<int,inputFxCapacity> acquired{};
         acquired.fill(-1);
         std::array<int,inputFxCapacity> acquiredDusk{};
         acquiredDusk.fill(-1);
+        std::array<int,inputFxCapacity> acquiredArp{};
+        acquiredArp.fill(-1);
         bool ok=true;
         if(fxPrepared){
             for(std::size_t i=0;i<inputFxCapacity;++i){
@@ -549,11 +617,25 @@ public:
                 }
                 config.duskHandle[i]=static_cast<std::int8_t>(handle);
             }
+            if(ok)for(std::size_t i=0;i<inputFxCapacity;++i){
+                const auto& fx=next.input.fx[i];
+                // A bypassed Arp slot needs no graph until it is enabled; an
+                // already-prepared graph is retained while the slot stays A.
+                if(fx.backend!=InputFxBackend::arpDelay||messageArpBackend[i]||!fx.enabled)continue;
+                const int handle=acquireArpHandle(i);
+                if(handle<0){ok=false;break;}
+                acquiredArp[i]=handle;
+                if(!prepareArpGraph(*arpPool[i][static_cast<std::size_t>(handle)],fx,i)){
+                    ok=false;break;
+                }
+                config.arpHandle[i]=static_cast<std::int8_t>(handle);
+            }
         }
-        if(!ok||!configs.push(config)){
+        if(!ok||!configs->push(config)){
             for(std::size_t i=0;i<inputFxCapacity;++i){
                 if(acquired[i]>=0)freeReverbHandleNow(i,acquired[i]);
                 if(acquiredDusk[i]>=0)freeDuskHandleNow(i,acquiredDusk[i]);
+                if(acquiredArp[i]>=0)freeArpHandleNow(i,acquiredArp[i]);
             }
             return false;
         }
@@ -562,11 +644,13 @@ public:
             messageReverbShapeValid[i]=fx.backend==InputFxBackend::reverb;
             if(messageReverbShapeValid[i])messageReverbShape[i]=fx.reverb;
             messageDuskBackend[i]=fx.backend==InputFxBackend::dusk;
+            if(fx.backend!=InputFxBackend::arpDelay)messageArpBackend[i]=false;
+            else if(fx.enabled)messageArpBackend[i]=true;
         }
         return true;
     }
     // Sole message producer capacity check; audio only frees room.
-    bool canConfigure() const noexcept {return configs.canPush();}
+    bool canConfigure() const noexcept {return configs->canPush();}
     // Project-open staging: prepare all target Reverb graphs off the audio
     // callback before the install transaction is admitted. Audio adoption then
     // only swaps prepared handles and allocates nothing.
@@ -576,6 +660,7 @@ public:
         cancelAdopt();
         reclaimReverbHandles();
         reclaimDuskHandles();
+        reclaimArpHandles();
         for(std::size_t i=0;i<inputFxCapacity;++i){
             if(next.input.fx[i].backend!=InputFxBackend::reverb)continue;
             const int handle=acquireReverbHandle(i);
@@ -596,6 +681,15 @@ public:
                 cancelAdopt();return false;
             }
         }
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            if(next.input.fx[i].backend!=InputFxBackend::arpDelay||!next.input.fx[i].enabled)continue;
+            const int handle=acquireArpHandle(i);
+            if(handle<0){cancelAdopt();return false;}
+            adoptArpHandles[i]=static_cast<std::int8_t>(handle);
+            if(!prepareArpGraph(*arpPool[i][static_cast<std::size_t>(handle)],next.input.fx[i],i)){
+                cancelAdopt();return false;
+            }
+        }
         adoptStaged.store(true,std::memory_order_release);
         return true;
     }
@@ -604,28 +698,33 @@ public:
         for(std::size_t i=0;i<inputFxCapacity;++i){
             if(adoptHandles[i]>=0)freeReverbHandleNow(i,adoptHandles[i]);
             if(adoptDuskHandles[i]>=0)freeDuskHandleNow(i,adoptDuskHandles[i]);
+            if(adoptArpHandles[i]>=0)freeArpHandleNow(i,adoptArpHandles[i]);
         }
         adoptHandles.fill(-1);
         adoptDuskHandles.fill(-1);
+        adoptArpHandles.fill(-1);
     }
     // Project-open audio-boundary adoption: prevalidated, non-failing, snap.
     void adopt(const MixerSettings& next) noexcept {
         if(!validMixerSettings(next))return;
         reverbOpenSerial.fetch_add(1u,std::memory_order_release);
         duskOpenSerial.fetch_add(1u,std::memory_order_release);
+        arpOpenSerial.fetch_add(1u,std::memory_order_release);
         // Supersede every configuration queued before the install boundary. A
         // message-owner push after this sample is a genuinely newer intent.
         MixerConfig discarded{};
-        const auto pendingConfigs=configs.size();
-        for(std::uint32_t n=0;n<pendingConfigs&&configs.pop(discarded);++n){
+        const auto pendingConfigs=configs->size();
+        for(std::uint32_t n=0;n<pendingConfigs&&configs->pop(discarded);++n){
             for(std::size_t i=0;i<inputFxCapacity;++i){
                 if(discarded.reverbHandle[i]>=0)retireReverbHandle(i,discarded.reverbHandle[i]);
                 if(discarded.duskHandle[i]>=0)retireDuskHandle(i,discarded.duskHandle[i]);
+                if(discarded.arpHandle[i]>=0)retireArpHandle(i,discarded.arpHandle[i]);
             }
         }
         settings=next;snap();
         resetReverbRuntime(true);
         resetDuskRuntime(true);
+        resetArpRuntime(true);
         prepareFx();
         adoptStaged.store(false,std::memory_order_release);
     }
@@ -635,13 +734,16 @@ public:
         pendingHandles.fill(-1);
         std::array<std::int8_t,inputFxCapacity> pendingDuskHandles{};
         pendingDuskHandles.fill(-1);
+        std::array<std::int8_t,inputFxCapacity> pendingArpHandles{};
+        pendingArpHandles.fill(-1);
         MixerConfig config{};
         bool changed=false;
-        for(unsigned n=0;n<63&&configs.pop(config);++n){
+        for(unsigned n=0;n<63&&configs->pop(config);++n){
             if(!validMixerSettings(config.settings)){
                 for(std::size_t i=0;i<inputFxCapacity;++i){
                     if(config.reverbHandle[i]>=0)retireReverbHandle(i,config.reverbHandle[i]);
                     if(config.duskHandle[i]>=0)retireDuskHandle(i,config.duskHandle[i]);
+                    if(config.arpHandle[i]>=0)retireArpHandle(i,config.arpHandle[i]);
                 }
                 continue;
             }
@@ -657,6 +759,11 @@ public:
                     if(pendingDuskHandles[i]>=0)retireDuskHandle(i,pendingDuskHandles[i]);
                     pendingDuskHandles[i]=duskHandle;
                 }
+                const auto arpHandle=config.arpHandle[i];
+                if(arpHandle>=0){
+                    if(pendingArpHandles[i]>=0)retireArpHandle(i,pendingArpHandles[i]);
+                    pendingArpHandles[i]=arpHandle;
+                }
             }
         }
         if(changed){
@@ -668,9 +775,16 @@ public:
                 if(settings.input.fx[i].backend!=InputFxBackend::dusk&&pendingDuskHandles[i]>=0){
                     retireDuskHandle(i,pendingDuskHandles[i]);pendingDuskHandles[i]=-1;
                 }
+                // Retain a prepared Arp graph while the slot remains native A,
+                // even when bypassed: a later live enable reuses it without
+                // allocating on audio. Only leaving the A backend retires it.
+                if(settings.input.fx[i].backend!=InputFxBackend::arpDelay&&pendingArpHandles[i]>=0){
+                    retireArpHandle(i,pendingArpHandles[i]);pendingArpHandles[i]=-1;
+                }
             }
             applyPreparedReverbs(pendingHandles);
             applyPreparedDusks(pendingDuskHandles);
+            applyPreparedArps(pendingArpHandles);
         }
         syncFx();
     }
@@ -679,6 +793,34 @@ public:
         stripSample(left,right,dry,wet);
         finalizeSample(dry,wet);
         return last;
+    }
+    // Audio owner: hard live panic clears only runtime tails/state. Native slot
+    // settings, hosted chain configuration, faders, mute/solo and monitoring
+    // remain intact. Fixed work, no allocation or lock.
+    void panic() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];
+            const auto& target=settings.input.fx[i];
+            runtime.eq.reset();
+            if(runtime.compressorActive||runtime.compressorTail){
+                auto& compressor=(*compressors)[i];
+                compressor.cancelTransition();
+                compressor.reset();
+                if(!(target.backend==InputFxBackend::compressor&&target.enabled)){
+                    runtime.compressorActive=false;runtime.compressorTail=false;
+                }
+            }
+            if(runtime.delayEngaged&&delayReady[i])(*delays)[i].reset();
+            if(runtime.driveReady)(*drives)[i].reset();
+            if(runtime.fuzzReady)(*fuzzes)[i].reset();
+            if(runtime.overdriveReady)(*overdrives)[i].reset();
+            if(runtime.arpActive)runtime.arpActive->reset(inputArpSeed(i),0);
+            if(runtime.reverbActive)runtime.reverbActive->reset();
+            if(runtime.reverbPrevious){runtime.reverbPrevious->reset();runtime.reverbFadeRemaining=0;}
+            if(runtime.duskActive){runtime.duskActive->reset();runtime.duskFadeRemaining=0;}
+            if(runtime.zigZActive){runtime.zigZActive->reset();runtime.zigZFadeRemaining=0;}
+            if(runtime.grizActive){runtime.grizActive->reset();runtime.grizFadeRemaining=0;}
+        }
     }
     // Chunked path used by the engine when an InputId 0 hosted effect chain is
     // active. Native and hosted placements execute in the exact persisted/edited
@@ -791,13 +933,20 @@ private:
         Griz* grizActive=nullptr;
         unsigned grizFadeRemaining=0;
         GrizSettings grizSettings{};
+        bool overdriveReady=false;
+        DriveSettings overdriveSettings{};
+        ArpDelayGraph* arpActive=nullptr;
+        int arpHandle=-1;
+        bool arpWasEnabled=false;
     };
     struct ReverbPoolReturn {std::uint8_t slot=0,handle=0;};
     struct DuskPoolReturn {std::uint8_t slot=0,handle=0;};
+    struct ArpPoolReturn {std::uint8_t slot=0,handle=0;};
     struct MixerConfig {
         MixerSettings settings{};
         std::array<std::int8_t,inputFxCapacity> reverbHandle{};
         std::array<std::int8_t,inputFxCapacity> duskHandle{};
+        std::array<std::int8_t,inputFxCapacity> arpHandle{};
     };
     static_assert(std::is_trivially_copyable_v<MixerConfig>);
     void processNativeSlot(std::size_t i,float& wetLeft,float& wetRight) noexcept {
@@ -838,6 +987,23 @@ private:
         if(effect.fuzzReady&&!(*fuzzes)[i].isBypassed()){
             const auto out=(*fuzzes)[i].tick(wetLeft,wetRight);
             wetLeft=out[0];wetRight=out[1];
+        }
+        if(effect.overdriveReady&&!(*overdrives)[i].isBypassed()){
+            const auto out=(*overdrives)[i].tick(wetLeft,wetRight);
+            wetLeft=out[0];wetRight=out[1];
+        }
+        if(target.backend==InputFxBackend::arpDelay&&target.enabled){
+            bool processed=false;
+            if(effect.arpActive){
+                const float inLeft=wetLeft,inRight=wetRight;
+                float outLeft=inLeft,outRight=inRight;
+                if(effect.arpActive->process(&inLeft,&inRight,2,&outLeft,&outRight,1)){
+                    wetLeft=outLeft;wetRight=outRight;processed=true;
+                }
+            }
+            // Fail closed: an enabled native Arp Delay never silently falls back
+            // to the dry signal when its prepared graph is unavailable/failed.
+            if(!processed){wetLeft=0.0f;wetRight=0.0f;}
         }
         if(effect.reverbActive||effect.reverbPrevious){
             const float inputLeft=wetLeft,inputRight=wetRight;
@@ -1056,6 +1222,84 @@ private:
             runtime.duskFadeRemaining=0;
         }
     }
+    void reclaimArpHandles() noexcept {
+        ArpPoolReturn item{};
+        while(arpReturns.pop(item)){
+            if(item.slot>=inputFxCapacity||item.handle>=inputArpPoolPerSlot)continue;
+            const std::uint16_t bit=static_cast<std::uint16_t>(1u<<item.handle);
+            if(arpPoolFree[item.slot]&bit)continue;
+            arpPool[item.slot][item.handle].reset();
+            arpPoolFree[item.slot]|=bit;
+        }
+    }
+    int acquireArpHandle(std::size_t slot) noexcept {
+        for(std::size_t handle=0;handle<inputArpPoolPerSlot;++handle){
+            const std::uint16_t bit=static_cast<std::uint16_t>(1u<<handle);
+            if(!(arpPoolFree[slot]&bit))continue;
+            try {
+                arpPool[slot][handle]=std::make_unique<ArpDelayGraph>();
+            }catch(...){return -1;}
+            arpPoolFree[slot]&=static_cast<std::uint16_t>(~bit);
+            return static_cast<int>(handle);
+        }
+        return -1;
+    }
+    void freeArpHandleNow(std::size_t slot,int handle) noexcept {
+        if(slot>=inputFxCapacity||handle<0||handle>=static_cast<int>(inputArpPoolPerSlot))return;
+        arpPool[slot][static_cast<std::size_t>(handle)].reset();
+        arpPoolFree[slot]|=static_cast<std::uint16_t>(1u<<handle);
+    }
+    bool prepareArpGraph(ArpDelayGraph& graph,const InputFxSettings& target,std::size_t slot) noexcept {
+        ArpRenderSettings compiled;
+        auto arp=target.arp;
+        arp.enabled=target.enabled;
+        if(!compileArpSettings(arp,tempoValue(),inputArpSeed(slot),compiled))return false;
+        return graph.prepare(rate,compiled.values,inputArpSeed(slot),0,compiled.voicing);
+    }
+    void retireArpHandle(std::size_t slot,int handle) noexcept {
+        if(handle<0)return;
+        ArpPoolReturn item{static_cast<std::uint8_t>(slot),static_cast<std::uint8_t>(handle)};
+        (void)arpReturns.push(item);
+    }
+    void resetArpRuntime(bool returnHandles) noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];
+            if(returnHandles&&runtime.arpHandle>=0)
+                retireArpHandle(i,runtime.arpHandle);
+            runtime.arpActive=nullptr;runtime.arpHandle=-1;runtime.arpWasEnabled=false;
+        }
+    }
+    void applyPreparedArps(const std::array<std::int8_t,inputFxCapacity>& handles) noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            const auto handle=handles[i];
+            if(handle<0)continue;
+            if(handle>=static_cast<int>(inputArpPoolPerSlot)||!arpPool[i][static_cast<std::size_t>(handle)]){
+                retireArpHandle(i,handle);
+                continue;
+            }
+            auto& runtime=effects[i];
+            if(runtime.arpHandle>=0&&runtime.arpHandle!=handle)
+                retireArpHandle(i,runtime.arpHandle);
+            runtime.arpActive=arpPool[i][static_cast<std::size_t>(handle)].get();
+            runtime.arpHandle=handle;
+            runtime.arpWasEnabled=false;
+            // The message owner prepared the graph from an atomic tempo
+            // snapshot; audio adoption applies the current tempo immediately.
+            const auto desired=static_cast<float>(std::clamp(tempoValue(),30.0,300.0));
+            if(runtime.arpActive->targets()[6]!=desired)
+                (void)runtime.arpActive->setBpmImmediate(desired);
+        }
+    }
+    void prepareArpStorage() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            directArps[i].reset();
+            const auto& target=settings.input.fx[i];
+            if(target.backend!=InputFxBackend::arpDelay||!target.enabled)continue;
+            if(arpGraphUnavailableForTest)continue;
+            auto graph=std::make_unique<ArpDelayGraph>();
+            if(prepareArpGraph(*graph,target,i))directArps[i]=std::move(graph);
+        }
+    }
     void prepareZigZStorage() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
             ZigZSettings initial{};
@@ -1063,7 +1307,7 @@ private:
             if(target.backend==InputFxBackend::zigZ)initial=inputZigZSettings(target);
             auto& graph=(*zigZs)[i];
             (void)graph.prepare(rate,initial);
-            graph.setBpm(tempo);
+            graph.setBpm(tempoValue());
             effects[i].zigZActive=&graph;
             effects[i].zigZSettings=initial;
             effects[i].zigZFadeRemaining=0;
@@ -1088,7 +1332,7 @@ private:
             if(target.backend==InputFxBackend::delay){
                 initial.values=target.delay;initial.enabled=target.enabled;initial.preset=target.delayPreset;
             }
-            delayReady[i]=(*delays)[i].prepare(rate,initial,tempo);
+            delayReady[i]=(*delays)[i].prepare(rate,initial,tempoValue());
             effects[i].delayEngaged=false;
             effects[i].delaySettings=initial;
         }
@@ -1117,13 +1361,20 @@ private:
             }
             runtime.fuzzReady=fuzz.prepare(rate,inputFuzzKind,fuzzState);
             runtime.fuzzSettings=fuzzState;
+            auto& overdrive=(*overdrives)[i];
+            DriveSettings overdriveState=driveDefaults(inputOverdriveKind);
+            if(target.backend==InputFxBackend::overdrive){
+                overdriveState.values=target.overdrive;overdriveState.enabled=target.enabled;overdriveState.preset=target.overdrivePreset;
+            }
+            runtime.overdriveReady=overdrive.prepare(rate,inputOverdriveKind,overdriveState);
+            runtime.overdriveSettings=overdriveState;
             auto& delay=(*delays)[i];
             if(delayReady[i]){
                 DelaySettings next{};
                 if(target.backend==InputFxBackend::delay){
                     next.values=target.delay;next.enabled=target.enabled;next.preset=target.delayPreset;
                 }
-                if(delay.settings()!=next)(void)delay.set(next,tempo);
+                if(delay.settings()!=next)(void)delay.set(next,tempoValue());
                 delay.reset();
                 runtime.delayEngaged=true;
                 runtime.delaySettings=next;
@@ -1144,8 +1395,8 @@ private:
                     runtime.reverbSettings=runtime.reverbActive->settings();
                 }else{
                     const auto reverbTarget=inputReverbSettings(target);
-                    if(prepareReverbGraph(directReverbs[i],reverbTarget,i)){
-                        runtime.reverbActive=&directReverbs[i];
+                    if(prepareReverbGraph((*directReverbs)[i],reverbTarget,i)){
+                        runtime.reverbActive=&(*directReverbs)[i];
                         runtime.reverbSettings=reverbTarget;
                     }
                 }
@@ -1172,6 +1423,20 @@ private:
                             runtime.duskFadeRemaining=0;
                         }else freeDuskHandleNow(i,handle);
                     }
+                }
+            }
+            runtime.arpActive=nullptr;runtime.arpHandle=-1;runtime.arpWasEnabled=false;
+            if(target.backend==InputFxBackend::arpDelay){
+                const auto staged=adoptStaged.load(std::memory_order_acquire)?adoptArpHandles[i]:-1;
+                if(staged>=0&&staged<static_cast<int>(inputArpPoolPerSlot)
+                    &&arpPool[i][static_cast<std::size_t>(staged)]){
+                    adoptArpHandles[i]=-1;
+                    runtime.arpActive=arpPool[i][static_cast<std::size_t>(staged)].get();
+                    runtime.arpHandle=staged;
+                    runtime.arpWasEnabled=target.enabled;
+                }else if(directArps[i]){
+                    runtime.arpActive=directArps[i].get();
+                    runtime.arpWasEnabled=target.enabled;
                 }
             }
             auto& zigZ=(*zigZs)[i];
@@ -1227,14 +1492,14 @@ private:
                 next.values=target.delay;next.enabled=target.enabled;next.preset=target.delayPreset;
                 if(delayReady[i]&&(!runtime.delayEngaged||runtime.delaySettings!=next)){
                     const bool wasEnabled=runtime.delayEngaged&&runtime.delaySettings.enabled;
-                    if(delay.set(next,tempo)){
+                    if(delay.set(next,tempoValue())){
                         if(!wasEnabled&&next.enabled)delay.armFirstEchoFade();
                         runtime.delayEngaged=true;runtime.delaySettings=next;
                     }
                 }
             }else if(runtime.delayEngaged&&runtime.delaySettings.enabled){
                 auto next=runtime.delaySettings;next.enabled=false;
-                if(delay.set(next,tempo))runtime.delaySettings=next;
+                if(delay.set(next,tempoValue()))runtime.delaySettings=next;
             }
             auto& drive=(*drives)[i];
             if(runtime.driveReady){
@@ -1256,6 +1521,32 @@ private:
                 }else if(runtime.fuzzSettings.enabled){
                     auto next=runtime.fuzzSettings;next.enabled=false;
                     if(fuzz.set(next))runtime.fuzzSettings=next;
+                }
+            }
+            auto& overdrive=(*overdrives)[i];
+            if(runtime.overdriveReady){
+                if(target.backend==InputFxBackend::overdrive){
+                    DriveSettings next{};
+                    next.values=target.overdrive;next.enabled=target.enabled;next.preset=target.overdrivePreset;
+                    if(runtime.overdriveSettings!=next&&overdrive.set(next))runtime.overdriveSettings=next;
+                }else if(runtime.overdriveSettings.enabled){
+                    auto next=runtime.overdriveSettings;next.enabled=false;
+                    if(overdrive.set(next))runtime.overdriveSettings=next;
+                }
+            }
+            if(runtime.arpActive){
+                if(target.backend==InputFxBackend::arpDelay&&target.enabled){
+                    ArpRenderSettings compiled;
+                    auto arp=target.arp;arp.enabled=true;
+                    if(compileArpSettings(arp,tempoValue(),inputArpSeed(i),compiled)){
+                        (void)runtime.arpActive->setTargets(compiled.values);
+                        (void)runtime.arpActive->setVoicing(compiled.voicing);
+                        if(!runtime.arpWasEnabled)(void)runtime.arpActive->reset(inputArpSeed(i),0);
+                        runtime.arpWasEnabled=true;
+                    }
+                }else if(runtime.arpWasEnabled){
+                    (void)runtime.arpActive->reset(inputArpSeed(i),0);
+                    runtime.arpWasEnabled=false;
                 }
             }
             if(runtime.reverbActive){
@@ -1326,6 +1617,7 @@ private:
             runtime.backend=target.backend;
         }
     }
+    double tempoValue() const noexcept {return tempo.load(std::memory_order_acquire);}
     void snap() noexcept {
         trimCurrent=settings.input.trim;
         faderCurrent=settings.input.fader;
@@ -1361,6 +1653,8 @@ private:
     // Fuzz reuses the same native Drive kernel with its own fixed DriveKind, so a
     // slot can cross between T and F without re-preparing on the audio callback.
     std::unique_ptr<std::array<Drive,inputFxCapacity>> fuzzes=std::make_unique<std::array<Drive,inputFxCapacity>>();
+    // Overdrive shares the same Drive kernel with its fixed overdrive kind.
+    std::unique_ptr<std::array<Drive,inputFxCapacity>> overdrives=std::make_unique<std::array<Drive,inputFxCapacity>>();
     // ZigZ state is prepared only on the stopped prepare boundary; live
     // enable/bypass/parameter/preset edits reuse the prepared instance.
     std::unique_ptr<std::array<ZigZ,inputFxCapacity>> zigZs=std::make_unique<std::array<ZigZ,inputFxCapacity>>();
@@ -1370,7 +1664,7 @@ private:
     // Reverb graphs are fixed-storage: direct graphs for stopped prepare/open,
     // plus a bounded per-slot pool for live shape/preset replacements prepared
     // off the audio callback and returned lock-free after retirement.
-    std::array<Reverb,inputFxCapacity> directReverbs{};
+    std::unique_ptr<std::array<Reverb,inputFxCapacity>> directReverbs=std::make_unique<std::array<Reverb,inputFxCapacity>>();
     std::array<std::array<std::unique_ptr<Reverb>,inputReverbPoolPerSlot>,inputFxCapacity> reverbPool{};
     std::array<std::uint16_t,inputFxCapacity> reverbPoolFree{};
     std::array<std::int8_t,inputFxCapacity> adoptHandles{};
@@ -1387,11 +1681,22 @@ private:
     std::array<bool,inputFxCapacity> messageDuskBackend{};
     std::atomic<std::uint32_t> duskOpenSerial{0};
     std::uint32_t seenDuskOpenSerial=0;
+    // Arp Delay prepared graph storage: direct graphs for restored enabled A
+    // slots and a bounded per-slot pool for live enables/edits.
+    std::array<std::unique_ptr<ArpDelayGraph>,inputFxCapacity> directArps{};
+    std::array<std::array<std::unique_ptr<ArpDelayGraph>,inputArpPoolPerSlot>,inputFxCapacity> arpPool{};
+    std::array<std::uint16_t,inputFxCapacity> arpPoolFree{};
+    std::array<std::int8_t,inputFxCapacity> adoptArpHandles{};
+    SpscQueue<ArpPoolReturn,64> arpReturns;
+    std::array<bool,inputFxCapacity> messageArpBackend{};
+    std::atomic<std::uint32_t> arpOpenSerial{0};
+    std::uint32_t seenArpOpenSerial=0;
     std::array<ReverbValues,inputFxCapacity> messageReverbShape{};
     std::array<bool,inputFxCapacity> messageReverbShapeValid{};
     std::atomic<std::uint32_t> reverbOpenSerial{0};
     std::uint32_t seenReverbOpenSerial=0;
     bool fxPrepared=false;
+    bool arpGraphUnavailableForTest=false;
     unsigned reverbFadeFrames=0,duskFadeFrames=0,zigZFadeFrames=0,grizFadeFrames=0;
     std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
@@ -1399,10 +1704,13 @@ private:
     std::unique_ptr<std::array<float,inputFxChunkCapacity>> wetRightScratch=std::make_unique<std::array<float,inputFxChunkCapacity>>();
     std::unique_ptr<std::array<InputTapSample,inputFxChunkCapacity>> tapsScratch=std::make_unique<std::array<InputTapSample,inputFxChunkCapacity>>();
     MixerSettings settings{};
-    SpscQueue<MixerConfig,64> configs;
+    // Full MixerConfig snapshots are large; keep the bounded queue on the
+    // construction-time heap so Engine remains safe in stack-allocated tests.
+    std::unique_ptr<SpscQueue<MixerConfig,64>> configs=std::make_unique<SpscQueue<MixerConfig,64>>();
     LoopMeter inputMeter{},recordMeter{};
     InputTapSample last{};
-    double rate=48000,tempo=120.0;
+    double rate=48000;
+    std::atomic<double> tempo{120.0};
     float rampStep=1.0f/960.0f;
     float trimCurrent=1.0f,faderCurrent=1.0f,muteCurrent=1.0f;
     float panLeftCurrent=1.0f,panRightCurrent=1.0f,monitorLevelCurrent=1.0f;

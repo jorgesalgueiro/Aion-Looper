@@ -7,6 +7,7 @@
 #include "plugin/LocalCommandServer.h"
 #include "core/DroneFactoryPresets.h"
 #include "core/FullPresetCatalog.h"
+#include "core/MusicalPresetCatalog.h"
 #include "core/DeviceCallbackScope.h"
 #include "core/ReaperProject.h"
 #include "core/Wav.h"
@@ -30,6 +31,7 @@
 #include "plugin/HostedInstrumentHost.h"
 #include "plugin/ProcessorHostedEffects.h"
 using namespace aion::hosted_detail;
+static bool droneFxFromFactoryFullPreset(std::string_view name,aion::DroneFxSettings& out);
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -834,6 +836,8 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     case aion::InputFxBackend::zigZ:return "native:zigZ";
     case aion::InputFxBackend::fuzz:return "native:fuzz";
     case aion::InputFxBackend::griz:return "native:griz";
+    case aion::InputFxBackend::arpDelay:return "native:arpDelay";
+    case aion::InputFxBackend::overdrive:return "native:overdrive";
     case aion::InputFxBackend::empty:return "empty";
     }
     return "empty";
@@ -880,6 +884,17 @@ juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset)
     if(backend==aion::InputFxBackend::griz&&preset&&preset<=aion::grizPresetNames.size()){
         const auto name=aion::grizPresetNames[preset-1];
         return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+    }
+    if(backend==aion::InputFxBackend::arpDelay&&preset&&preset<=aion::arpPresetNames.size()){
+        const auto name=aion::arpPresetNames[preset-1];
+        return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+    }
+    if(backend==aion::InputFxBackend::overdrive){
+        const auto presets=aion::drivePresets(aion::inputOverdriveKind);
+        if(preset&&preset<=presets.size()){
+            const auto name=presets[preset-1].name;
+            return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+        }
     }
     return {};
 }
@@ -954,6 +969,23 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.griz[n]),nullptr);
             }
+        }else if(effect.backend==aion::InputFxBackend::arpDelay){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.arp.preset)),nullptr);
+            fx.setProperty("voicing",effect.arp.voicing==aion::ArpVoicing::loose?"loose":"original",nullptr);
+            for(std::size_t n=0;n<aion::arpControls.size();++n){
+                const auto& spec=aion::arpControls[n];
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.arp.values[n]),nullptr);
+            }
+        }else if(effect.backend==aion::InputFxBackend::overdrive){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.overdrivePreset)),nullptr);
+            const auto controls=aion::driveControls(aion::inputOverdriveKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                if(spec.name.empty())continue;
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.overdrive[n]),nullptr);
+            }
         }
         fx.appendChild(values,nullptr);fxSlots.appendChild(fx,nullptr);
     }
@@ -977,7 +1009,8 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
         const auto backend=fx.getProperty("backend").toString();
         if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"
             &&backend!="native:drive"&&backend!="native:reverb"&&backend!="native:dusk"
-            &&backend!="native:zigZ"&&backend!="native:fuzz"&&backend!="native:griz"){
+            &&backend!="native:zigZ"&&backend!="native:fuzz"&&backend!="native:griz"
+            &&backend!="native:arpDelay"&&backend!="native:overdrive"){
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto values=fx.getChild(0);
@@ -1164,9 +1197,64 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.griz[n]=number;
             }
+        }else if(backend=="native:arpDelay"){
+            std::uint64_t preset=0;
+            if((fx.getNumProperties()!=4&&fx.getNumProperties()!=5)||!fx.hasProperty("preset")
+                ||(fx.getNumProperties()==5&&!fx.hasProperty("voicing"))
+                ||!mixerUnsigned(fx.getProperty("preset"),aion::arpPresetNames.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
+                ||values.getNumProperties()!=static_cast<int>(aion::arpControls.size())){
+                reason="Project input Arp Delay parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::arpDelay;
+            nextFx.arp.preset=static_cast<std::uint8_t>(preset);
+            nextFx.arp.enabled=enabled;
+            if(fx.hasProperty("voicing")){
+                const auto voicing=fx.getProperty("voicing").toString();
+                if(voicing=="loose")nextFx.arp.voicing=aion::ArpVoicing::loose;
+                else if(voicing=="original")nextFx.arp.voicing=aion::ArpVoicing::original;
+                else{reason="Project input Arp Delay voicing is invalid";return false;}
+            }
+            for(std::size_t n=0;n<aion::arpControls.size();++n){
+                const auto& spec=aion::arpControls[n];double number=0;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Arp Delay parameter outside range";return false;
+                }
+                nextFx.arp.values[n]=number;
+            }
+            if(!aion::validArpSettings(nextFx.arp)){reason="Project input Arp Delay preset is inconsistent";return false;}
+        }else if(backend=="native:overdrive"){
+            const auto controls=aion::driveControls(aion::inputOverdriveKind);
+            const auto presets=aion::drivePresets(aion::inputOverdriveKind);
+            std::uint64_t preset=0;
+            if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
+                ||!mixerUnsigned(fx.getProperty("preset"),presets.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0){
+                reason="Project input Overdrive parameters are invalid";return false;
+            }
+            int namedControls=0;
+            for(const auto& spec:controls)if(!spec.name.empty())++namedControls;
+            if(values.getNumProperties()!=namedControls){
+                reason="Project input Overdrive parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::overdrive;
+            nextFx.overdrivePreset=static_cast<std::uint8_t>(preset);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];double number=0;
+                if(spec.name.empty())continue;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Overdrive parameter outside range";return false;
+                }
+                nextFx.overdrive[n]=number;
+            }
         }else{
             reason="Project input FX slot is invalid or unsupported";return false;
         }
+        aion::normalizeInputFxEnabled(nextFx);
     }
     if(!aion::validInputFxChain(chain)){reason="Project mixer FX slot container is invalid";return false;}
     return true;
@@ -1369,6 +1457,23 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                 values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     effect.griz[n]);
             }
+        }else if(effect.backend==aion::InputFxBackend::arpDelay){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.arp.preset));
+            fx->setProperty("voicing",effect.arp.voicing==aion::ArpVoicing::loose?"loose":"original");
+            for(std::size_t n=0;n<aion::arpControls.size();++n){
+                const auto& spec=aion::arpControls[n];
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.arp.values[n]);
+            }
+        }else if(effect.backend==aion::InputFxBackend::overdrive){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.overdrivePreset));
+            const auto controls=aion::driveControls(aion::inputOverdriveKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                if(spec.name.empty())continue;
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.overdrive[n]);
+            }
         }else{
             fx->setProperty("preset",inputFxPresetName(effect.backend,effect.equalizerPreset));
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
@@ -1423,6 +1528,7 @@ const char* mixerLoopCaptureTapName(aion::LoopCaptureTap tap) noexcept {
 bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& next,
                              aion::InputFxLibrary& library,juce::String& reason){
     next={};library={};
+    next.input.fx=aion::defaultInputFxChain();
     unsigned count=0;
     for(const auto& child:state)if(child.hasType("MixerState"))++count;
     if(count==0)return true;
@@ -1573,6 +1679,67 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputF
     root->setProperty("inputs",inputs);
     return value;
 }
+static bool buildInputFxFromFactoryFullPreset(std::string_view name,double bpm,aion::InputFxChain& out,juce::String& error){
+    using namespace aion;
+    error={};
+    out=InputFxChain{};
+    if(isMusicalPreset(name)){
+        out=musicalPresetInputChain(name);
+        if(!validInputFxChain(out)){error="Curated input preset is invalid";return false;}
+        return true;
+    }
+    const FullPresetCompileInput input{std::isfinite(bpm)&&bpm>=30.0&&bpm<=300.0?bpm:120.0,1u,ArpVoicing::original};
+    const auto compiled=compileFullPreset(name,input);
+    if(compiled.status!=FullPresetStatus::ready){
+        error=juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size()));
+        return false;
+    }
+    if(compiled.settings.reverb.enabled&&compiled.settings.reverb.engine!=ReverbEngine::convolution){
+        error="Machine Reverb is not supported on inputs";return false;
+    }
+    std::string order;
+    for(const char letter:compiled.settings.chain.text())
+        if(std::string_view("QCATFODBKZG").find(letter)!=std::string_view::npos)order+=letter;
+    std::size_t slot=0;
+    for(const char letter:order){
+        if(slot>=inputFxCapacity){error="Input preset chain exceeds capacity";return false;}
+        auto& fx=out[slot++];
+        switch(letter){
+            case 'Q':fx.backend=InputFxBackend::equalizer;fx.enabled=compiled.settings.eq.enabled;
+                fx.parameters=compiled.settings.eq.values;fx.equalizerPreset=compiled.settings.eq.preset;break;
+            case 'C':fx.backend=InputFxBackend::compressor;fx.enabled=compiled.settings.compressor.enabled;
+                fx.compressor=compiled.settings.compressor.values;fx.compressorPreset=compiled.settings.compressor.preset;break;
+            case 'A':fx.backend=InputFxBackend::arpDelay;fx.arp=compiled.arp;fx.enabled=compiled.arp.enabled;break;
+            case 'T':fx.backend=InputFxBackend::drive;fx.enabled=compiled.settings.drives[0].enabled;
+                fx.drive=compiled.settings.drives[0].values;fx.drivePreset=compiled.settings.drives[0].preset;break;
+            case 'F':fx.backend=InputFxBackend::fuzz;fx.enabled=compiled.settings.drives[2].enabled;
+                fx.fuzz=compiled.settings.drives[2].values;fx.fuzzPreset=compiled.settings.drives[2].preset;break;
+            case 'O':fx.backend=InputFxBackend::overdrive;fx.enabled=compiled.settings.drives[1].enabled;
+                fx.overdrive=compiled.settings.drives[1].values;fx.overdrivePreset=compiled.settings.drives[1].preset;break;
+            case 'D':fx.backend=InputFxBackend::delay;fx.enabled=compiled.settings.delay.enabled;
+                fx.delay=compiled.settings.delay.values;fx.delayPreset=compiled.settings.delay.preset;break;
+            case 'B':fx.backend=InputFxBackend::reverb;fx.enabled=compiled.settings.reverb.enabled;
+                fx.reverb=compiled.settings.reverb.values;fx.reverbPreset=compiled.settings.reverb.convolutionPreset;break;
+            case 'K':fx.backend=InputFxBackend::dusk;fx.enabled=compiled.settings.dusk.enabled;
+                fx.dusk=compiled.settings.dusk.values;fx.duskPreset=compiled.settings.dusk.preset;break;
+            case 'Z':fx.backend=InputFxBackend::zigZ;fx.enabled=compiled.settings.zigZ.enabled;
+                fx.zigZ=compiled.settings.zigZ.values;fx.zigZPreset=compiled.settings.zigZ.preset;break;
+            case 'G':fx.backend=InputFxBackend::griz;fx.enabled=compiled.settings.griz.enabled;
+                fx.griz=compiled.settings.griz.values;fx.grizPreset=compiled.settings.griz.preset;break;
+            default:break;
+        }
+        normalizeInputFxEnabled(fx);
+    }
+    if(!validInputFxChain(out)){
+        error="Factory full preset cannot be represented on Input 0";return false;
+    }
+    return true;
+}
+static juce::String inputFxChainOrderText(const aion::InputFxChain& chain){
+    std::string order;
+    for(const auto& fx:chain)if(const char letter=aion::inputFxLetter(fx.backend))order+=letter;
+    return juce::String::fromUTF8(order.data(),static_cast<int>(order.size()));
+}
 juce::var meterReadingValue(const aion::LoopMeter::Reading& reading){
     auto* object=new juce::DynamicObject();
     juce::var value(object);
@@ -1666,8 +1833,8 @@ bool AionProcessor::effectiveInputAvailable(){
         &&hostedInstrument->hasRuntime()&&!hostedInstrument->activeFailed();
 }
 void AionProcessor::serviceHostedInstrument() noexcept {
-    if(hostedInstrument)hostedInstrument->drainRetired();
-    if(hostedEffect)hostedEffect->drainRetired();
+    if(hostedInstrument){hostedInstrument->servicePanicReset();hostedInstrument->drainRetired();}
+    if(hostedEffect){hostedEffect->servicePanicReset();hostedEffect->drainRetired();}
 }
 bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState& next,
         aion::MixerSettings nextMixer,bool updateMixer,std::unique_ptr<aion::HostedRuntime> runtime,
@@ -2038,6 +2205,7 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     projectRecoveryFile=recoveryRoot.getChildFile("recovery.aionp");
     projectRecoveryStatus="No autosave recovery is available";
     projectAutosaveStatus="Autosave recovery is not running";
+    loadPluginScanFolders();
     exportDestination=std::move(destination);
     outputLatencyReader=std::move(latencyReader);
     processorClockReader=clockReader?clockReader:&processorClockSeconds;
@@ -2065,6 +2233,9 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     syncBars=parameters.getRawParameterValue("syncBars");syncNum=parameters.getRawParameterValue("syncNum");
     syncDen=parameters.getRawParameterValue("syncDen");countIn=parameters.getRawParameterValue("countInVisual");countInAudio=parameters.getRawParameterValue("countInAudio");
     arpTiming=readArpTiming();
+    // Fresh/missing MixerState falls back to the approved real input chain:
+    // QCATFODBKZG (no V/Reverse), every effect bypassed for a neutral start.
+    mixerSettings.input.fx=aion::defaultInputFxChain();
     publishDroneSettings(); // Default ten-drone inventory is immediately coherent.
     trackerSession.song.ensureDefaults(); // One empty 16-row pattern and playlist [0].
 }
@@ -2118,6 +2289,9 @@ AionProcessor::~AionProcessor(){
     // A late picker callback must observe a dead owner and touch nothing.
     cancelSamplerChooser();
     samplerChooser.reset();samplerChooserLifetime.reset();
+    pluginScanChooserAlive->store(false,std::memory_order_release);
+    pluginScanChooser.reset();
+    stopPluginScanThread();
     engine.setHostedInstrumentSource(nullptr);
     hostedInstrument.reset();
     engine.setHostedEffectSource(nullptr);
@@ -8580,6 +8754,10 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="hello"||operation=="snapshot"||operation=="cancelExport"
         ||operation=="exportLoop"||operation=="cancelLoad"||operation=="chooseLoopFile"
         ||operation=="releaseStutter"||operation=="midiDevices"||operation=="setMidiDevice")return true;
+    // Only the state query is read-only. Device set/restart are app-level
+    // configuration, not durable project content, but must still respect the
+    // project-open commit fence like other live-owner mutations.
+    if(operation=="audioConfig")return action=="get"||action.isEmpty();
     if(operation=="fullPreset")return action=="list"||action=="get";
     if(operation=="midiConfig")return action=="save"||action=="cancelLearn";
     if(operation=="afx")return action.isEmpty()||action=="status"||action=="list"
@@ -8604,13 +8782,20 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="mixer")return action=="presets";
     if(operation=="hostedInstrument")return action=="formats"||action=="discover"||action=="get";
     if(operation=="hostedEffect")return action=="get";
-    if(operation=="pluginLibrary")return action=="get"||action=="list";
+    if(operation=="pluginLibrary")return action=="get"||action=="list"||action=="getPaths"||action=="paths"||action=="scanState"||action=="scanResult"||action=="cancelScan";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
 }
 namespace { bool droneInteger(const juce::var&,double&); }
 bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action,const juce::var& request){
+    if(operation=="panic")return false; // Non-destructive live panic is not a session edit.
     if(projectOpenReadOnlyRequest(operation,action))return false;
+    // App-level audio device and plugin scan-folder operations persist in
+    // device/config storage, never in the durable project or autosave revision.
+    if(operation=="audioConfig")return false;
+    if(operation=="pluginLibrary")
+        return action!="addPath"&&action!="removePath"&&action!="browsePath"
+            &&action!="scan"&&action!="scanFolders";
     // Learn arming, performance-mode override and explicit learn cancellation are
     // transient ownership, not saved MIDI mappings. The existing adoption retires
     // them deliberately; treating them as durable edits would break that contract.
@@ -8650,6 +8835,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceMidi();
     serviceSamplers();
     serviceHostedInstrument();
+    servicePluginScan();
     serviceMeters();
     serviceLoadResult();
     serviceReaperExport();
@@ -8689,8 +8875,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     // Priority owner barriers are never durable edits: STOP ALL/DEL/DEL ALL must
     // remain available while an open owns the commit boundary. They are routed
     // below against the exact transaction stage instead of being rejected here.
-    const bool projectOpenPriorityBarrier=operation=="loop"
-        &&(requestAction=="stopAll"||requestAction=="clear"||requestAction=="clearAll");
+    const bool projectOpenPriorityBarrier=operation=="panic"
+        ||(operation=="loop"&&(requestAction=="stopAll"||requestAction=="clear"||requestAction=="clearAll"));
     if((projectOpenCommitFence.load(std::memory_order_acquire)||hasPendingProjectOpenBarriers())
         &&!projectOpenReadOnly&&!projectOpenPriorityBarrier)
         return fail("A priority clear is still pending or the project open is committing; wait and retry");
@@ -8789,6 +8975,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 std::lock_guard guard(midiSettingsMutex);
                 result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
                 result->setProperty("hostedEffectChain",hostedEffectChainSnapshotLocked(false));
+                juce::Array<juce::var> folders;
+                for(const auto& folder:pluginScanFolders)folders.add(folder);
+                result->setProperty("pluginScanFolders",folders);
+                result->setProperty("pluginScan",pluginScanStateValue());
             }
             result->setProperty("hostedInstrument",hostedInstrumentSnapshot(false));
             result->setProperty("hostedEffect",hostedEffectSnapshot(false));
@@ -8958,6 +9148,99 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
          {std::lock_guard guard(midiSettingsMutex);
           for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i){const auto& p=inputFxLibrary.chainPresets[i];auto* o=new juce::DynamicObject;o->setProperty("kind","user");o->setProperty("id",static_cast<juce::int64>(p.id));o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}}
          result->setProperty("chainPresets",juce::var(presets));}
+        {
+            const auto bpm=(std::isfinite(latest.sync.settings.bpm)&&latest.sync.settings.bpm>=30.0
+                &&latest.sync.settings.bpm<=300.0)?latest.sync.settings.bpm:120.0;
+            if(bpm!=musicalPresetCatalogBpm||musicalPresetCatalogJson.isVoid()){
+            musicalPresetCatalogBpm=bpm;
+            auto inputFull=juce::Array<juce::var>{};
+            auto samplerFull=juce::Array<juce::var>{};
+            auto droneFull=juce::Array<juce::var>{};
+            for(std::size_t i=0;i<aion::fullPresetCount();++i){
+                const auto& record=aion::fullPresetAt(i);
+                const auto group=aion::fullPresetGroup(record.name);
+                const auto groupText=juce::String::fromUTF8(group.data(),static_cast<int>(group.size()));
+                const auto nameText=juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size()));
+                // Input full preset availability/order.
+                {
+                    aion::InputFxChain chain{};
+                    juce::String reason;
+                    const bool available=buildInputFxFromFactoryFullPreset(record.name,bpm,chain,reason);
+                    auto* e=new juce::DynamicObject();e->setProperty("name",nameText);e->setProperty("group",groupText);
+                    e->setProperty("available",available);e->setProperty("reason",reason);
+                    e->setProperty("order",inputFxChainOrderText(chain));
+                    inputFull.add(juce::var(e));
+                }
+                // Sampler full preset availability/order.
+                {
+                    bool available=false;std::string_view reason{};
+                    juce::String order;
+                    if(aion::isMusicalPreset(record.name)){
+                        aion::SamplerFxSettings adapted{};
+                        available=aion::buildMusicalPresetSampler(record.name,adapted);
+                        if(available)order=juce::String::fromUTF8(adapted.chain.text().data(),static_cast<int>(adapted.chain.text().size()));
+                        reason=available?"curated preset adapted to sampler-supported effects":"preset cannot be represented on samplers";
+                    }else{
+                        const aion::FullPresetCompileInput input{bpm,1u,aion::ArpVoicing::original};
+                        const auto compiled=aion::compileFullPreset(record.name,input);
+                        available=compiled.status==aion::FullPresetStatus::ready;reason=compiled.reason;
+                        if(available&&compiled.settings.arp.enabled){available=false;reason="Arp Delay is not supported by samplers";}
+                        if(available&&compiled.settings.reverb.enabled&&compiled.settings.reverb.engine!=aion::ReverbEngine::convolution){available=false;reason="Machine Reverb is not supported by samplers";}
+                        if(available){
+                            aion::SignalChain filtered{};filtered.codes={};filtered.size=0;
+                            for(const char code:compiled.settings.chain.text())
+                                if(aion::samplerEffectSupported(code)&&filtered.size<filtered.codes.size())filtered.codes[filtered.size++]=code;
+                            order=juce::String::fromUTF8(filtered.text().data(),static_cast<int>(filtered.text().size()));
+                        }
+                    }
+                    auto* e=new juce::DynamicObject();e->setProperty("name",nameText);e->setProperty("group",groupText);
+                    e->setProperty("available",available);
+                    e->setProperty("reason",juce::String::fromUTF8(reason.data(),static_cast<int>(reason.size())));
+                    e->setProperty("order",order);samplerFull.add(juce::var(e));
+                }
+                // Drone full preset availability/order.
+                {
+                    aion::DroneFxSettings adapted{};
+                    const bool available=droneFxFromFactoryFullPreset(record.name,adapted);
+                    auto* e=new juce::DynamicObject();e->setProperty("name",nameText);e->setProperty("group",groupText);
+                    e->setProperty("available",available);
+                    e->setProperty("reason",available?"preset adapted to drone-supported effects":"preset needs effects unavailable on drones");
+                    e->setProperty("order",available?juce::String::fromUTF8(adapted.chain.text().data(),static_cast<int>(adapted.chain.text().size())):juce::String{});
+                    droneFull.add(juce::var(e));
+                }
+            }
+            inputFullPresetCache=inputFull;
+            auto* catalog=new juce::DynamicObject();
+            auto* chainTargets=new juce::DynamicObject();
+            auto* fullTargets=new juce::DynamicObject();
+            const auto addChainTarget=[&](const char* targetName,aion::MusicalPresetTarget target){
+                juce::Array<juce::var> items;
+                const auto* infos=aion::musicalPresets();
+                for(std::size_t i=0;i<aion::musicalPresetCount();++i){
+                    const auto order=aion::musicalPresetOrder(infos[i].name,target);
+                    auto* e=new juce::DynamicObject();
+                    e->setProperty("name",juce::String::fromUTF8(infos[i].name.data(),static_cast<int>(infos[i].name.size())));
+                    e->setProperty("group",juce::String::fromUTF8(infos[i].group.data(),static_cast<int>(infos[i].group.size())));
+                    e->setProperty("order",juce::String::fromUTF8(order.text().data(),static_cast<int>(order.text().size())));
+                    items.add(juce::var(e));
+                }
+                chainTargets->setProperty(targetName,juce::var(items));
+            };
+            addChainTarget("loop",aion::MusicalPresetTarget::loop);
+            addChainTarget("input",aion::MusicalPresetTarget::input);
+            addChainTarget("drone",aion::MusicalPresetTarget::drone);
+            addChainTarget("sampler",aion::MusicalPresetTarget::sampler);
+            fullTargets->setProperty("loop",fullPresetCatalogArray());
+            fullTargets->setProperty("input",inputFull);
+            fullTargets->setProperty("sampler",samplerFull);
+            fullTargets->setProperty("drone",droneFull);
+            catalog->setProperty("chain",juce::var(chainTargets));
+            catalog->setProperty("full",juce::var(fullTargets));
+            musicalPresetCatalogJson=juce::var(catalog);
+            }
+            result->setProperty("inputFullPresets",inputFullPresetCache);
+            result->setProperty("presetCatalog",musicalPresetCatalogJson);
+        }
         {result->setProperty("fullPresets",fullPresetCatalogArray());const bool presetActive=fullPreset.active;const auto presetRequest=presetActive?fullPreset.request:fullPresetCompletion.request;const unsigned presetTarget=presetActive?fullPreset.track:fullPresetCompletion.track;const auto presetGeneration=presetActive?fullPreset.generation:fullPresetCompletion.generation;const bool presetAccepted=presetActive?false:fullPresetCompletion.accepted;const bool presetAudioReady=presetActive?false:fullPresetCompletion.audioReady;const auto presetCallback=presetActive?std::uint64_t{}:fullPresetCompletion.callbackSerial;const auto& presetStatus=presetActive?fullPresetStatus:fullPresetCompletion.status;result->setProperty("fullPresetStatus",juce::String::fromUTF8(presetStatus.c_str(),static_cast<int>(presetStatus.size())));result->setProperty("fullPresetRequest",static_cast<juce::int64>(presetRequest));result->setProperty("fullPresetAccepted",presetAccepted);result->setProperty("fullPresetPending",presetActive);result->setProperty("fullPresetTarget",static_cast<int>(presetTarget));result->setProperty("fullPresetGeneration",static_cast<juce::int64>(presetGeneration));result->setProperty("fullPresetAudioReady",presetAudioReady);result->setProperty("fullPresetCallbackSerial",static_cast<juce::int64>(presetCallback));auto* presetTerminal=new juce::DynamicObject;presetTerminal->setProperty("present",fullPresetCompletion.present);presetTerminal->setProperty("request",static_cast<juce::int64>(fullPresetCompletion.request));presetTerminal->setProperty("target",static_cast<int>(fullPresetCompletion.track));presetTerminal->setProperty("generation",static_cast<juce::int64>(fullPresetCompletion.generation));presetTerminal->setProperty("status",juce::String::fromUTF8(fullPresetCompletion.status.c_str(),static_cast<int>(fullPresetCompletion.status.size())));presetTerminal->setProperty("accepted",fullPresetCompletion.accepted);presetTerminal->setProperty("audioReady",fullPresetCompletion.audioReady);presetTerminal->setProperty("callbackSerial",static_cast<juce::int64>(fullPresetCompletion.callbackSerial));const bool presetSettingsMatch=fullPresetCompletion.settingsRemembered&&fullPresetSettingsMatchCurrent();presetTerminal->setProperty("settingsMatch",presetSettingsMatch);if(presetSettingsMatch&&fullPresetCompletion.status=="ready"&&fullPresetCompletion.accepted&&fullPresetCompletion.track<static_cast<unsigned>(tracks.size())){if(auto* adopted=tracks.getReference(static_cast<int>(fullPresetCompletion.track)).getDynamicObject()){auto* settings=new juce::DynamicObject;for(const auto* key:{"signalChain","equalizer","compressor","drives","delay","reverb","dusk","zigZ","griz","arp"})settings->setProperty(key,adopted->getProperty(key));presetTerminal->setProperty("settings",juce::var(settings));}}result->setProperty("fullPresetTerminal",juce::var(presetTerminal));}
     } else if(operation=="fullPreset") {
         const auto trackValue=request.getProperty("track",{});
@@ -9578,7 +9861,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             }
             HostedChainStage stage;
             juce::String stageError;
-            if(!stageInputChainOrderLocked(orderText,nullptr,next,stage,stageError))
+            const bool factoryChainPreset=!bracketOrder&&aion::isFactoryInputChainOrder(orderText);
+            if(!(factoryChainPreset
+                    ?stagePreservingNativeOrderLocked(orderText,next,stage,stageError)
+                    :stageInputChainOrderLocked(orderText,nullptr,next,stage,stageError)))
                 return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX chain"));
             if(!commitHostedChainStageLocked(stage,next,stageError))
                 return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX chain"));
@@ -9615,6 +9901,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(effect.backend==aion::InputFxBackend::zigZ){effect.zigZ=aion::zigZDefaults();effect.zigZPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::fuzz){effect.fuzz=aion::inputFuzzDefaults();effect.fuzzPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::griz){effect.griz=aion::grizDefaults();effect.grizPreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::arpDelay){effect.arp.values=aion::arpControlDefaults();effect.arp.preset=0;effect.arp.voicing=aion::ArpVoicing::original;}
+                    else if(effect.backend==aion::InputFxBackend::overdrive){effect.overdrive=aion::inputOverdriveDefaults();effect.overdrivePreset=0;}
                     changed=true;
                 }
             }
@@ -9665,10 +9953,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(name=="native:zigZ")nextBackend=aion::InputFxBackend::zigZ;
                     else if(name=="native:fuzz")nextBackend=aion::InputFxBackend::fuzz;
                     else if(name=="native:griz")nextBackend=aion::InputFxBackend::griz;
+                    else if(name=="native:arpDelay")nextBackend=aion::InputFxBackend::arpDelay;
+                    else if(name=="native:overdrive")nextBackend=aion::InputFxBackend::overdrive;
                     else return fail("Unsupported input FX backend");
                     if(effect.backend!=nextBackend){
                         const bool keepEnabled=effect.enabled;
                         effect={};effect.backend=nextBackend;effect.enabled=keepEnabled;
+                        aion::normalizeInputFxEnabled(effect);
                     }
                 }
                 changed=true;
@@ -9680,7 +9971,19 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             }
             const bool hasParameters=fields->hasProperty("parameters");
             const bool hasPreset=fields->hasProperty("preset");
+            const bool hasVoicing=fields->hasProperty("voicing");
             if(hasParameters&&hasPreset)return fail("Expected either input effect preset or parameters");
+            if(hasVoicing){
+                if(effect.backend!=aion::InputFxBackend::arpDelay||hasParameters||hasPreset)
+                    return fail("Input Arp Delay voicing cannot be combined with parameters or preset");
+                const auto voicing=request.getProperty("voicing",{});
+                if(!voicing.isString())return fail("Expected input Arp Delay voicing");
+                const auto text=voicing.toString();
+                if(text=="loose")effect.arp.voicing=aion::ArpVoicing::loose;
+                else if(text=="original")effect.arp.voicing=aion::ArpVoicing::original;
+                else return fail("Unknown input Arp Delay voicing");
+                changed=true;
+            }
             if(hasParameters){
                 const auto values=request.getProperty("parameters",{});const auto* params=values.getDynamicObject();
                 if(effect.backend==aion::InputFxBackend::equalizer){
@@ -9854,6 +10157,46 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         effect.griz[n]=number;
                     }
                     effect.grizPreset=0;
+                }else if(effect.backend==aion::InputFxBackend::overdrive){
+                    if(!params)return fail("Expected native Overdrive parameter object");
+                    const auto controls=aion::driveControls(aion::inputOverdriveKind);
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(controls.size()))
+                        return fail("Expected bounded input Overdrive parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<controls.size();++n)
+                            if(name==juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size())))break;
+                        if(n==controls.size())return fail("Unknown input Overdrive parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Overdrive parameter");
+                        const double number=static_cast<double>(value);const auto& spec=controls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Overdrive parameter outside range");
+                        effect.overdrive[n]=number;
+                    }
+                    effect.overdrivePreset=0;
+                }else if(effect.backend==aion::InputFxBackend::arpDelay){
+                    if(!params)return fail("Expected native Arp Delay parameter object");
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(aion::arpControls.size()))
+                        return fail("Expected bounded input Arp Delay parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<aion::arpControls.size();++n)
+                            if(name==juce::String(aion::arpControls[n].name.data(),static_cast<int>(aion::arpControls[n].name.size())))break;
+                        if(n==aion::arpControls.size())return fail("Unknown input Arp Delay parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Arp Delay parameter");
+                        const double number=static_cast<double>(value);const auto& spec=aion::arpControls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Arp Delay parameter outside range");
+                        effect.arp.values[n]=number;
+                    }
+                    effect.arp.preset=0;
+                    effect.arp.voicing=aion::ArpVoicing::original;
                 }else return fail("Expected native EQ parameter object");
                 changed=true;
             }
@@ -9955,7 +10298,29 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         return fail("Unknown input Griz preset");
                     effect.grizPreset=static_cast<std::uint8_t>(which+1);
                     effect.griz=presetState.values;
-                }else return fail("Expected native Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ or Griz backend");
+                }else if(effect.backend==aion::InputFxBackend::overdrive){
+                    const auto presets=aion::drivePresets(aion::inputOverdriveKind);
+                    unsigned which=0;
+                    for(;which<presets.size();++which){
+                        const auto& spec=presets[which].name;
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==presets.size())return fail("Unknown input Overdrive preset");
+                    effect.overdrivePreset=static_cast<std::uint8_t>(which+1);
+                    effect.overdrive=presets[which].values;
+                }else if(effect.backend==aion::InputFxBackend::arpDelay){
+                    unsigned which=0;
+                    for(;which<aion::arpPresetNames.size();++which){
+                        const auto& spec=aion::arpPresetNames[which];
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==aion::arpPresetNames.size())return fail("Unknown input Arp Delay preset");
+                    aion::ArpSettings presetState{};
+                    presetState.enabled=effect.enabled;
+                    if(!aion::applyArpPreset(presetState,which+1))
+                        return fail("Unknown input Arp Delay preset");
+                    effect.arp=presetState;
+                }else return fail("Expected native Compressor, Delay, Drive, Fuzz, Overdrive, Reverb, Dusk, ZigZ, Griz or Arp Delay backend");
                 changed=true;
             }
             if(changed&&next.input.order.size>0){
@@ -9975,6 +10340,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 }
                 next.input.order=rewritten;
             }
+            aion::normalizeInputFxEnabled(effect);
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");
         }else if(action=="monitor"){
             const auto value=request.getProperty("monitorLevel",{});
@@ -10081,8 +10447,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 }
                 HostedChainStage stage;
                 juce::String stageError;
-                if(!stageInputChainOrderLocked(preset->order,
-                        preset->bindings.empty()?nullptr:&preset->bindings,next,stage,stageError))
+                const bool nativeOnlyPreset=preset->bindings.empty()
+                    &&preset->order.find('[')==std::string::npos&&preset->order.find(']')==std::string::npos;
+                if(!(nativeOnlyPreset
+                        ?stagePreservingNativeOrderLocked(preset->order,next,stage,stageError)
+                        :stageInputChainOrderLocked(preset->order,
+                            preset->bindings.empty()?nullptr:&preset->bindings,next,stage,stageError)))
                     return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
                 if(!commitHostedChainStageLocked(stage,next,stageError))
                     return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
@@ -10167,6 +10537,34 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 return fail("Unknown chain preset");
             }
             return fail("Unknown chain preset action");
+        }else if(action=="applyFactoryPreset"){
+            const auto inputId=request.getProperty("inputId",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+            const auto nameValue=request.getProperty("name",{});
+            const auto presetValue=request.getProperty("preset",{});
+            const auto chosen=nameValue.isString()?nameValue:presetValue;
+            if(!chosen.isString())return fail("Expected factory input FX preset name");
+            const auto utf8=chosen.toString().toStdString();
+            if(utf8.empty()||utf8.size()>128)return fail("Invalid factory input FX preset name");
+            aion::InputFxChain chain{};
+            juce::String reason;
+            if(!buildInputFxFromFactoryFullPreset(utf8,latest.sync.settings.bpm,chain,reason))
+                return fail(reason.isNotEmpty()?reason:juce::String("Factory input FX preset is unavailable"));
+            if(!hostedPlacements.empty()){
+                juce::String envelopeError;
+                if(!hostedInstrumentEnvelope(request,envelopeError))return fail(envelopeError);
+            }
+            HostedChainStage stage;
+            juce::String stageError;
+            if(!stageFactoryInputPresetLocked(chain,next,stage,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX settings"));
+            if(!commitHostedChainStageLocked(stage,next,stageError))
+                return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input FX settings"));
+            result->setProperty("ok",true);
+            result->setProperty("mixer",mixerSnapshotValueLocked(effectiveInputAvailable()));
+            result->setProperty("hostedEffectChain",hostedEffectChainSnapshot(false));
+            result->setProperty("hostedEffect",hostedEffectSnapshot(false));
+            return reply;
         }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="applyChainPreset"||action=="renamePreset"||action=="duplicatePreset"||action=="movePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
@@ -10319,8 +10717,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 }
                 HostedChainStage stage;
                 juce::String stageError;
-                if(!stageInputChainOrderLocked(order,
-                        bindings.empty()?nullptr:&bindings,next,stage,stageError))
+                const bool nativeOnlyPreset=bindings.empty()
+                    &&order.find('[')==std::string::npos&&order.find(']')==std::string::npos;
+                if(!(nativeOnlyPreset
+                        ?stagePreservingNativeOrderLocked(order,next,stage,stageError)
+                        :stageInputChainOrderLocked(order,
+                            bindings.empty()?nullptr:&bindings,next,stage,stageError)))
                     return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
                 if(!commitHostedChainStageLocked(stage,next,stageError))
                     return fail(stageError.isNotEmpty()?stageError:juce::String("Invalid input chain preset"));
@@ -10513,6 +10915,86 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         lastOrdinaryRequest = nextRequest = requestId;
         result->setProperty("ok", true); result->setProperty("queued", true);
         result->setProperty("requestId", static_cast<juce::int64>(requestId));
+    } else if(operation=="panic"){
+        // Immediate non-destructive live panic through the shared message/audio
+        // ownership path. It never waits for ordinary FIFO capacity, cancels all
+        // held performance intent and preserves clips, projects, presets and
+        // user settings. The audio owner consumes the priority latch before any
+        // ordinary queued work in its next callback.
+        const auto generation=engine.generation();
+        const auto panicRequestId=++nextRequest;
+        lastOrdinaryRequest=panicRequestId;
+        {
+            std::lock_guard guard(midiSettingsMutex);
+            // Drones: reuse the exact Stop All message intent, then publish the
+            // coherent snapshot. Hard stop also retires spectral freeze.
+            juce::DynamicObject droneResult;
+            auto droneRequestVar=juce::var(new juce::DynamicObject());
+            droneRequestVar.getDynamicObject()->setProperty("action","stopAll");
+            droneRequestVar.getDynamicObject()->setProperty("id",0);
+            if(!droneRequest(droneRequestVar,droneResult)){
+                const auto error=droneResult.getProperty("error").toString();
+                return fail(error.isEmpty()?"Drone panic failed":error.toRawUTF8());
+            }
+            // Samplers: reserve a monotonic boundary serial atomically; stale
+            // pre-panic play/toggle commands can no longer start voices, while
+            // loaded clips and settings remain untouched.
+            const auto samplerPanicSerial=engine.samplerBank().requestPriorityPanic();
+            for(auto& entry:samplerSession.samplers){
+                entry.playing=false;
+                entry.transportSerial=samplerPanicSerial;
+            }
+            // Tracker: reject queued rows and stop the current playback at the
+            // next audio boundary without changing the saved song/position state.
+            engine.stopTracker();
+            engine.cancelStutter();
+            if(!effectsRestore.active){engine.cancelDelayEdit();engine.cancelReverbEdit();}
+            clearPendingReverbShapes(0,true);
+        }
+        // Master recording: finalize the active take rather than discarding it;
+        // an unchosen picker is cancelled cleanly, and an in-progress save of an
+        // already completed local take continues.
+        juce::String masterError;
+        if(masterRecordState==MasterRecordState::choosing)cancelMasterRecord(true);
+        else if(masterRecordState==MasterRecordState::starting||masterRecordState==MasterRecordState::recording){
+            if(!stopMasterRecord(masterError)&&masterError.isNotEmpty())masterRecordStatus=masterError;
+        }
+        // Optional project-open barrier ordering mirrors STOP ALL: audio panic
+        // runs now, and a pending open/commit is cancelled or ordered so it
+        // cannot install stale playback after the panic.
+        const bool projectOpenActive=projectOpenCommitFence.load(std::memory_order_acquire)
+            ||projectOpenAvailable(projectOpenState);
+        bool barrierOk=true;
+        if(projectOpenActive){
+            const auto barrierRequestId=++nextRequest;
+            ProjectOpenBarrier barrier{aion::LoopAction::stopAll,0,barrierRequestId,
+                static_cast<std::uint32_t>(generation),0,false};
+            if(projectOpenCommitFence.load(std::memory_order_acquire)||projectOpenState==ProjectOpenState::committing){
+                projectOpenCancelRequested=true;
+                if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+                engine.cancelProjectOpen();
+                barrier.afterAdoption=false;
+                barrierOk=queueProjectOpenBarrier(barrier);
+            }else if(projectOpenState==ProjectOpenState::adopting||projectOpenState==ProjectOpenState::confirming){
+                if(!projectOpenMessageAdopted){
+                    barrier.afterAdoption=true;
+                    barrierOk=queueProjectOpenBarrier(barrier);
+                }else{
+                    barrierOk=dispatchAndOwnProjectOpenBarrier(barrier);
+                }
+            }else{
+                cancelProjectOpenForBarrier();
+                barrierOk=dispatchAndOwnProjectOpenBarrier(barrier);
+                if(barrierOk)barrier.afterAdoption=false;
+            }
+        }
+        engine.requestPanic(panicRequestId);
+        result->setProperty("ok",true);
+        result->setProperty("panic",true);
+        result->setProperty("requestId",static_cast<juce::int64>(panicRequestId));
+        result->setProperty("generation",static_cast<juce::int64>(generation));
+        result->setProperty("priorityBarrier",barrierOk);
+        if(masterError.isNotEmpty())result->setProperty("masterRecordError",masterError);
     } else if(operation=="midiConfig"){
         std::lock_guard guard(midiSettingsMutex);auto next=midiSettings;
         const auto action=request.getProperty("action",{}).toString();
@@ -10564,6 +11046,170 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         juce::ignoreUnused(enableDevices);
        #endif
         result->setProperty("ok",true);result->setProperty("revision",static_cast<int>(midiSettings.revision));
+    }else if(operation=="audioConfig"){
+        const auto action=request.getProperty("action","get").toString();
+       #if JucePlugin_Build_Standalone
+        auto* holder=juce::StandalonePluginHolder::getInstance();
+        if(!holder)return fail("Audio device configuration is available only in Standalone");
+        auto& manager=holder->deviceManager;
+        const auto buildState=[&](){
+            auto* state=new juce::DynamicObject();
+            state->setProperty("standalone",true);
+           #if defined(JUCE_ASIO) && JUCE_ASIO
+            state->setProperty("asioEnabled",true);
+           #else
+            state->setProperty("asioEnabled",false);
+           #endif
+            const auto currentType=manager.getCurrentAudioDeviceType();
+            state->setProperty("currentType",currentType);
+            const auto& types=manager.getAvailableDeviceTypes();
+            juce::Array<juce::var> typeArray;
+            for(auto* type:types){
+                if(!type)continue;
+                auto* entry=new juce::DynamicObject();
+                entry->setProperty("name",type->getTypeName());
+                entry->setProperty("asio",type->getTypeName().equalsIgnoreCase("ASIO"));
+                juce::Array<juce::var> inputs,outputs;
+                try{
+                    type->scanForDevices();
+                    for(const auto& name:type->getDeviceNames(true))inputs.add(name);
+                    for(const auto& name:type->getDeviceNames(false))outputs.add(name);
+                }catch(...){}
+                entry->setProperty("inputs",inputs);
+                entry->setProperty("outputs",outputs);
+                typeArray.add(juce::var(entry));
+            }
+            state->setProperty("types",typeArray);
+            const auto setup=manager.getAudioDeviceSetup();
+            auto* setupObject=new juce::DynamicObject();
+            setupObject->setProperty("outputDeviceName",setup.outputDeviceName);
+            setupObject->setProperty("inputDeviceName",setup.inputDeviceName);
+            setupObject->setProperty("sampleRate",setup.sampleRate);
+            setupObject->setProperty("bufferSize",setup.bufferSize);
+            state->setProperty("setup",juce::var(setupObject));
+            auto* device=manager.getCurrentAudioDevice();
+            state->setProperty("deviceOpen",device!=nullptr);
+            if(device){
+                state->setProperty("currentRate",device->getCurrentSampleRate());
+                state->setProperty("currentBufferSize",device->getCurrentBufferSizeSamples());
+                juce::Array<juce::var> rates,buffers;
+                for(const auto rate:device->getAvailableSampleRates())rates.add(rate);
+                for(const auto size:device->getAvailableBufferSizes())buffers.add(size);
+                state->setProperty("sampleRates",rates);
+                state->setProperty("bufferSizes",buffers);
+            }
+            state->setProperty("status",audioConfigStatus);
+            return juce::var(state);
+        };
+        const auto succeed=[&](){
+            result->setProperty("audioConfig",buildState());
+            result->setProperty("ok",true);
+            return reply;
+        };
+        const auto failAudio=[&](const juce::String& message){
+            audioConfigStatus=message;
+            result->setProperty("audioConfig",buildState());
+            return fail(message);
+        };
+        if(action=="get"){
+            return succeed();
+        }
+        if(action=="set"){
+            const auto previousType=manager.getCurrentAudioDeviceType();
+            const auto previousSetup=manager.getAudioDeviceSetup();
+            auto newType=previousType;
+            const auto typeValue=request.getProperty("type",{});
+            if(!typeValue.isVoid()){
+                if(!typeValue.isString())return failAudio("Expected audio device type");
+                const auto requested=typeValue.toString();
+                bool found=false;
+                for(auto* type:manager.getAvailableDeviceTypes())
+                    if(type&&type->getTypeName()==requested)found=true;
+                if(!found)return failAudio("Audio device type unavailable: "+requested);
+                newType=requested;
+            }
+            const auto outputValue=request.getProperty("outputDeviceName",{});
+            juce::String outputName;
+            bool changeOutput=false;
+            if(!outputValue.isVoid()){
+                if(!outputValue.isString()||outputValue.toString().getNumBytesAsUTF8()>512)
+                    return failAudio("Invalid audio output device name");
+                changeOutput=true;outputName=outputValue.toString();
+            }
+            const auto inputValue=request.getProperty("inputDeviceName",{});
+            juce::String inputName;
+            bool changeInput=false;
+            if(!inputValue.isVoid()){
+                if(!inputValue.isString()||inputValue.toString().getNumBytesAsUTF8()>512)
+                    return failAudio("Invalid audio input device name");
+                changeInput=true;inputName=inputValue.toString();
+            }
+            double requestedRate=0.0;bool changeRate=false;
+            const auto rateValue=request.getProperty("sampleRate",{});
+            if(!rateValue.isVoid()){
+                if(!(rateValue.isDouble()||rateValue.isInt()||rateValue.isInt64()))
+                    return failAudio("Expected numeric sample rate");
+                requestedRate=static_cast<double>(rateValue);
+                if(!std::isfinite(requestedRate)||requestedRate<8000.0||requestedRate>384000.0)
+                    return failAudio("Sample rate outside range");
+                changeRate=true;
+            }
+            int requestedBuffer=0;bool changeBuffer=false;
+            const auto bufferValue=request.getProperty("bufferSize",{});
+            if(!bufferValue.isVoid()){
+                if(!bufferValue.isInt())return failAudio("Expected integer buffer size");
+                requestedBuffer=static_cast<int>(bufferValue);
+                if(requestedBuffer<16||requestedBuffer>8192)
+                    return failAudio("Buffer size outside range");
+                changeBuffer=true;
+            }
+            if(newType!=previousType){
+                manager.setCurrentAudioDeviceType(newType,true);
+                if(manager.getCurrentAudioDeviceType()!=newType){
+                    manager.setCurrentAudioDeviceType(previousType,true);
+                    return failAudio("Audio device type could not be selected: "+newType);
+                }
+            }
+            auto setup=manager.getAudioDeviceSetup();
+            if(changeOutput)setup.outputDeviceName=outputName;
+            if(changeInput)setup.inputDeviceName=inputName;
+            if(changeRate)setup.sampleRate=requestedRate;
+            if(changeBuffer)setup.bufferSize=requestedBuffer;
+            const auto error=manager.setAudioDeviceSetup(setup,true);
+            if(error.isNotEmpty()){
+                // Restore the prior working device; failures leave the honest JUCE
+                // error as the reply.
+                if(newType!=previousType)manager.setCurrentAudioDeviceType(previousType,true);
+                (void)manager.setAudioDeviceSetup(previousSetup,true);
+                return failAudio(error);
+            }
+            const auto current=manager.getAudioDeviceSetup();
+            const bool expectedDevice=current.inputDeviceName.isNotEmpty()||current.outputDeviceName.isNotEmpty();
+            if(expectedDevice&&manager.getCurrentAudioDevice()==nullptr){
+                if(newType!=previousType)manager.setCurrentAudioDeviceType(previousType,true);
+                (void)manager.setAudioDeviceSetup(previousSetup,true);
+                return failAudio("Audio device could not be opened");
+            }
+            holder->saveAudioDeviceState();
+            audioConfigStatus="Audio settings saved";
+            return succeed();
+        }
+        if(action=="restart"){
+            manager.restartLastAudioDevice();
+            if(manager.getCurrentAudioDevice()==nullptr){
+                juce::String error;
+                try{manager.initialise(2,2,nullptr,true);}catch(...){error="Audio device restart failed";}
+                if(manager.getCurrentAudioDevice()==nullptr)
+                    return failAudio(error.isNotEmpty()?error:juce::String("Audio device restart failed"));
+            }
+            holder->saveAudioDeviceState();
+            audioConfigStatus="Audio device restarted";
+            return succeed();
+        }
+        return fail("Unknown audio configuration action");
+       #else
+        return fail("Audio device configuration is available only in Standalone");
+       #endif
     }else if(operation=="midiDevices"){
         juce::Array<juce::var> devices;bool standalone=false;
        #if JucePlugin_Build_Standalone
@@ -11858,6 +12504,43 @@ void AionProcessor::discardDroneFxReplacements() {
     droneFxServicePending.store(false,std::memory_order_release);
 }
 
+static bool droneFxFromFactoryFullPreset(std::string_view name,aion::DroneFxSettings& out){
+    using namespace aion;
+    DroneFxSettings next{};
+    if(const auto* musical=musicalPresetSettings(name)){
+        next.chain=musicalPresetOrder(name,MusicalPresetTarget::drone);
+        if(!next.chain.size)return false;
+        next.equalizer=musical->equalizer;next.compressor=musical->compressor;next.arp=musical->arp;next.arp.enabled=false;
+        next.drives=musical->drives;next.delay=musical->delay;next.reverb=musical->reverb;
+        next.reverb.engine=ReverbEngine::convolution;next.dusk=musical->dusk;next.zigZ=musical->zigZ;next.griz=musical->griz;
+    }else{
+        const FullPresetCompileInput input{120.0,1u,ArpVoicing::original};
+        const auto compiled=compileFullPreset(name,input);
+        if(compiled.status!=FullPresetStatus::ready||compiled.settings.arp.enabled)return false;
+        if(compiled.settings.reverb.enabled&&compiled.settings.reverb.engine!=ReverbEngine::convolution)return false;
+        SignalChain filtered{};filtered.codes={};filtered.size=0;
+        for(const char code:compiled.settings.chain.text())
+            if(std::string_view("QCTFODBKZG").find(code)!=std::string_view::npos&&filtered.size<filtered.codes.size())
+                filtered.codes[filtered.size++]=code;
+        next.chain=filtered;
+        next.equalizer=compiled.settings.eq;next.compressor=compiled.settings.compressor;
+        next.drives=compiled.settings.drives;next.delay=compiled.settings.delay;
+        next.reverb=compiled.settings.reverb;next.reverb.engine=ReverbEngine::convolution;
+        next.dusk=compiled.settings.dusk;next.zigZ=compiled.settings.zigZ;next.griz=compiled.settings.griz;
+        next.arp=ArpSettings{};next.arp.enabled=false;
+    }
+    if(!next.chain.contains('Q'))next.equalizer.enabled=false;
+    if(!next.chain.contains('C'))next.compressor.enabled=false;
+    if(!next.chain.contains('D'))next.delay.enabled=false;
+    if(!next.chain.contains('B'))next.reverb.enabled=false;
+    if(!next.chain.contains('K'))next.dusk.enabled=false;
+    if(!next.chain.contains('Z'))next.zigZ.enabled=false;
+    if(!next.chain.contains('G'))next.griz.enabled=false;
+    for(unsigned i=0;i<3;++i)if(!next.chain.contains(driveCodes[i]))next.drives[i].enabled=false;
+    next.revision=0;
+    if(!validDroneFxSettings(next))return false;
+    out=next;return true;
+}
 void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
     serviceDroneFxReplacements();
@@ -11865,6 +12548,27 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
     result.setProperty("droneSoloId",droneSession.soloId);
     result.setProperty("dronePresets",droneFactoryPresetCatalogValue());
+    {
+        if(droneFullPresetCatalogJson.isVoid()){
+            juce::Array<juce::var> fullPresets;
+            for(std::size_t i=0;i<aion::fullPresetCount();++i){
+                const auto& record=aion::fullPresetAt(i);
+                aion::DroneFxSettings adapted{};
+                const bool available=droneFxFromFactoryFullPreset(record.name,adapted);
+                auto* entry=new juce::DynamicObject();
+                entry->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));
+                entry->setProperty("group",juce::String::fromUTF8(aion::fullPresetGroup(record.name).data(),
+                    static_cast<int>(aion::fullPresetGroup(record.name).size())));
+                entry->setProperty("available",available);
+                entry->setProperty("status",available?"ready":"needsDecision");
+                entry->setProperty("reason",available?"curated/factory preset adapted to drone-supported effects"
+                    :"Preset needs effects or parameters unavailable on drones");
+                fullPresets.add(juce::var(entry));
+            }
+            droneFullPresetCatalogJson=juce::var(fullPresets);
+        }
+        result.setProperty("droneFullPresets",droneFullPresetCatalogJson);
+    }
     result.setProperty("droneUserPresetRevision",static_cast<juce::int64>(droneSession.userPresetRevision));
     juce::Array<juce::var> userPresets;
     for(std::size_t i=0;i<droneSession.synthPresets.count;++i){
@@ -12226,7 +12930,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         result.setProperty("droneSoloId",next);result.setProperty("soloId",next);
         return true;
     }
-    if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
+    if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"||action=="fullPreset"){
         if(action=="chainGet"){result.setProperty("chainRevision",static_cast<juce::int64>(settings.fx.revision));result.setProperty("chain",droneChainValue(settings.fx));return true;}
         const auto expected=request.getProperty("expectedRevision",{});
         if(!expected.isVoid()&&(!(expected.isInt()||expected.isInt64())||static_cast<juce::int64>(expected)<0
@@ -12238,7 +12942,17 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
                 ?"Wait for the drone reverb replacement":"Wait for the drone delay replacement");return false;
         }
         auto next=settings.fx;
-        if(action=="chainReset"){
+        if(action=="fullPreset"){
+            const auto nameValue=request.getProperty("preset",{});
+            if(!nameValue.isString()){result.setProperty("error","Expected factory full preset name");return false;}
+            const auto nameText=nameValue.toString().toStdString();
+            if(nameText.empty()||nameText.size()>128){result.setProperty("error","Invalid factory full preset name");return false;}
+            aion::DroneFxSettings adapted{};
+            if(!droneFxFromFactoryFullPreset(nameText,adapted)){
+                result.setProperty("error","Full preset is unavailable or unsupported on drones");return false;
+            }
+            next=adapted;
+        }else if(action=="chainReset"){
             next=aion::DroneFxSettings{};
             // chainReset remains the explicit empty/bypass chain; the regular
             // default order is only seeded for new or legacy-missing chains.
@@ -12447,9 +13161,19 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             if(action=="chainPreset"){
                 const auto name=request.getProperty("preset",{});
                 if(!name.isString()){result.setProperty("error","Expected factory chain preset name");return false;}
-                const auto* preset=aion::findChainPreset(name.toString().toStdString());
-                if(!preset){result.setProperty("error","Unknown factory chain preset");return false;}
-                order=preset->order;
+                const auto curatedValue=request.getProperty("curated",{});
+                if(!curatedValue.isVoid()&&!curatedValue.isBool()){
+                    result.setProperty("error","Expected curated chain preset flag");return false;
+                }
+                const bool curatedRequested=!curatedValue.isVoid()&&static_cast<bool>(curatedValue);
+                const auto text=name.toString().toStdString();
+                const auto* legacy=curatedRequested?nullptr:aion::findChainPreset(text);
+                if(legacy)order=legacy->order;
+                else{
+                    const auto musical=aion::musicalPresetOrder(text,aion::MusicalPresetTarget::drone);
+                    if(!musical.size){result.setProperty("error","Unknown factory chain preset");return false;}
+                    order=musical.text();
+                }
             }else{
                 const auto presetIdValue=request.getProperty("presetId",{});
                 if(!(presetIdValue.isInt()||presetIdValue.isInt64())){result.setProperty("error","Expected chain preset ID");return false;}
@@ -14369,10 +15093,14 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
                 const auto compiled = aion::compileFullPreset(record.name, input);
                 bool available = compiled.status == aion::FullPresetStatus::ready;
                 std::string_view reason = compiled.reason;
-                if (available && compiled.settings.arp.enabled) {
+                if (aion::isMusicalPreset(record.name)) {
+                    aion::SamplerFxSettings adapted{};
+                    available = aion::buildMusicalPresetSampler(record.name, adapted);
+                    reason = available ? "curated musical preset adapted to sampler-supported effects"
+                                       : "curated preset cannot be represented on this sampler";
+                } else if (available && compiled.settings.arp.enabled) {
                     available = false; reason = "Arp Delay is not supported by samplers";
-                }
-                if (available && compiled.settings.reverb.enabled
+                } else if (available && compiled.settings.reverb.enabled
                     && compiled.settings.reverb.engine != aion::ReverbEngine::convolution) {
                     available = false; reason = "Machine Reverb is not supported by samplers";
                 }
@@ -14384,6 +15112,8 @@ void AionProcessor::samplerSnapshot(juce::DynamicObject& result) {
                     : (compiled.status == aion::FullPresetStatus::needsDecision ? "needsDecision" : "invalid"));
                 entry->setProperty("reason", juce::String::fromUTF8(
                     reason.data(), static_cast<int>(reason.size())));
+                const auto group = aion::fullPresetGroup(record.name);
+                entry->setProperty("group", juce::String::fromUTF8(group.data(), static_cast<int>(group.size())));
                 entries.add(juce::var(entry));
             }
             samplerFullPresetJson = juce::var(entries);
@@ -14756,6 +15486,12 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
             if (nameText.empty() || nameText.size() > 128) {
                 result.setProperty("error", "Invalid factory full preset name"); return false;
             }
+            if (aion::isMusicalPreset(nameText)) {
+                if (!aion::buildMusicalPresetSampler(nameText, next)) {
+                    result.setProperty("error", "Curated full preset is not supported by samplers");
+                    return false;
+                }
+            } else {
             double bpm = latest.sync.settings.bpm;
             if (!std::isfinite(bpm) || bpm < 30.0 || bpm > 300.0) bpm = 120.0;
             const aion::FullPresetCompileInput input{bpm, 1u, aion::ArpVoicing::original};
@@ -14786,6 +15522,7 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
             next.zigZ = compiled.settings.zigZ;
             next.griz = compiled.settings.griz;
             next.reverse = false;
+            }
         } else if (action == "chainSet") {
             const auto order = request.getProperty("order", {});
             if (!order.isVoid()) {
@@ -15052,11 +15789,21 @@ bool AionProcessor::samplerRequest(const juce::var& request, juce::DynamicObject
                 if (!name.isString()) {
                     result.setProperty("error", "Expected factory chain preset name"); return false;
                 }
-                const auto* preset = aion::findChainPreset(name.toString().toStdString());
-                if (!preset) {
-                    result.setProperty("error", "Unknown factory chain preset"); return false;
+                const auto curatedValue = request.getProperty("curated", {});
+                if (!curatedValue.isVoid() && !curatedValue.isBool()) {
+                    result.setProperty("error", "Expected curated chain preset flag"); return false;
                 }
-                order = preset->order;
+                const bool curatedRequested = !curatedValue.isVoid() && static_cast<bool>(curatedValue);
+                const auto text = name.toString().toStdString();
+                const auto* legacy = curatedRequested ? nullptr : aion::findChainPreset(text);
+                if (legacy) order = legacy->order;
+                else {
+                    const auto musical = aion::musicalPresetOrder(text, aion::MusicalPresetTarget::sampler);
+                    if (!musical.size) {
+                        result.setProperty("error", "Unknown factory chain preset"); return false;
+                    }
+                    order = musical.text();
+                }
             } else {
                 const auto presetIdValue = request.getProperty("presetId", {});
                 if (!(presetIdValue.isInt() || presetIdValue.isInt64())) {

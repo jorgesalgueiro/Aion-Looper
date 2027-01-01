@@ -46,10 +46,10 @@ namespace hosted_fixture {
 struct ToneState { float left=0.25f,right=-0.125f; };
 std::atomic<int> toneCreated{0},toneDestroyed{0},toneLive{0},toneMaxLive{0};
 std::atomic<bool> toneFailProcess{false};
-std::atomic<int> toneNoteOns{0};
+std::atomic<int> toneNoteOns{0},toneResets{0};
 void resetToneCounters(){
     toneCreated=0;toneDestroyed=0;toneLive=0;toneMaxLive=0;
-    toneFailProcess=false;toneNoteOns=0;
+    toneFailProcess=false;toneNoteOns=0;toneResets=0;
 }
 class HostedTonePlugin final : public juce::AudioPluginInstance {
 public:
@@ -65,6 +65,7 @@ public:
     const juce::String getName() const override {return "Aion Test Tone";}
     void prepareToPlay(double,int) override {}
     void releaseResources() override {}
+    void reset() override {++toneResets;}
     void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer& midi) override {
         if(toneFailProcess.load(std::memory_order_relaxed))
             throw std::runtime_error("simulated hosted plugin failure");
@@ -125,10 +126,10 @@ std::string toneBytes(float left,float right){
 struct GainState { float left=0.5f,right=0.5f; };
 std::atomic<int> gainCreated{0},gainDestroyed{0},gainLive{0},gainMaxLive{0};
 std::atomic<bool> gainFailProcess{false};
-std::atomic<int> gainLatency{32};
+std::atomic<int> gainLatency{32},gainResets{0};
 void resetGainCounters(){
     gainCreated=0;gainDestroyed=0;gainLive=0;gainMaxLive=0;
-    gainFailProcess=false;gainLatency=32;
+    gainFailProcess=false;gainLatency=32;gainResets=0;
 }
 class HostedGainEffectPlugin final : public juce::AudioPluginInstance {
 public:
@@ -145,6 +146,7 @@ public:
     const juce::String getName() const override {return "Aion Test Gain Effect";}
     void prepareToPlay(double,int) override {setLatencySamples(gainLatency.load());}
     void releaseResources() override {}
+    void reset() override {++gainResets;}
     void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer&) override {
         if(gainFailProcess.load(std::memory_order_relaxed))
             throw std::runtime_error("simulated hosted effect failure");
@@ -1066,7 +1068,7 @@ int hostedEffectChainProcessorTests(int block){
     rejectChain("[C1]",1,"expiration","hosted bracket chain requires expiry envelope");
     rejectChain("[C1]",2,"expired","expired bracket chain rejected");
     rejectChain("[C1]",3,"generation","stale-generation bracket chain rejected");
-    rejectChain("Q[C1]QQQQ",0,"four","over-capacity bracket native chain rejected");
+    rejectChain("Q[C1]QQQQQQQQQQQ",0,"eleven","over-capacity bracket native chain rejected");
     auto okChain=chainEdit(f,"Q[C1]C[C1]",0);
     hostedCheck(static_cast<bool>(okChain.getProperty("ok",{})),
         okChain.getProperty("error",{}).toString().toRawUTF8());
@@ -1235,6 +1237,40 @@ int hostedEffectChainProcessorTests(int block){
     hostedCheck(stateOf(f,chainIdA)==gainBase64(0.5f,0.5f)
         &&stateOf(f,chainIdB)==gainBase64(0.5f,0.5f),
         "order-only chain preset recall keeps default independent instances");
+    // Curated/factory input Chain Presets change native order only: every
+    // existing hosted placement keeps its durable ID, reference, opaque state
+    // and relative order instead of being cleared as a manual native chain.
+    {
+        auto applyCuratedChain=[&](const char* name){
+            const auto order=aion::musicalPresetOrder(name,aion::MusicalPresetTarget::input);
+            const auto orderText=order.text();
+            const juce::String text(orderText.data(),static_cast<int>(orderText.size()));
+            const auto reply=chainEdit(f,text,0);
+            hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),
+                (juce::String("curated input chain preset ")+name+": "+reply.getProperty("error",{}).toString()).toRawUTF8());
+            const auto snap=chainOf(f);
+            const auto appliedOrder=snap.getProperty("order",{}).toString();
+            hostedCheck(appliedOrder.startsWith(text)&&appliedOrder.endsWith("[K1][K1]")
+                &&static_cast<int>(snap.getProperty("count",{}))==2,
+                (juce::String("curated input chain preset ")+name+" preserves hosted order").toRawUTF8());
+            const auto list=placements(f);
+            hostedCheck(list.size()==2
+                &&static_cast<juce::int64>(list[0].getProperty("placementId",{}))==chainIdA
+                &&static_cast<juce::int64>(list[1].getProperty("placementId",{}))==chainIdB
+                &&list[0].getProperty("reference",{}).toString()=="K1"
+                &&list[1].getProperty("reference",{}).toString()=="K1"
+                &&stateOf(f,chainIdA)==gainBase64(0.5f,0.5f)
+                &&stateOf(f,chainIdB)==gainBase64(0.5f,0.5f),
+                (juce::String("curated input chain preset ")+name+" preserves hosted IDs/reference/state").toRawUTF8());
+        };
+        for(const char* name:{"Vocal Air","Guitar Crunch","Bass Heavy","Dub Echo","Arp Cascade","Ethereal",
+                "Drone Void","Drone Grit","Lo-Fi Tape","Industrial Drums","Master Glue"}){
+            applyCuratedChain(name);
+            f.pump(8192,0.8f,-0.4f);
+        }
+        hostedCheck(std::abs(f.audio.getSample(0,block-1))>1e-5f||std::abs(f.audio.getSample(1,block-1))>1e-5f,
+            "curated input chain preset keeps hosted processing active");
+    }
     auto applyFullMissingEnvelope=f.call([&](juce::DynamicObject& o){
         o.setProperty("operation","mixer");o.setProperty("action","applyPreset");o.setProperty("inputId",0);
         o.setProperty("presetId",fullPresetId);
@@ -1565,7 +1601,8 @@ int hostedEffectChainProcessorTests(int block){
         stateRollback.p->setStateInformation(savedState.getData(),static_cast<int>(savedState.getSize()));
         hostedCheck(AionHostedInstrumentTestAccess::slotHasPendingEpoch(*stateRollback.p,0,60),
             "failed hosted state publication preserves the earlier accepted pending runtime");
-        hostedCheck(chainOf(stateRollback).getProperty("order",{}).toString().isEmpty(),
+        hostedCheck(chainOf(stateRollback).getProperty("order",{}).toString().isEmpty()
+            &&static_cast<int>(chainOf(stateRollback).getProperty("count",{}))==0,
             "failed hosted state publication leaves live hosted chain metadata unchanged");
     }
     // Clearing a native slot while a hosted chain remains ordered keeps draining
@@ -1665,6 +1702,65 @@ int hostedEffectChainProcessorTests(int block){
         }
         hostedCheck(reverbTail>1e-5f&&std::isfinite(reverbTail),
             "clearing a native reverb while hosted chain stays ordered drains its tail");
+    }
+    // Hosted effect panic: audio callback detaches both active runtimes and
+    // fails closed; the message owner performs the plugin reset off-audio and
+    // republishes the same placements with IDs/references/state intact.
+    {
+        MixerFixture panicFixture(block);
+        installGainFactory(*panicFixture.p);
+        panicFixture.setParameter("masterGain",1.0);
+        panicFixture.setParameter("inputMonitor",1.0);
+        const auto strip=panicFixture.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(strip.getProperty("ok",{})),"hosted panic strip settings");
+        panicFixture.pump(block,0.8f,-0.4f);
+        const auto added=addC1(panicFixture,"P1");
+        hostedCheck(static_cast<bool>(added.getProperty("ok",{})),
+            added.getProperty("error",{}).toString().toRawUTF8());
+        const auto chainReply=chainEdit(panicFixture,"[P1][P1]",0);
+        hostedCheck(static_cast<bool>(chainReply.getProperty("ok",{})),
+            chainReply.getProperty("error",{}).toString().toRawUTF8());
+        panicFixture.pump(8192,0.8f,-0.4f);
+        const auto panicPlacements=placements(panicFixture);
+        hostedCheck(panicPlacements.size()==2,"hosted panic fixture has two placements");
+        const auto panicIdA=static_cast<juce::int64>(panicPlacements[0].getProperty("placementId",{}));
+        const auto panicIdB=static_cast<juce::int64>(panicPlacements[1].getProperty("placementId",{}));
+        hostedCheck(static_cast<bool>(setState(panicFixture,panicIdA,1.5f,1.5f).getProperty("ok",{}))
+            &&static_cast<bool>(setState(panicFixture,panicIdB,0.25f,0.25f).getProperty("ok",{})),
+            "hosted panic fixture states admitted");
+        panicFixture.pump(8192,0.8f,-0.4f);
+        const int resetsBefore=gainResets.load();
+        const auto panicReply=panicFixture.call([](juce::DynamicObject& o){
+            o.setProperty("operation","panic");
+        });
+        hostedCheck(static_cast<bool>(panicReply.getProperty("ok",{}))
+            &&static_cast<bool>(panicReply.getProperty("panic",{})),
+            "hosted effect panic admitted");
+        panicFixture.process(0.8f,-0.4f);
+        hostedCheck(gainResets.load()==resetsBefore,
+            "hosted effect panic does not call plugin reset on the audio callback");
+        const auto afterPanic=panicFixture.snapshot();
+        hostedCheck(gainResets.load()==resetsBefore+2,
+            "hosted effect panic resets both active plugin instances on the message owner");
+        const auto afterChain=afterPanic.getProperty("hostedEffectChain",{});
+        const auto afterPlacements=placements(panicFixture);
+        hostedCheck(afterChain.getProperty("order",{}).toString()=="[P1][P1]"
+            &&static_cast<int>(afterChain.getProperty("count",{}))==2
+            &&afterPlacements.size()==2
+            &&static_cast<juce::int64>(afterPlacements[0].getProperty("placementId",{}))==panicIdA
+            &&static_cast<juce::int64>(afterPlacements[1].getProperty("placementId",{}))==panicIdB
+            &&afterPlacements[0].getProperty("reference",{}).toString()=="P1"
+            &&afterPlacements[1].getProperty("reference",{}).toString()=="P1"
+            &&stateOf(panicFixture,panicIdA)==gainBase64(1.5f,1.5f)
+            &&stateOf(panicFixture,panicIdB)==gainBase64(0.25f,0.25f),
+            "hosted effect panic preserves placement IDs/references/state/order");
+        panicFixture.pump(16384,0.8f,-0.4f);
+        hostedCheck(std::abs(panicFixture.audio.getSample(0,block-1))>1e-5f
+            &&std::isfinite(panicFixture.audio.getSample(1,block-1)),
+            "hosted effect chain resumes processing after panic reset");
     }
     std::cout<<"PASS: InputId 0 ordered multi-placement hosted chain, durable IDs, presets, missing retention and project restore at "<<block<<'\n';
     return 0;
@@ -2394,6 +2490,50 @@ int hostedInstrumentProcessorTests(int block){
             // Restore previous fixture cleanup: destroy restored processor before removing root.
             restored.reset();
         }
+    }
+    // Hosted instrument panic: detach the active runtime on the audio callback,
+    // reset the plugin off-audio on the message owner, then resume unchanged.
+    {
+        MixerFixture panicFixture(block);
+        installFactory(*panicFixture.p);
+        stripResult(panicFixture);
+        panicFixture.pump(block,0.75f,-0.5f);
+        const auto loaded=panicFixture.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedInstrument");o.setProperty("action","load");
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+            o.setProperty("generation",static_cast<int>(panicFixture.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        hostedCheck(static_cast<bool>(loaded.getProperty("ok",{})),
+            loaded.getProperty("error",{}).toString().toRawUTF8());
+        panicFixture.pump(4096,0.75f,-0.5f);
+        hostedCheck(static_cast<bool>(panicFixture.snapshot().getProperty("hostedInstrument",{})
+            .getProperty("selected",false)),"hosted panic instrument selected");
+        const int resetsBefore=toneResets.load();
+        const auto panicReply=panicFixture.call([](juce::DynamicObject& o){
+            o.setProperty("operation","panic");
+        });
+        hostedCheck(static_cast<bool>(panicReply.getProperty("ok",{}))
+            &&static_cast<bool>(panicReply.getProperty("panic",{})),
+            "hosted instrument panic admitted");
+        panicFixture.process(0.75f,-0.5f);
+        hostedCheck(toneResets.load()==resetsBefore,
+            "hosted instrument panic does not call plugin reset on the audio callback");
+        const auto afterPanic=panicFixture.snapshot();
+        hostedCheck(toneResets.load()==resetsBefore+1,
+            "hosted instrument panic resets the plugin on the message owner");
+        hostedCheck(static_cast<bool>(afterPanic.getProperty("hostedInstrument",{})
+                .getProperty("selected",false))
+            &&afterPanic.getProperty("hostedInstrument",{}).getProperty("identifier",{}).toString()
+                ==juce::String(HostedTonePlugin::identity.identifier)
+            &&afterPanic.getProperty("hostedInstrument",{}).getProperty("status",{}).toString()=="ready",
+            "hosted instrument panic preserves identity/status");
+        panicFixture.pump(16384,0.75f,-0.5f);
+        hostedCheck(std::abs(panicFixture.audio.getSample(0,block-1)-rawLeft*0.25f)<1e-5f
+            &&std::abs(panicFixture.audio.getSample(1,block-1)-rawRight*0.25f)<1e-5f,
+            "hosted instrument resurfaces with intact DSP after panic reset");
     }
     std::cout<<"PASS: hosted InputId 0 VST3/LV2 owner plumbing, stereo routing, stems, state, failure and project open at "<<block<<'\n';
     if(const auto result=hostedEffectProcessorTests(block))return result;

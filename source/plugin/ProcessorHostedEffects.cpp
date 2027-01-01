@@ -10,6 +10,7 @@
 #include "plugin/HostedInstrumentHost.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <filesystem>
 #include <vector>
 #include <juce_audio_utils/juce_audio_utils.h>
 namespace aion::hosted_detail {
@@ -678,7 +680,7 @@ bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
     if(!hasBracket){
         aion::InputFxChain nextFx=mixerSettings.input.fx;
         if(!aion::reorderInputFx(nextFx,order)){
-            error="Input chain supports up to four effects: Q C D T F B K Z G";return false;
+            error="Input chain supports up to eleven effects: Q C A T F O D B K Z G";return false;
         }
         next.input.fx=nextFx;
         next.input.order={};
@@ -687,7 +689,7 @@ bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
         return true;
     }
     std::uint32_t allowed=0;
-    for(unsigned b=1;b<=static_cast<unsigned>(aion::InputFxBackend::griz);++b)
+    for(unsigned b=1;b<=static_cast<unsigned>(aion::InputFxBackend::overdrive);++b)
         allowed|=aion::signalChainLetterBit(aion::inputFxLetter(static_cast<aion::InputFxBackend>(b)));
     aion::plugin_chain::Plan plan;
     const auto parsed=aion::plugin_chain::parseWithRepeatedLetters(order,plan,allowed,
@@ -700,7 +702,7 @@ bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
             case aion::plugin_chain::Error::missingClose:return "Input chain has an unclosed plugin reference at offset "+offset;
             case aion::plugin_chain::Error::invalidAlias:return "Invalid plugin reference at offset "+offset;
             case aion::plugin_chain::Error::invalidLetter:return "Unsupported input chain effect at offset "+offset;
-            case aion::plugin_chain::Error::tooManyLetters:return "Input chain supports up to four native effects";
+            case aion::plugin_chain::Error::tooManyLetters:return "Input chain supports up to eleven native effects";
             case aion::plugin_chain::Error::tooManyPlugins:return "Input chain supports up to sixteen hosted effects";
             case aion::plugin_chain::Error::unknownAlias:return "Unknown plugin reference at offset "+offset;
             case aion::plugin_chain::Error::ambiguousAlias:return "Ambiguous plugin reference at offset "+offset;
@@ -762,9 +764,11 @@ bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
         switch(letter){
             case 'Q':return aion::InputFxBackend::equalizer;
             case 'C':return aion::InputFxBackend::compressor;
+            case 'A':return aion::InputFxBackend::arpDelay;
             case 'D':return aion::InputFxBackend::delay;
             case 'T':return aion::InputFxBackend::drive;
             case 'F':return aion::InputFxBackend::fuzz;
+            case 'O':return aion::InputFxBackend::overdrive;
             case 'B':return aion::InputFxBackend::reverb;
             case 'K':return aion::InputFxBackend::dusk;
             case 'Z':return aion::InputFxBackend::zigZ;
@@ -927,6 +931,58 @@ bool AionProcessor::stageInputChainOrderLocked(const std::string& order,
     next.input.fx=nextFx;
     return true;
 }
+bool AionProcessor::stagePreservingNativeOrderLocked(const std::string& order,
+        aion::MixerSettings& next,HostedChainStage& stage,juce::String& error){
+    stage=HostedChainStage{};
+    next=mixerSettings;
+    aion::InputFxChain nextFx=mixerSettings.input.fx;
+    if(!aion::reorderInputFx(nextFx,order)){
+        error="Input chain supports up to eleven effects: Q C A T F O D B K Z G";return false;
+    }
+    if(!aion::validInputFxChain(nextFx)){error="Invalid input FX settings";return false;}
+    next.input.fx=nextFx;
+    next.input.order={};
+    stage.nextPlacementId=hostedNextPlacementId;
+    stage.legacyMode=false;stage.legacyViewId=0;
+    if(hostedPlacements.empty())return true;
+    // Chain-preset recall is order-only: every existing hosted placement keeps
+    // its durable ID, reference, runtime slot, state and relative order. Native
+    // placements follow the recalled order ahead of the preserved hosted steps.
+    for(const auto& record:hostedPlacements){
+        stage.placements.push_back(record);
+        stage.runtimes.emplace_back();
+        stage.replaceRuntime.push_back(false);
+    }
+    for(std::size_t i=0;i<aion::inputFxCapacity;++i){
+        if(nextFx[i].backend==aion::InputFxBackend::empty)continue;
+        aion::InputChainStep step;step.hosted=false;step.nativeSlot=static_cast<std::uint8_t>(i);
+        if(stage.order.size>=stage.order.steps.size()){error="Input chain order capacity is exhausted";return false;}
+        stage.order.steps[stage.order.size++]=step;
+    }
+    auto appendHosted=[&](const HostedPlacementRecord& record){
+        aion::InputChainStep step;step.hosted=true;step.hostSlot=static_cast<std::uint8_t>(record.slot);
+        if(stage.order.size>=stage.order.steps.size()){error="Input chain order capacity is exhausted";return false;}
+        stage.order.steps[stage.order.size++]=step;return true;
+    };
+    std::vector<std::uint64_t> emitted;
+    if(mixerSettings.input.order.size>0){
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(!step.hosted)continue;
+            for(const auto& record:hostedPlacements)if(record.slot==static_cast<int>(step.hostSlot)
+                &&std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end()){
+                if(!appendHosted(record))return false;
+                emitted.push_back(record.state.placementId);break;
+            }
+        }
+    }
+    for(const auto& record:hostedPlacements)
+        if(std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end())
+            if(!appendHosted(record))return false;
+    stage.legacyMode=!hostedChainMode;
+    stage.legacyViewId=hostedLegacyViewId;
+    return true;
+}
 bool AionProcessor::stageFullInputPresetLocked(const aion::InputFxPreset& preset,aion::MixerSettings& next,
         HostedChainStage& stage,juce::String& error){
     stage=HostedChainStage{};
@@ -995,6 +1051,58 @@ bool AionProcessor::stageFullInputPresetLocked(const aion::InputFxPreset& preset
     if(!stage.placements.empty())stage.legacyViewId=stage.placements[0].state.placementId;
     return true;
 }
+bool AionProcessor::stageFactoryInputPresetLocked(const aion::InputFxChain& chain,aion::MixerSettings& next,
+        HostedChainStage& stage,juce::String& error){
+    stage=HostedChainStage{};
+    next=mixerSettings;
+    next.input.fx=chain;
+    next.input.order={};
+    stage.nextPlacementId=hostedNextPlacementId;
+    stage.legacyMode=false;stage.legacyViewId=0;
+    if(hostedPlacements.empty()){
+        if(!aion::validInputFxChain(chain)){error="Invalid input FX settings";return false;}
+        return true;
+    }
+    // Factory presets never unload or alter existing hosted placement state or
+    // references. Keep them intact and place native slots in the factory order
+    // ahead of the hosted steps' original relative order.
+    for(const auto& record:hostedPlacements){
+        stage.placements.push_back(record);
+        stage.runtimes.emplace_back();
+        stage.replaceRuntime.push_back(false);
+    }
+    for(std::size_t i=0;i<aion::inputFxCapacity;++i){
+        if(chain[i].backend==aion::InputFxBackend::empty)continue;
+        aion::InputChainStep step;step.hosted=false;step.nativeSlot=static_cast<std::uint8_t>(i);
+        if(stage.order.size>=stage.order.steps.size()){error="Input chain order capacity is exhausted";return false;}
+        stage.order.steps[stage.order.size++]=step;
+    }
+    auto appendHosted=[&](const HostedPlacementRecord& record){
+        aion::InputChainStep step;step.hosted=true;step.hostSlot=static_cast<std::uint8_t>(record.slot);
+        if(stage.order.size>=stage.order.steps.size()){error="Input chain order capacity is exhausted";return false;}
+        stage.order.steps[stage.order.size++]=step;return true;
+    };
+    std::vector<std::uint64_t> emitted;
+    if(mixerSettings.input.order.size>0){
+        for(std::size_t i=0;i<mixerSettings.input.order.size;++i){
+            const auto& step=mixerSettings.input.order.steps[i];
+            if(!step.hosted)continue;
+            for(const auto& record:hostedPlacements)if(record.slot==static_cast<int>(step.hostSlot)
+                &&std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end()){
+                if(!appendHosted(record))return false;
+                emitted.push_back(record.state.placementId);break;
+            }
+        }
+    }
+    for(const auto& record:hostedPlacements)
+        if(std::find(emitted.begin(),emitted.end(),record.state.placementId)==emitted.end())
+            if(!appendHosted(record))return false;
+    stage.legacyMode=!hostedChainMode;
+    stage.legacyViewId=hostedLegacyViewId;
+    if(!aion::validInputFxChain(chain)){error="Invalid input FX settings";return false;}
+    return true;
+}
+
 bool AionProcessor::loadHostedEffectLocked(const aion::HostedPluginIdentity& identity,
         const std::vector<std::uint8_t>& state,bool applyState,bool bypass,juce::String& error){
     if(!hostedEffect){error="Hosted effect owner is unavailable";return false;}
@@ -1354,12 +1462,334 @@ bool AionProcessor::hostedInstrumentEnvelope(const juce::var& request,juce::Stri
     }
     return true;
 }
+juce::File AionProcessor::pluginScanFoldersFile() const {
+    // Honour the same isolated settings directory used by the Standalone
+    // wrapper's test/profile runs so UI tests never touch user app data.
+    const auto standaloneSettings=juce::SystemStats::getEnvironmentVariable(
+        "AION_STANDALONE_SETTINGS_DIR",{});
+    if(standaloneSettings.isNotEmpty()&&juce::File::isAbsolutePath(standaloneSettings))
+        return juce::File(standaloneSettings).getChildFile("plugin-scan-folders.json");
+    const auto recent=projectRecent.getFile();
+    const auto parent=recent.getParentDirectory();
+    if(parent==juce::File{}||parent.getFullPathName().isEmpty())
+        return aion::ProjectRecentStore::defaultFile().getParentDirectory().getChildFile("plugin-scan-folders.json");
+    return parent.getChildFile("plugin-scan-folders.json");
+}
+bool AionProcessor::loadPluginScanFolders(){
+    pluginScanFolders.clear();
+    const auto file=pluginScanFoldersFile();
+    if(!file.existsAsFile())return true;
+    if(file.getSize()<=0||file.getSize()>32768)return false;
+    const auto parsed=juce::JSON::parse(file.loadFileAsString());
+    if(!parsed.isArray())return false;
+    const auto* array=parsed.getArray();
+    if(!array||array->size()>32)return false;
+    for(const auto& item:*array){
+        if(!item.isString())return false;
+        const auto text=item.toString();
+        if(text.isEmpty()||text.getNumBytesAsUTF8()>1024)return false;
+        juce::String key=pluginScanFolderKey(text);
+        bool duplicate=false;
+        for(const auto& existing:pluginScanFolders)
+            if(pluginScanFolderKey(existing)==key){duplicate=true;break;}
+        if(!duplicate)pluginScanFolders.push_back(text);
+    }
+    return true;
+}
+bool AionProcessor::savePluginScanFolders(juce::String& error) const {
+    error={};
+    const auto file=pluginScanFoldersFile();
+    const auto parent=file.getParentDirectory();
+    if(parent!=juce::File{}&&!parent.isDirectory()&&!parent.createDirectory()){
+        error="Plugin scan folder settings directory is not writable";return false;
+    }
+    juce::Array<juce::var> array;
+    for(const auto& folder:pluginScanFolders)array.add(folder);
+    const auto text=juce::JSON::toString(juce::var(array),true);
+    juce::TemporaryFile temporary(file);
+    if(!temporary.getFile().replaceWithText(text)){
+        error="Could not write plugin scan folder settings";return false;
+    }
+    if(!temporary.overwriteTargetFileWithTemporary()){
+        error="Could not publish plugin scan folder settings";return false;
+    }
+    return true;
+}
+juce::String AionProcessor::pluginScanFolderKey(const juce::String& path){
+    std::filesystem::path input;
+#if JUCE_WINDOWS
+    input=std::filesystem::path(path.toWideCharPointer());
+#else
+    input=std::filesystem::path(path.toRawUTF8());
+#endif
+    std::error_code error;
+    auto canonical=std::filesystem::weakly_canonical(input,error);
+    if(error){error.clear();canonical=std::filesystem::absolute(input,error);}
+    if(error)canonical=input.lexically_normal();
+    auto text=canonical.string();
+#if JUCE_WINDOWS
+    for(auto& c:text)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+#endif
+    return juce::String::fromUTF8(text.data(),static_cast<int>(text.size()));
+}
+bool AionProcessor::addPluginScanFolder(const juce::String& path,juce::String& error){
+    std::lock_guard guard(midiSettingsMutex);
+    error={};
+    const auto trimmed=path.trim();
+    if(trimmed.isEmpty()||trimmed.getNumBytesAsUTF8()>1024){
+        error="Invalid plugin scan folder path";return false;
+    }
+    const juce::File file(trimmed);
+    if(!file.exists()||!file.isDirectory()){
+        error="Plugin scan folder does not exist: "+trimmed;return false;
+    }
+    const auto full=file.getFullPathName();
+    const auto key=pluginScanFolderKey(full);
+    for(const auto& existing:pluginScanFolders)
+        if(pluginScanFolderKey(existing)==key){
+            error="Plugin scan folder already exists: "+full;return false;
+        }
+    if(pluginScanFolders.size()>=32){
+        error="At most 32 plugin scan folders are supported";return false;
+    }
+    pluginScanFolders.push_back(full);
+    if(!savePluginScanFolders(error)){
+        pluginScanFolders.pop_back();return false;
+    }
+    return true;
+}
+bool AionProcessor::removePluginScanFolder(const juce::String& path,juce::String& error){
+    std::lock_guard guard(midiSettingsMutex);
+    error={};
+    const auto trimmed=path.trim();
+    if(trimmed.isEmpty()){error="Expected plugin scan folder path";return false;}
+    const auto key=pluginScanFolderKey(trimmed);
+    for(auto it=pluginScanFolders.begin();it!=pluginScanFolders.end();++it){
+        if(pluginScanFolderKey(*it)!=key)continue;
+        const auto removed=*it;
+        pluginScanFolders.erase(it);
+        if(!savePluginScanFolders(error)){
+            pluginScanFolders.push_back(removed);return false;
+        }
+        return true;
+    }
+    error="Unknown plugin scan folder: "+trimmed;return false;
+}
+bool AionProcessor::startPluginScan(const juce::StringArray& paths){
+    std::lock_guard guard(midiSettingsMutex);
+    if(pluginScanJob&&!pluginScanJob->finished.load(std::memory_order_acquire)){
+        pluginScanStatus="A plugin scan is already running";return false;
+    }
+    if(pluginScanJob){
+        if(pluginScanJob->thread.joinable())pluginScanJob->thread.join();
+        pluginScanJob.reset();
+    }
+    juce::StringArray scanPaths=paths;
+    if(scanPaths.isEmpty())for(const auto& folder:pluginScanFolders)scanPaths.add(folder);
+    auto job=std::make_unique<PluginScanJob>();
+    job->serial=++pluginScanSerial;
+    pluginScanActive=true;
+    pluginScanLastResults.clear();
+    pluginScanLastTruncated=false;pluginScanLastError={};
+    pluginScanStatus=scanPaths.isEmpty()?juce::String("Scanning default VST3/LV2 plugin locations...")
+        :juce::String("Scanning ")+juce::String(scanPaths.size())+" plugin folder"+(scanPaths.size()==1?"...":"s...");
+    auto* raw=job.get();
+    try{
+        job->thread=std::thread([raw,scanPaths]{
+            juce::Array<juce::var> plugins;bool truncated=false;juce::String error;
+            bool ok=false;bool failed=false;
+            try{
+                auto worker=std::make_unique<aion::HostedInstrumentHost>();
+                ok=worker->discover(scanPaths,plugins,truncated,error,&raw->cancel,30000.0);
+            }catch(...){failed=true;error="Hosted plugin discovery failed";}
+            try{
+                std::lock_guard lock(raw->mutex);
+                raw->plugins=plugins;raw->truncated=truncated;raw->error=error;
+                raw->cancelled=raw->cancel.load(std::memory_order_acquire);
+                if(raw->cancelled)raw->status="Scan cancelled";
+                else if(failed||!ok)raw->status="Scan failed: "+(error.isNotEmpty()?error:juce::String("Hosted plugin discovery failed"));
+                else raw->status="Scan complete: "+juce::String(plugins.size())+" plugin"+(plugins.size()==1?"":"s")+" discovered"+(truncated?" (truncated)":"");
+                if(ok&&!failed&&!raw->cancelled&&error.isNotEmpty())raw->status+=" ("+error+")";
+            }catch(...){
+                std::lock_guard lock(raw->mutex);
+                raw->plugins.clear();raw->truncated=false;raw->cancelled=false;
+                raw->error="Hosted plugin discovery failed";
+                raw->status="Scan failed: Hosted plugin discovery failed";
+            }
+            raw->finished.store(true,std::memory_order_release);
+        });
+    }catch(...){
+        pluginScanActive=false;pluginScanStatus="Scan failed: could not start discovery worker";
+        return false;
+    }
+    pluginScanJob=std::move(job);
+    return true;
+}
+void AionProcessor::stopPluginScanThread(){
+    if(!pluginScanJob)return;
+    pluginScanJob->cancel.store(true,std::memory_order_release);
+    if(pluginScanJob->thread.joinable())pluginScanJob->thread.join();
+    pluginScanJob.reset();
+    pluginScanActive=false;
+}
+void AionProcessor::servicePluginScan(){
+    std::lock_guard guard(midiSettingsMutex);
+    if(!pluginScanJob)return;
+    if(!pluginScanJob->finished.load(std::memory_order_acquire))return;
+    if(pluginScanJob->thread.joinable())pluginScanJob->thread.join();
+    auto job=std::move(pluginScanJob);
+    pluginScanActive=false;
+    pluginScanCompletedSerial=job->serial;
+    juce::Array<juce::var> plugins;
+    bool truncated=false,cancelled=false;
+    juce::String error,status;
+    {
+        std::lock_guard lock(job->mutex);
+        plugins=job->plugins;truncated=job->truncated;cancelled=job->cancelled;error=job->error;status=job->status;
+    }
+    pluginScanLastResults=plugins;
+    pluginScanLastTruncated=truncated;
+    pluginScanLastError=error;
+    pluginScanStatus=status;
+    if(cancelled){
+        pluginLibraryStatus="Plugin scan cancelled";return;
+    }
+    if(status.startsWith("Scan failed:")){
+        pluginLibraryStatus=status;return;
+    }
+    auto next=pluginLibrary;
+    for(auto& entry:next.entries){
+        bool found=false,typeMismatch=false;
+        const auto format=hostedString(entry.plugin.format);
+        const auto identifier=hostedString(entry.plugin.identifier);
+        for(const auto& candidate:plugins){
+            if(candidate.getProperty("format",{}).toString()!=format
+                ||candidate.getProperty("identifier",{}).toString()!=identifier
+                ||candidate.getProperty("uniqueId",{}).isVoid())continue;
+            std::int32_t candidateId=0;
+            if(!parseHostedSignedId(candidate.getProperty("uniqueId",{}),candidateId)
+                ||candidateId!=entry.plugin.uniqueId)continue;
+            found=true;
+            const bool instrument=static_cast<bool>(candidate.getProperty("isInstrument",{}));
+            if(instrument!=entry.instrument)typeMismatch=true;
+            break;
+        }
+        if(found&&!typeMismatch){entry.status=aion::PluginLibraryStatus::ready;entry.error.clear();}
+        else if(found&&typeMismatch){entry.status=aion::PluginLibraryStatus::failed;entry.error="Plugin type changed";}
+        else{entry.status=aion::PluginLibraryStatus::missing;entry.error="Plugin not found in scan";}
+    }
+    if(aion::validPluginLibraryState(next))pluginLibrary=std::move(next);
+    if(hostedInstrument){
+        for(const auto& plugin:plugins){
+            aion::HostedPluginIdentity identity;
+            identity.format=plugin.getProperty("format",{}).toString().toStdString();
+            identity.identifier=plugin.getProperty("identifier",{}).toString().toStdString();
+            identity.name=plugin.getProperty("name",{}).toString().toStdString();
+            identity.manufacturer=plugin.getProperty("manufacturer",{}).toString().toStdString();
+            identity.pluginVersion=plugin.getProperty("version",{}).toString().toStdString();
+            std::int32_t uniqueId=0;
+            if(!parseHostedSignedId(plugin.getProperty("uniqueId",{}),uniqueId))continue;
+            identity.uniqueId=uniqueId;
+            const auto sourcePath=plugin.getProperty("sourcePath",{}).toString();
+            if(!aion::validHostedPluginIdentity(identity)||sourcePath.isEmpty())continue;
+            const bool instrument=static_cast<bool>(plugin.getProperty("isInstrument",{}));
+            hostedInstrument->rememberVerifiedSource(identity,sourcePath,instrument);
+        }
+    }
+    pluginLibraryStatus=status;
+}
+juce::var AionProcessor::pluginScanStateValue() const {
+    auto* state=new juce::DynamicObject();
+    state->setProperty("active",pluginScanActive);
+    state->setProperty("status",pluginScanStatus);
+    state->setProperty("serial",static_cast<juce::int64>(pluginScanSerial));
+    state->setProperty("completedSerial",static_cast<juce::int64>(pluginScanCompletedSerial));
+    state->setProperty("truncated",pluginScanLastTruncated);
+    state->setProperty("error",pluginScanLastError);
+    state->setProperty("chooserOpen",pluginScanChooserOpen);
+    state->setProperty("chooserStatus",pluginScanChooserStatus);
+    return juce::var(state);
+}
 bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicObject& result){
     const auto fail=[&](const juce::String& message){result.setProperty("error",message);return false;};
     const auto action=request.getProperty("action",{}).toString();
     std::lock_guard guard(midiSettingsMutex);
+    servicePluginScan();
     if(action=="get"||action=="list"){
         result.setProperty("pluginLibrary",pluginLibrarySnapshot());
+        return true;
+    }
+    const auto foldersValue=[&](){
+        juce::Array<juce::var> array;
+        for(const auto& folder:pluginScanFolders)array.add(folder);
+        return juce::var(array);
+    };
+    if(action=="getPaths"||action=="paths"||action=="scanState"||action=="scanResult"){
+        result.setProperty("folders",foldersValue());
+        result.setProperty("scanState",pluginScanStateValue());
+        if(action=="scanResult"){
+            result.setProperty("plugins",pluginScanLastResults);
+            result.setProperty("truncated",pluginScanLastTruncated);
+            result.setProperty("error",pluginScanLastError);
+            result.setProperty("status",pluginScanStatus);
+            result.setProperty("completedSerial",static_cast<juce::int64>(pluginScanCompletedSerial));
+        }
+        return true;
+    }
+    if(action=="scanFolders"){
+        servicePluginScan();
+        if(!startPluginScan({}))return fail(pluginScanStatus);
+        result.setProperty("scanning",true);
+        result.setProperty("scanState",pluginScanStateValue());
+        return true;
+    }
+    if(action=="cancelScan"){
+        if(pluginScanJob)pluginScanJob->cancel.store(true,std::memory_order_release);
+        if(pluginScanActive)pluginScanStatus="Cancelling plugin scan...";
+        result.setProperty("scanState",pluginScanStateValue());
+        return true;
+    }
+    if(action=="addPath"){
+        const auto value=request.getProperty("path",{});
+        if(!value.isString())return fail("Expected plugin scan folder path");
+        juce::String error;
+        if(!addPluginScanFolder(value.toString(),error))return fail(error);
+        result.setProperty("folders",foldersValue());
+        result.setProperty("scanState",pluginScanStateValue());
+        return true;
+    }
+    if(action=="removePath"){
+        const auto value=request.getProperty("path",{});
+        if(!value.isString())return fail("Expected plugin scan folder path");
+        juce::String error;
+        if(!removePluginScanFolder(value.toString(),error))return fail(error);
+        result.setProperty("folders",foldersValue());
+        result.setProperty("scanState",pluginScanStateValue());
+        return true;
+    }
+    if(action=="browsePath"){
+        if(pluginScanChooserOpen)return fail("A plugin folder chooser is already open");
+        pluginScanChooserStatus={};
+        pluginScanChooser=std::make_unique<juce::FileChooser>("Choose a VST3/LV2 plugin folder",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+        pluginScanChooserOpen=true;
+        auto alive=pluginScanChooserAlive;
+        pluginScanChooser->launchAsync(juce::FileBrowserComponent::openMode
+                |juce::FileBrowserComponent::canSelectDirectories,
+            [this,alive](const juce::FileChooser& chooser){
+                if(!alive||!alive->load(std::memory_order_acquire))return;
+                const auto resultFile=chooser.getResult();
+                pluginScanChooserOpen=false;
+                if(resultFile==juce::File{}){
+                    pluginScanChooserStatus="Folder selection cancelled";return;
+                }
+                juce::String error;
+                if(addPluginScanFolder(resultFile.getFullPathName(),error))
+                    pluginScanChooserStatus="Added plugin folder: "+resultFile.getFullPathName();
+                else pluginScanChooserStatus=error;
+            });
+        result.setProperty("chooserOpen",true);
+        result.setProperty("scanState",pluginScanStateValue());
         return true;
     }
     if(!hostedInstrument)return fail("Hosted instrument owner is unavailable");
@@ -1380,11 +1810,38 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
                 paths.add(item.toString());
             }
         }
+        const auto asyncValue=request.getProperty("async",{});
+        if(!asyncValue.isVoid()){
+            if(!asyncValue.isBool())return fail("Expected async scan flag");
+            if(static_cast<bool>(asyncValue)){
+                servicePluginScan();
+                if(!startPluginScan(paths))return fail(pluginScanStatus);
+                result.setProperty("scanning",true);
+                result.setProperty("scanState",pluginScanStateValue());
+                return true;
+            }
+        }
         juce::Array<juce::var> plugins;
         bool truncated=false;
         juce::String error;
         if(!hostedInstrument->discover(paths,plugins,truncated,error))
             return fail(error.isNotEmpty()?error:"Hosted plugin discovery failed");
+        for(const auto& plugin:plugins){
+            const auto sourcePath=plugin.getProperty("sourcePath",{}).toString();
+            if(sourcePath.isEmpty())continue;
+            aion::HostedPluginIdentity identity;
+            identity.format=plugin.getProperty("format",{}).toString().toStdString();
+            identity.identifier=plugin.getProperty("identifier",{}).toString().toStdString();
+            identity.name=plugin.getProperty("name",{}).toString().toStdString();
+            identity.manufacturer=plugin.getProperty("manufacturer",{}).toString().toStdString();
+            identity.pluginVersion=plugin.getProperty("version",{}).toString().toStdString();
+            std::int32_t uniqueId=0;
+            if(!parseHostedSignedId(plugin.getProperty("uniqueId",{}),uniqueId))continue;
+            identity.uniqueId=uniqueId;
+            if(aion::validHostedPluginIdentity(identity))
+                hostedInstrument->rememberVerifiedSource(identity,sourcePath,
+                    static_cast<bool>(plugin.getProperty("isInstrument",{})));
+        }
         auto next=pluginLibrary;
         for(auto& entry:next.entries){
             bool found=false,typeMismatch=false;

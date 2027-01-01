@@ -13,6 +13,10 @@
 #include <utility>
 #include <vector>
 #include <juce_audio_processors/juce_audio_processors.h>
+#if JUCE_WINDOWS
+extern "C" __declspec(dllimport) unsigned long __stdcall GetShortPathNameW(
+    const wchar_t*,wchar_t*,unsigned long);
+#endif
 namespace aion {
 // One prepared plugin instance plus its fixed-capacity message/MIDI scratch.
 // Constructed, prepared, published and destroyed only off the audio callback.
@@ -23,6 +27,7 @@ struct HostedRuntime {
     HostedPluginIdentity identity{};
     std::atomic<bool> failed{false};
     alignas(64) std::atomic<HostedRuntime*> nextRetired{nullptr};
+    std::atomic<HostedRuntime*> nextPanicReset{nullptr};
     double sampleRate=48000.0;
     int capacity=blockCapacity;
     std::atomic<int> latencySamples{0};
@@ -50,6 +55,11 @@ public:
     ~HostedInstrumentHost() override {
         disposeOwned(pending.exchange(nullptr,std::memory_order_acq_rel));
         disposeOwned(staged.exchange(nullptr,std::memory_order_acq_rel));
+        HostedRuntime* panicked=panicResetHead.exchange(nullptr,std::memory_order_acq_rel);
+        while(panicked){
+            HostedRuntime* next=panicked->nextPanicReset.load(std::memory_order_relaxed);
+            disposeOwned(panicked);panicked=next;
+        }
         HostedRuntime* a=active.exchange(nullptr,std::memory_order_acq_rel);
         if(a)delete a;
         drainRetired();
@@ -82,6 +92,28 @@ public:
                 disposeOwned(deferred);
             }
             deferred=next;
+        }
+    }
+    // Message owner: reset plugin instances detached by an audio-thread panic.
+    // Arbitrary hosted reset() never runs in the audio callback; the detached
+    // runtime is republished through the existing pending handoff so the next
+    // audio block resumes it with its settings/identity intact. A newer pending
+    // publication always wins over the older panic-reset runtime.
+    void servicePanicReset() noexcept {
+        HostedRuntime* list=panicResetHead.exchange(nullptr,std::memory_order_acq_rel);
+        while(list){
+            HostedRuntime* next=list->nextPanicReset.load(std::memory_order_relaxed);
+            list->nextPanicReset.store(nullptr,std::memory_order_relaxed);
+            if(list->instance){
+                try{list->instance->reset();}
+                catch(...){list->failed.store(true,std::memory_order_release);}
+            }
+            HostedRuntime* expected=nullptr;
+            if(!pending.compare_exchange_strong(expected,list,std::memory_order_acq_rel,
+                    std::memory_order_acquire)){
+                disposeOwned(list);
+            }
+            list=next;
         }
     }
     void publish(std::unique_ptr<HostedRuntime> runtime) noexcept {
@@ -199,17 +231,20 @@ public:
         const auto* source=verifiedSourceFor(format,identifier,uniqueId);
         return source?source->path:juce::String{};
     }
-    void rememberVerifiedSource(const HostedPluginIdentity& identity,const juce::String& path){
+    void rememberVerifiedSource(const HostedPluginIdentity& identity,const juce::String& path,bool instrument){
         if(!validHostedPluginIdentity(identity)||path.isEmpty())return;
         for(auto& source:verifiedSources){
             if(source.format==identity.format&&source.identifier==identity.identifier
-                &&source.uniqueId==identity.uniqueId){source.path=path;return;}
+                &&source.uniqueId==identity.uniqueId){source.path=path;source.instrument=instrument;return;}
         }
         VerifiedSource source;
         source.format=identity.format;source.identifier=identity.identifier;
         source.uniqueId=identity.uniqueId;source.path=path;
-        source.instrument=mode==Mode::instrument;
+        source.instrument=instrument;
         verifiedSources.push_back(std::move(source));
+    }
+    void rememberVerifiedSource(const HostedPluginIdentity& identity,const juce::String& path){
+        rememberVerifiedSource(identity,path,mode==Mode::instrument);
     }
     int reportedLatencySamples() const noexcept {
         const auto* runtime=metadataRuntime();
@@ -307,7 +342,8 @@ public:
         return false;
     }
     bool discover(const juce::StringArray& explicitPaths,juce::Array<juce::var>& output,bool& truncated,
-                  juce::String& error) const {
+                  juce::String& error,const std::atomic<bool>* cancel=nullptr,
+                  double timeLimitMs=4000.0) const {
         output.clear();truncated=false;error={};
         struct Entry {
             HostedPluginIdentity identity{};
@@ -317,51 +353,224 @@ public:
         std::vector<Entry> found;
         constexpr std::size_t maxEntries=512;
         const auto start=juce::Time::getMillisecondCounterHiRes();
-        const auto deadline=start+4000.0;
+        const auto deadline=start+std::max(250.0,timeLimitMs);
+        const auto cancelled=[&]() noexcept {return cancel&&cancel->load(std::memory_order_acquire);};
         for(const char* formatName:{"VST3","LV2"}){
+            if(cancelled()){error="Plugin scan cancelled";return false;}
             auto format=makeFormat(formatName);
             if(!format)continue;
             juce::FileSearchPath dirs;
             juce::StringArray candidates;
+            juce::StringArray warnings;
+            bool explicitAny=false,explicitAccessible=false;
+            std::vector<std::string> candidateKeys,visitedDirs;
             std::vector<std::filesystem::path> explicitRoots;
+#if !JUCE_WINDOWS
+            // lilv/JUCE require an ASCII local file path on Linux for bundle
+            // description matching. Alias each explicit bundle parent through a
+            // temporary ASCII symlink and resolve canonical paths at publication.
+            struct AliasCleanup {
+                std::filesystem::path root;
+                ~AliasCleanup(){if(!root.empty()){std::error_code error;std::filesystem::remove_all(root,error);}}
+            } aliasCleanup;
+            std::vector<std::pair<std::filesystem::path,std::filesystem::path>> parentAliases;
+#endif
+            const auto pathKey=[](const std::filesystem::path& path)->std::string{
+                auto text=discoveryPathComponent(path).toStdString();
+#if JUCE_WINDOWS
+                for(auto& c:text)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+#endif
+                return text;
+            };
+            const auto bundleDirectory=[&](const std::filesystem::path& original,
+                                           const std::filesystem::path& canonical)->bool{
+                const auto expected=std::strcmp(formatName,"LV2")==0?".lv2":".vst3";
+                const auto check=[&](const std::filesystem::path& p){
+                    auto ext=discoveryPathComponent(p.extension());
+                    return ext.equalsIgnoreCase(expected);
+                };
+                return check(original)||check(canonical);
+            };
+            const auto addCandidate=[&](const std::filesystem::path& canonical,
+                                        const juce::String& candidateText={}){
+                const auto text=candidateText.isNotEmpty()?candidateText:discoveryPathComponent(canonical);
+                const auto key=pathKey(canonical);
+                for(const auto& existing:candidateKeys)if(existing==key)return;
+                candidateKeys.push_back(key);
+                candidates.addIfNotAlreadyThere(text);
+            };
+            const auto addBundle=[&](const std::filesystem::path& canonical){
+                if(std::strcmp(formatName,"LV2")==0){
+                    const auto parent=canonical.parent_path();
+#if JUCE_WINDOWS
+                    const auto parentText=windowsShortPathOrOriginal(parent);
+                    if(parentText.isNotEmpty()){
+                        bool present=false;
+                        for(int n=0;n<dirs.getNumPaths();++n)
+                            if(dirs[n]==parentText){present=true;break;}
+                        if(!present)dirs.add(juce::File(parentText));
+                    }
+#else
+                    std::filesystem::path aliasParent;
+                    for(const auto& entry:parentAliases)
+                        if(entry.first==parent){aliasParent=entry.second;break;}
+                    if(aliasParent.empty()){
+                        std::error_code aliasError;
+                        if(aliasCleanup.root.empty()){
+                            const auto temp=std::filesystem::temp_directory_path(aliasError);
+                            if(!aliasError&&!temp.empty()){
+                                const auto root=temp/("aion-lv2-scan-"+juce::Uuid().toString().toStdString());
+                                if(std::filesystem::create_directory(root,aliasError)&&!aliasError)
+                                    aliasCleanup.root=root;
+                            }
+                        }
+                        if(!aliasCleanup.root.empty()){
+                            const auto alias=aliasCleanup.root/("b"+std::to_string(parentAliases.size()));
+                            aliasError.clear();
+                            std::filesystem::create_directory_symlink(parent,alias,aliasError);
+                            if(!aliasError){
+                                parentAliases.push_back({parent,alias});
+                                aliasParent=alias;
+                            }
+                        }
+                    }
+                    if(!aliasParent.empty()){
+                        const auto parentText=discoveryPathComponent(aliasParent);
+                        bool present=false;
+                        for(int n=0;n<dirs.getNumPaths();++n)
+                            if(dirs[n]==parentText){present=true;break;}
+                        if(!present)dirs.add(juce::File(parentText));
+                        const auto aliasBundle=aliasParent/canonical.filename();
+                        addCandidate(canonical,discoveryPathComponent(aliasBundle));
+                    }else{
+                        addCandidate(canonical);
+                        const auto parentText=discoveryPathComponent(parent);
+                        if(parentText.isNotEmpty()){
+                            bool present=false;
+                            for(int n=0;n<dirs.getNumPaths();++n)
+                                if(dirs[n]==parentText){present=true;break;}
+                            if(!present)dirs.add(juce::File(parentText));
+                        }
+                    }
+#endif
+                }else addCandidate(canonical);
+            };
             if(explicitPaths.isEmpty()){
                 dirs=format->getDefaultLocationsToSearch();
             }else{
+                explicitAny=true;
                 for(const auto& path:explicitPaths){
-                    const juce::File file(path);
+                    if(cancelled()){error="Plugin scan cancelled";return false;}
                     if(path.isEmpty()||path.length()>1024)continue;
-                    if(format->fileMightContainThisPluginType(file.getFullPathName()))
-                        candidates.addIfNotAlreadyThere(file.getFullPathName());
-                    else if(file.isDirectory()){
-                        dirs.add(file);
-                        // JUCE's LV2 format preloads its default locations into the
-                        // lilv world and returns every plugin in that world from
-                        // searchPathsForPlugins, even when explicit roots are supplied.
-                        // Keep those results strictly inside the canonical explicit tree.
-                        if(std::strcmp(formatName,"LV2")==0)
-                            explicitRoots.push_back(canonicalDiscoveryPath(file.getFullPathName()));
+                    const juce::File file(path);
+                    const auto full=file.getFullPathName();
+                    const auto rawPath=discoveryPathFromString(full);
+                    std::error_code ec;
+                    const bool exists=std::filesystem::exists(rawPath,ec);
+                    const bool isDirectory=!ec&&std::filesystem::is_directory(rawPath,ec);
+                    const bool isFile=!ec&&std::filesystem::is_regular_file(rawPath,ec);
+                    if(!exists||ec){
+                        warnings.add("Unavailable scan path: "+path);
+                        continue;
                     }
+                    explicitAccessible=true;
+                    const auto canonical=canonicalDiscoveryPath(full);
+                    explicitRoots.push_back(canonical);
+                    if(isDirectory){
+                        if(bundleDirectory(rawPath,canonical)){
+                            addBundle(canonical);
+                        }else{
+                            std::function<void(const std::filesystem::path&,int)> walk;
+                            walk=[&](const std::filesystem::path& directory,int depth){
+                                if(cancelled())return;
+                                if(juce::Time::getMillisecondCounterHiRes()>deadline){truncated=true;return;}
+                                if(depth>24||visitedDirs.size()>=4096){truncated=true;return;}
+                                const auto key=pathKey(directory);
+                                for(const auto& existing:visitedDirs)if(existing==key)return;
+                                visitedDirs.push_back(key);
+                                std::error_code directoryError;
+                                std::filesystem::directory_iterator it(directory,
+                                    std::filesystem::directory_options::skip_permission_denied,directoryError), finish;
+                                if(directoryError){
+                                    warnings.add("Inaccessible folder: "+discoveryPathComponent(directory));
+                                    return;
+                                }
+                                for(;it!=finish;it.increment(directoryError)){
+                                    if(directoryError||cancelled())break;
+                                    if(juce::Time::getMillisecondCounterHiRes()>deadline||truncated){truncated=true;break;}
+                                    const auto entryPath=it->path();
+                                    std::error_code entryError;
+                                    const auto entryCanonical=canonicalDiscoveryPath(discoveryPathComponent(entryPath));
+                                    const bool entryIsDirectory=std::filesystem::is_directory(entryCanonical,entryError);
+                                    if(entryError)continue;
+                                    if(entryIsDirectory){
+                                        if(bundleDirectory(entryPath,entryCanonical)){
+                                            addBundle(entryCanonical);continue;
+                                        }
+                                        const auto entryKey=pathKey(entryCanonical);
+                                        bool loop=false;
+                                        for(const auto& existing:visitedDirs)if(existing==entryKey){loop=true;break;}
+                                        if(loop)continue;
+                                        walk(entryCanonical,depth+1);
+                                    }else{
+                                        std::error_code fileError;
+                                        if(!std::filesystem::is_regular_file(entryCanonical,fileError))continue;
+                                        const auto candidate=discoveryPathComponent(entryCanonical);
+                                        if(format->fileMightContainThisPluginType(candidate))addCandidate(entryCanonical);
+                                    }
+                                }
+                                if(directoryError&&!cancelled())
+                                    warnings.add("Inaccessible folder: "+discoveryPathComponent(directory));
+                            };
+                            walk(canonical,0);
+                        }
+                    }else if(isFile){
+                        const auto candidate=discoveryPathComponent(canonical);
+                        if(format->fileMightContainThisPluginType(candidate)
+                            ||bundleDirectory(rawPath,canonical))
+                            addCandidate(canonical);
+                    }else{
+                        warnings.add("Unsupported scan path: "+path);
+                    }
+                    if(truncated)break;
+                }
+                if(cancelled()){error="Plugin scan cancelled";return false;}
+                if(explicitAny&&!explicitAccessible&&!warnings.isEmpty()){
+                    error=warnings.joinIntoString("; ");return false;
                 }
             }
             try{
                 if(dirs.getNumPaths()>0){
-                    const auto discovered=format->searchPathsForPlugins(dirs,true,false);
-                    for(const auto& candidate:discovered){
-                        if(!explicitRoots.empty()){
-                            const auto candidatePath=canonicalDiscoveryPath(candidate);
-                            bool withinRoot=false;
-                            for(const auto& root:explicitRoots)
-                                if(discoveryPathWithin(candidatePath,root)){withinRoot=true;break;}
-                            if(!withinRoot)continue;
+#if JUCE_WINDOWS
+                    const bool exactExplicitLv2=false;
+#else
+                    const bool exactExplicitLv2=std::strcmp(formatName,"LV2")==0
+                        &&!explicitPaths.isEmpty();
+#endif
+                    const bool recursiveSearch=explicitPaths.isEmpty()
+                        ||std::strcmp(formatName,"LV2")!=0;
+                    const auto discovered=format->searchPathsForPlugins(dirs,recursiveSearch,false);
+                    if(!exactExplicitLv2){
+                        for(const auto& candidate:discovered){
+                            if(cancelled()){error="Plugin scan cancelled";return false;}
+                            if(!explicitRoots.empty()){
+                                const auto candidatePath=canonicalDiscoveryPath(candidate);
+                                bool withinRoot=false;
+                                for(const auto& root:explicitRoots)
+                                    if(discoveryPathWithin(candidatePath,root)){withinRoot=true;break;}
+                                if(!withinRoot)continue;
+                            }
+                            candidates.addIfNotAlreadyThere(candidate);
                         }
-                        candidates.addIfNotAlreadyThere(candidate);
                     }
                 }
             }catch(...){
                 if(explicitPaths.isEmpty()){error="Hosted plugin discovery failed";return false;}
             }
+            if(!warnings.isEmpty())error=warnings.joinIntoString("; ");
             std::size_t examined=0;
             for(const auto& candidate:candidates){
+                if(cancelled()){error="Plugin scan cancelled";return false;}
                 if(found.size()>=maxEntries||++examined>maxEntries
                     ||juce::Time::getMillisecondCounterHiRes()>deadline){truncated=true;break;}
                 juce::OwnedArray<juce::PluginDescription> descriptions;
@@ -378,13 +587,18 @@ public:
                             &&existing.identity.identifier==identity.identifier
                             &&existing.identity.uniqueId==identity.uniqueId){duplicate=true;break;}
                     }
-                    if(!duplicate)found.push_back({identity,description->isInstrument,candidate});
+                    if(!duplicate){
+                        const auto canonicalSource=discoveryPathComponent(canonicalDiscoveryPath(candidate));
+                        found.push_back({identity,description->isInstrument,
+                            canonicalSource.isNotEmpty()?canonicalSource:candidate});
+                    }
                     if(found.size()>=maxEntries){truncated=true;break;}
                 }
                 if(truncated)break;
             }
             if(truncated)break;
         }
+        if(cancelled()){error="Plugin scan cancelled";return false;}
         std::sort(found.begin(),found.end(),[](const Entry& a,const Entry& b){
             if(a.identity.format!=b.identity.format)return a.identity.format<b.identity.format;
             if(a.identity.name!=b.identity.name)return a.identity.name<b.identity.name;
@@ -406,6 +620,7 @@ public:
                 static_cast<int>(entry.identity.pluginVersion.size())));
             object->setProperty("uniqueId",static_cast<juce::int64>(entry.identity.uniqueId));
             object->setProperty("isInstrument",entry.instrument);
+            object->setProperty("sourcePath",entry.sourcePath);
             output.add(value);
         }
         verifiedSources.clear();
@@ -508,6 +723,7 @@ public:
     // Called only at the stopped prepare boundary.
     bool prepare(double sampleRate,juce::String& error) {
         error={};
+        servicePanicReset();
         const bool effect=mode==Mode::effect;
         const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
         preparedRate=rate;
@@ -696,6 +912,18 @@ public:
         }
     }
     void endBlock() noexcept override {}
+    void panic() noexcept override {
+        // Audio owner: detach the active runtime for off-audio reset instead of
+        // invoking arbitrary plugin code on the real-time callback. Audio stops
+        // touching the runtime once detached; render() fails closed meanwhile.
+        HostedRuntime* runtime=active.exchange(nullptr,std::memory_order_acq_rel);
+        if(!runtime)return;
+        HostedRuntime* head=panicResetHead.load(std::memory_order_relaxed);
+        do{
+            runtime->nextPanicReset.store(head,std::memory_order_relaxed);
+        }while(!panicResetHead.compare_exchange_weak(head,runtime,
+            std::memory_order_release,std::memory_order_relaxed));
+    }
 private:
     struct VerifiedSource {
         std::string format,identifier;
@@ -807,6 +1035,17 @@ private:
         return std::filesystem::path(text.toRawUTF8());
 #endif
     }
+#if JUCE_WINDOWS
+    static juce::String windowsShortPathOrOriginal(const std::filesystem::path& path){
+        // lilv/serd on Windows expects the legacy narrow path for Unicode bundle
+        // parents; the short path is an ASCII alias to the same directory.
+        std::array<wchar_t,32768> buffer{};
+        const auto length=GetShortPathNameW(path.native().c_str(),buffer.data(),
+            static_cast<unsigned long>(buffer.size()));
+        if(length>0&&length<buffer.size())return juce::String(buffer.data());
+        return discoveryPathComponent(path);
+    }
+#endif
     static std::filesystem::path canonicalDiscoveryPath(const juce::String& text){
         std::error_code error;
         const auto path=discoveryPathFromString(text);
@@ -853,6 +1092,7 @@ private:
     std::atomic<HostedRuntime*> pending{nullptr};
     std::atomic<HostedRuntime*> staged{nullptr};
     std::atomic<HostedRuntime*> stagedHazard{nullptr};
+    std::atomic<HostedRuntime*> panicResetHead{nullptr};
     HostedRuntime* deferredHead=nullptr;
     std::array<HostedRuntime,8> clearPool{};
     bool clearAllocationFailureForTest=false;
@@ -911,6 +1151,7 @@ public:
         return metadataHost().createRuntime(identity,state,applyState,sampleRate,capturedState,error);
     }
     void drainRetired() noexcept {for(auto& slot:slots)slot->drainRetired();}
+    void servicePanicReset() noexcept {for(auto& slot:slots)slot->servicePanicReset();}
     bool prepare(double sampleRate,juce::String& error) {
         error={};
         bool ok=true;
@@ -968,6 +1209,7 @@ public:
     }
     bool render(float* left,float* right,int frames) noexcept override {return renderSlot(0,left,right,frames);}
     void endBlock() noexcept override {for(auto& slot:slots)slot->endBlock();}
+    void panic() noexcept override {for(auto& slot:slots)slot->panic();}
 private:
     std::array<std::unique_ptr<HostedInstrumentHost>,maxSlots> slots{};
 };

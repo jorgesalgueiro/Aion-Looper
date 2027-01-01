@@ -6,6 +6,14 @@ const root=path.resolve(__dirname,'..');
 require('./TapTempoControllerTests.cjs');
 require('./InputDrivePresetRejection.cjs');
 require('./MasterRecordUiTests.cjs');
+
+function flattenSelectOptions(select,out=[]){
+ for(const child of select.children||[]){
+  if(child&&Array.isArray(child.children)&&child.children.length>0)flattenSelectOptions(child,out);
+  else if(child)out.push(child);
+ }
+ return out;
+}
 require('./FxNavigationTests.cjs');
 // Retain the failing real-WebView2 delayed-preset case at the ownership layer
 // too: old completions, cancelled queues and clear epochs cannot revive choices.
@@ -1623,6 +1631,39 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: actual source/history/MULT FIFO waits/resumes once, latest history target/depth, speed guard, immediate mixer and DEL/panic supersession');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
+// Live panic wiring: the shared original header button cancels local held
+// gestures/deferred work and sends one immediate native panic command without
+// waiting behind a busy scheduler. Repeated clicks each reach native priority.
+(async()=>{
+ const code=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ assert(code.includes("document.querySelector('#mod-menu [onclick=\"panic()\"]')"),'native adapter selects the original header panic button');
+ assert(/panicButton\.addEventListener\('click', panicSession\)/.test(code),'original panic button is wired to the immediate session');
+ assert(/if\(panicButton\)panicButton\.disabled=!snapshot\?\.audioReady/.test(code),'panic availability ignores busy queues and follows audio readiness');
+ const begin=code.indexOf('        const panicSession=()=>{'),end=code.indexOf('        stopAll.addEventListener',begin);
+ assert(begin>=0&&end>begin,'locate production live panic handler');
+ const events=[],calls=[],notices=[];
+ const ctx={alive:true,pending:null,busy:true,error:'old',mergeNotice:{cancel:()=>events.push('merge')},
+  stutter:{cancel:()=>events.push('stutter')},keyboard:{cancel:()=>events.push('keyboard')},
+  releaseCapturedPointers:()=>events.push('pointers'),
+  scheduler:{enqueue:(fn,opts)=>events.push('enqueue:'+JSON.stringify(opts)),pump:()=>events.push('pump')},
+  notify:message=>notices.push(String(message)),refresh:()=>events.push('refresh'),
+  rpc:request=>{calls.push(JSON.parse(JSON.stringify(request)));return Promise.resolve({ok:true});}};
+ ctx.pending={reject:error=>events.push('rejected:'+error.message)};
+ vm.createContext(ctx);
+ vm.runInContext(code.slice(begin,end)+'\nglobalThis.runPanic=panicSession;',ctx);
+ ctx.runPanic();
+ assert.equal(ctx.pending,null,'panic clears the in-flight pending action');
+ assert.equal(ctx.busy,false,'panic releases the busy action lock immediately');
+ assert.equal(ctx.error,'','panic clears stale status before response');
+ assert.deepEqual(events.slice(0,7),['merge','stutter','keyboard','pointers','rejected:Panic interrupted the pending action','enqueue:{"stop":true}','pump'],'panic cancels every local gesture and preserves only metadata labels through stop queue');
+ assert.deepEqual(calls,[{operation:'panic'}],'panic dispatches the native priority command synchronously even if the scheduler was busy');
+ ctx.runPanic();
+ assert.deepEqual(calls,[{operation:'panic'},{operation:'panic'}],'repeated panic clicks each dispatch immediately');
+ for(let i=0;i<8;++i)await Promise.resolve();
+ assert.equal(notices.length,0,'successful panic leaves no stale error');
+ console.log('PASS: original header panic button cancels local gestures and dispatches immediate native panic outside the busy scheduler');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
 // Original GO is usable during queued destination playback, including before
 // source birth; capture/worker/conflicting source selection remains guarded.
 {
@@ -1818,21 +1859,23 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const looper=read('looper.js');
  const catalogScope={window:{}};vm.runInNewContext(read('equalizer.js'),catalogScope);
  const catalog=catalogScope.window.AionEffectCatalog;
- assert(Array.isArray(catalog)&&catalog.length===9,'one shared regular-effect catalog');
+ assert(Array.isArray(catalog)&&catalog.length===11,'one shared regular-effect catalog');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.key,entry.backend,entry.letter,entry.panel]))),[
 
   ['eq','native:eq','Q','AionEqualizerPanel'],
   ['compressor','native:compressor','C','AionCompressorPanel'],
-  ['delay','native:delay','D','AionDelayPanel'],
+  ['arpDelay','native:arpDelay','A','AionArpPanel'],
   ['drive','native:drive','T','AionDrivePanel'],
   ['fuzz','native:fuzz','F','AionDrivePanel'],
+  ['overdrive','native:overdrive','O','AionDrivePanel'],
+  ['delay','native:delay','D','AionDelayPanel'],
   ['reverb','native:reverb','B','AionReverbPanel'],
   ['dusk','native:dusk','K','AionDuskPanel'],
   ['zigZ','native:zigZ','Z','AionZigZPanel'],
   ['griz','native:griz','G','AionGrizPanel']
  ],'shared catalog keeps stable backend/letter/panel identities');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.toggle,entry.color]))),[
-  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['Fuzz','orange'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff'],['Griz','gray']
+  ['eQ','#4fd'],['Comp','lightgreen'],['Arpd','#e0f'],['disTr','yellow'],['Fuzz','orange'],['Odrv','red'],['Dlay','green'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff'],['Griz','gray']
  ],'shared catalog carries the regular loop-track toggle labels and colours');
  assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
  {
@@ -1853,9 +1896,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(trackFx.driveIndex(meta),meta.letter==='T'?0:meta.letter==='O'?1:meta.letter==='F'?2:undefined);
   }
   assert.equal(trackFx.ordered('OCQ',trackIndex).join(''),'OCQ');
-  assert.deepEqual(Array.from(trackFx.orderedCatalog(catalog).map(meta=>meta.letter)),['Q','C','T','F','O','D','B','K','Z','G'].filter(letter=>catalog.some(meta=>meta.letter===letter)));
-  const orderPattern=trackFx.orderPattern(catalog,4);
-  assert(orderPattern.test('QCDT')&&!orderPattern.test('QCDTB')&&!orderPattern.test('A'));
+  assert.deepEqual(Array.from(trackFx.orderedCatalog(catalog).map(meta=>meta.letter)),['Q','C','A','T','F','O','D','B','K','Z','G'].filter(letter=>catalog.some(meta=>meta.letter===letter)));
+  const orderPattern=trackFx.orderPattern(catalog,11);
+  assert(orderPattern.test('QCDT')&&orderPattern.test('QCATFODBKZG')&&!orderPattern.test('QCATFODBKZGQ')&&!orderPattern.test('R'));
   assert.equal((looper.match(/window\.AionTrackFx\.createAdapter\(/g)||[]).length,2,'drone and sampler share one regular-track adapter factory');
   assert(!looper.includes('const sameDroneChain')&&!looper.includes('const sameSamplerChain'),'drone and sampler do not keep duplicate revision queues');
   assert(!looper.includes("'shimmer-hall'"),'looper consumes the shared reverb preset list instead of duplicating it');
@@ -1873,7 +1916,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(looper.includes('const inputFxCatalog=window.AionEffectCatalog;'),'looper consumes the shared catalog');
  assert(!/const\s+inputFxCatalog\s*=\s*\[/.test(looper),'looper does not clone a second effect catalog');
  assert(!looper.includes('createInputFxLayout'),'rejected input-only layout helper is gone');
- assert(looper.includes('window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify})'),'input panels are provisioned from shared regular panel factories');
+ assert(looper.includes('window.AionCreateEffectPanel({key:meta.panelKey||meta.key,target,rpc,current:()=>snapshot,notify})'),'input panels are provisioned from shared regular panel factories');
  assert(looper.includes('function createInputFxTarget(meta,slot)'),'input placement target adapter is explicit');
  assert(looper.includes("kind:'input'")&&looper.includes('inputId:0,slot,backend'),'input target adapter carries inputId and slot');
  assert(looper.includes('expectedBackend:backend,...fields'),'input target edits carry the expected backend placement guard');
@@ -2892,7 +2935,7 @@ ${looper.slice(titleStart,titleEnd)}
    const {strip,scope}=h.api.chainPresetControls();
    const expectedOptions=[['','CHAIN PRESET'],['factory:Vocal Air','[CHAIN] Vocal Air'],['factory:Ignored letter','[CHAIN] Ignored letter'],['factory:Master Glue','[CHAIN] Master Glue'],['preset:4','[CHAIN] My Full']];
    for(const [name,select] of [['strip',strip],['scope',scope]]){
-    assert.deepEqual(JSON.parse(JSON.stringify(select.children.map(option=>[option.value,option.textContent]))),expectedOptions,name+' chain preset options mirror native chain and full presets');
+    assert.deepEqual(JSON.parse(JSON.stringify(flattenSelectOptions(select).map(option=>[option.value,option.textContent]))),expectedOptions,name+' chain preset options mirror native chain and full presets');
     assert.equal(select.disabled,false,name+' chain preset selector is enabled with active input FX');
     assert.equal(select.title,'Load chain order only; keep current effect settings',name+' chain preset selector keeps the order-only title');
     assert.equal(select.value,'',name+' chain preset selector starts at the placeholder');
@@ -2945,7 +2988,7 @@ ${looper.slice(titleStart,titleEnd)}
    assert.equal(h.state.calls.length,callsBeforeDraft,'rejected focused chain input sends no mixer request');
    assert.equal(h.api.rejected(),true,'rejected focused chain input marks restore');
    assert.equal(h.api.chainInput().value,'QCD','rejected focused chain input restores the native order');
-   assert(h.state.errors.at(-1).startsWith('Use up to four input effect letters: '),'rejected chain input reports allowed letters');
+   assert(h.state.errors.at(-1).startsWith('Use up to eleven input effect letters: '),'rejected chain input reports allowed letters');
    h.api.syncInputFxStrip(false);
    assert(scope.disabled&&strip.disabled,'scope and strip chain preset selectors disable together');
    h.api.syncInputFxStrip(true);
@@ -2993,17 +3036,17 @@ ${looper.slice(titleStart,titleEnd)}
    await h.setSnapshot({generation:7,chainPresets:[
     {name:'Applicable Four',order:'QCDT'},
     {name:'Has Reverse',order:'QR'},
-    {name:'Too Long',order:'QCDTB'}],mixer:{inputs:[{fxSlots:[]}]}});
+    {name:'Too Long',order:'QCDTBQCDTBQC'}],mixer:{inputs:[{fxSlots:[]}]}});
    const {strip,scope}=h.api.chainPresetControls();
    for(const [name,select] of [['strip',strip],['scope',scope]]){
-    const option=value=>select.children.find(entry=>entry.value===value);
-    assert.equal(option('factory:Applicable Four').disabled,false,name+' marks a catalog-only <=4 factory preset applicable');
+    const option=value=>flattenSelectOptions(select).find(entry=>entry.value===value);
+    assert.equal(option('factory:Applicable Four').disabled,false,name+' marks a catalog-only <=11 factory preset applicable');
     assert.equal(option('factory:Has Reverse').disabled,true,name+' marks a factory preset containing a loop-only letter unavailable');
-    assert.equal(option('factory:Too Long').disabled,true,name+' marks a >4-placement factory preset unavailable');
+    assert.equal(option('factory:Too Long').disabled,true,name+' marks a >11-placement factory preset unavailable');
     assert.equal(option('factory:Applicable Four').textContent,'[CHAIN] Applicable Four',name+' keeps the applicable factory label unchanged');
     assert.equal(option('factory:Has Reverse').textContent,'[CHAIN] Has Reverse',name+' keeps the inapplicable factory label unchanged');
     assert(option('factory:Has Reverse').title.includes('loop-only R'),name+' explains the loop-only letter in the title');
-    assert(option('factory:Too Long').title.includes('more than four placements'),name+' explains the placement limit in the title');
+    assert(option('factory:Too Long').title.includes('more than eleven placements'),name+' explains the placement limit in the title');
     assert.equal(option('factory:Applicable Four').title,'Chain order only: QCDT',name+' keeps the order-only title for applicable presets');
    }
    strip.value='factory:Applicable Four';
@@ -3029,9 +3072,9 @@ ${looper.slice(titleStart,titleEnd)}
     mixer:{chainPresets:[{...user}],inputs:[{fxSlots:[]}]}});
    const {strip,scope}=h.api.chainPresetControls();
    for(const [name,select] of [['strip',strip],['scope',scope]]){
-    assert.deepEqual(JSON.parse(JSON.stringify(select.children.map(option=>[option.value,option.textContent]))),
+    assert.deepEqual(JSON.parse(JSON.stringify(flattenSelectOptions(select).map(option=>[option.value,option.textContent]))),
      [['','CHAIN PRESET'],['factory:Vocal Air','[CHAIN] Vocal Air'],['chain:9','[CHAIN] Mine']],name+' lists each factory/user preset exactly once');
-    assert.equal(select.children.filter(option=>option.value!=='').length,2,name+' has no duplicated user entry');
+    assert.equal(flattenSelectOptions(select).filter(option=>option.value!=='').length,2,name+' has no duplicated user entry');
    }
    strip.value='chain:9';
    await strip.listeners.change[0]();
@@ -3170,7 +3213,7 @@ ${looper.slice(titleStart,titleEnd)}
    assert.equal(h.state.calls.length,beforeUnknown,'unknown input EQ preset sends no native request');
    const h2=await makeHarness();
    h2.setRpc(async()=>({ok:true}));
-   await h2.setSnapshot({generation:7,chainPresets:[{name:'Long',order:'QCDTBK'},{name:'Vocal Air',order:'QCD'}],mixer:{inputs:[{fxSlots:[]}]}});
+   await h2.setSnapshot({generation:7,chainPresets:[{name:'Long',order:'QCDTBQCDTBQC'},{name:'Vocal Air',order:'QCD'}],mixer:{inputs:[{fxSlots:[]}]}});
    const {strip}=h2.api.chainPresetControls();
    strip.value='factory:Vocal Air';
    await strip.listeners.change[0]();
@@ -3179,7 +3222,7 @@ ${looper.slice(titleStart,titleEnd)}
    strip.value='factory:Long';
    await strip.listeners.change[0]();
    assert.equal(h2.state.calls.length,beforeLong,'unsupported factory chain preset sends no truncated request');
-   assert(h2.state.errors.at(-1).startsWith('Use up to four input effect letters: ')&&h2.state.errors.at(-1).includes('unavailable on inputs'),'unsupported factory chain preset surfaces an honest input capacity/backend message');
+   assert(h2.state.errors.at(-1).startsWith('Use up to eleven input effect letters: ')&&h2.state.errors.at(-1).includes('unavailable on inputs'),'unsupported factory chain preset surfaces an honest input capacity/backend message');
    assert.equal(h2.api.chainInput().value,'','rejected unsupported factory chain preset keeps the authoritative native chain');
   }
   {
@@ -3585,7 +3628,7 @@ ${looper.slice(titleStart,titleEnd)}
    const end=source.indexOf('        // INPUT_FX_PRESET_UI_END',begin);
    assert(begin>=0&&end>begin,'locate production input FX preset UI');
    const block=source.slice(source.indexOf('\n',begin)+1,end);
-   const makeNode=()=>({value:'',textContent:'',disabled:false,children:[],appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}});
+   const makeNode=()=>({value:'',textContent:'',disabled:false,children:[],get options(){const out=[];for(const child of this.children){if(child&&Array.isArray(child.children)&&child.children.length)out.push(...child.children);else out.push(child);}return out;},appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}});
    const makeControl=()=>({...makeNode(),listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
    const select=makeControl(),name=makeControl(),save=makeControl(),renameControl=makeControl(),duplicateControl=makeControl(),moveUpControl=makeControl(),moveDownControl=makeControl(),del=makeControl();
    const document={activeElement:null,createElement(tag){const node=makeNode();node.tag=tag;return node;}};
@@ -4294,3 +4337,16 @@ ${looper.slice(titleStart,titleEnd)}
  }
  console.log('PASS: native tracker UI rolls back rejected optimistic edits, retries failed status fetches with restore/content epoch and fences syncAll before .trk load');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// CONFIG workspace audio-device and persistent multi-folder plugin settings.
+{
+ const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ for(const id of ['native-config-extra','native-config-audio-type','native-config-audio-output','native-config-audio-input','native-config-audio-rate','native-config-audio-buffer','native-config-audio-apply','native-config-audio-restart','native-config-audio-refresh','native-config-plugin-path','native-config-plugin-add','native-config-plugin-browse','native-config-plugin-scan','native-config-plugin-cancel','native-config-plugin-list','native-config-plugin-status'])
+  assert(looper.includes(id),'CONFIG exposes '+id);
+ assert(looper.includes("operation:'audioConfig',action:'get'")&&looper.includes("operation:'audioConfig',action:'set'")&&looper.includes("operation:'audioConfig',action:'restart'"),'CONFIG audio device uses the shared audioConfig native operation');
+ for(const action of ['getPaths','addPath','removePath','browsePath','scanFolders','cancelScan','scanResult'])
+  assert(looper.includes("action:'"+action+"'"),'CONFIG plugin folders uses '+action);
+ assert(looper.includes('presetCatalog?.chain?.loop')&&looper.includes('curated:true'),'loop curated chain selections route through the shared signalChain preset command with curated marker');
+ console.log('PASS: CONFIG audio-device and persistent multi-folder plugin controls use shared native operations without replacing Inputs & Plugins');
+}
