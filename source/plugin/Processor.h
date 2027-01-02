@@ -247,7 +247,7 @@ public:
         std::atomic<bool> commitHoldForTest{false},commitReached{false};
         std::atomic<bool> publicationHoldForTest{false},publicationReached{false};
         std::atomic<int> injectedFailure{0},writeResult{0}; // 0 pending, 1 success, 2 failure, 3 cancelled.
-        juce::String writeError;
+        juce::String writeError,writeWarning;
     };
     using OutputLatencyReader = std::function<aion::DeviceOutputLatency()>; // Optional controlled prepare-time IO.
     using ProcessorClockReader = double (*)() noexcept; // Immutable native test seam, never IPC.
@@ -380,7 +380,7 @@ public:
     void setReaperExportDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
         reaperExportDestination=std::move(destination);
     }
-    enum class ProjectSaveInjectedFailure : int {none=0,outOfMemory=1,encode=2,write=3,rename=4};
+    enum class ProjectSaveInjectedFailure : int {none=0,outOfMemory=1,encode=2,write=3,rename=4,publication=5,backupCleanup=6};
     void injectProjectSaveFailureForTest(ProjectSaveInjectedFailure failure) noexcept {
         projectSaveFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
     }
@@ -529,6 +529,7 @@ public:
     void injectMasterRecordFailureForTest(int failure) noexcept {masterRecordFailureInjection.store(failure,std::memory_order_release);}
     void injectMasterRecordSaveFailureForTest(int failure) noexcept {masterRecordSaveFailureInjection.store(failure,std::memory_order_release);}
     void injectDroneExportFailureForTest(int failure) noexcept {droneExportFailureInjection.store(failure,std::memory_order_release);}
+    void injectLoopExportFailureForTest(int failure) noexcept {loopExportFailureInjection.store(failure,std::memory_order_release);}
     MasterRecordState masterRecordStateForTest() const noexcept {return masterRecordState;}
     std::uint64_t masterRecordFramesForTest() const noexcept {return masterRecordFrames;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
@@ -781,6 +782,7 @@ private:
     // terminal write result release and consumed by the message owner.
     std::shared_ptr<juce::String> exportWriteWarning=std::make_shared<juce::String>();
     std::atomic<int> droneExportFailureInjection{0};
+    std::atomic<int> loopExportFailureInjection{0};
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
     enum class WavExportOwner : std::uint8_t {none,loopClip,drone};
     WavExportOwner exportOwner=WavExportOwner::none;

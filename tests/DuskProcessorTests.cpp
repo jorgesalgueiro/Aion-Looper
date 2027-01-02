@@ -1469,6 +1469,184 @@ static void droneExportTests(int block){
     check(tempDir.deleteRecursively(),"drone export temp cleanup");
     std::cout<<"PASS: native drone dry/wet WAV export exact bytes/isolation, chooser/cancel/error/overwrite, generation/expiry fences and zero callback allocation/free at "<<block<<'\n';
 }
+// Loop clip WAV export through the shared production chooser/worker path.
+static int loopWavExportProcessorTests(int block){
+    check(block==64||block==128,"loop WAV export 64/128 only");
+    const auto tempDir=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-loop-wav-export-"+juce::Uuid().toString());
+    check(tempDir.createDirectory().wasOk(),"loop WAV export temp directory");
+    auto picker=std::make_shared<DroneExportPickerState>();
+    auto p=std::make_unique<AionProcessor>([picker](const juce::String& filename,
+            std::function<void(juce::File)> complete){
+        picker->choices.push_back({filename,std::move(complete)});
+    },AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},tempDir.getChildFile("recovery"));
+    p->setPlayConfigDetails(2,2,48000,block);
+    p->prepareToPlay(48000,block);
+    juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    check(static_cast<bool>(s["audioReady"]),"loop WAV export audio ready");
+    const auto takeFile=tempDir.getChildFile("take.wav");
+    const std::vector<std::int16_t> samples{-32768,-1,0,1,32767,4096,-4096,8192};
+    writeFile(takeFile,wav(2,48000,samples));
+    auto send=[&](juce::var request){
+        auto* value=request.getDynamicObject();check(value!=nullptr,"loop WAV export request object");
+        if(!value->hasProperty("generation"))value->setProperty("generation",s["generation"]);
+        if(!value->hasProperty("expiresAt"))
+            value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({request});
+    };
+    loadCheck(send(object({{"operation","loadLoop"},{"track",0},
+        {"path",takeFile.getFullPathName()},{"clearEpoch",s["tracks"][0]["clearEpoch"]}}))["ok"],
+        "loop WAV export take load admitted");
+    for(unsigned n=0;n<12000;++n){
+        pump();s=snap();
+        if(!static_cast<bool>(s["loadBusy"])&&static_cast<int>(s["tracks"][0]["length"])>0)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(!static_cast<bool>(s["loadBusy"])&&static_cast<int>(s["tracks"][0]["length"])>0
+        &&static_cast<double>(s["tracks"][0]["waveformId"])>0,"loop WAV export take loaded");
+    const auto identity=s["tracks"][0]["waveformId"];
+    auto exportRequest=[&](const juce::String& filename,const juce::String& format={}){
+        auto* value=new juce::DynamicObject();
+        value->setProperty("operation","exportLoop");value->setProperty("track",0);
+        value->setProperty("generation",s["generation"]);
+        value->setProperty("waveformId",identity);
+        value->setProperty("filename",filename);
+        if(format.isNotEmpty())value->setProperty("format",format);
+        value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({juce::var(value)});
+    };
+    auto waitChoice=[&](const char* why)->DroneExportPickerState::Choice{
+        for(unsigned n=0;n<12000;++n){
+            pump();(void)snap();
+            if(!picker->choices.empty()){
+                auto choice=std::move(picker->choices.front());
+                picker->choices.erase(picker->choices.begin());
+                return choice;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,why);return {};
+    };
+    auto waitDone=[&](const char* why){
+        for(unsigned n=0;n<12000;++n){
+            pump();auto current=snap();
+            if(!static_cast<bool>(current["exportBusy"]))return current;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(false,why);return juce::var{};
+    };
+    // Baseline export supplies the exact bytes the loop clip export path emits.
+    const auto referenceFile=tempDir.getChildFile("Reference.wav");
+    check(static_cast<bool>(exportRequest("Reference.wav")["ok"]),"loop WAV reference export admitted");
+    auto referenceChoice=waitChoice("loop WAV reference chooser timeout");
+    check(referenceChoice.filename=="Reference.wav","loop WAV chooser gets suggested filename");
+    referenceChoice.complete(referenceFile);
+    auto referenceDone=waitDone("loop WAV reference completion timeout");
+    check(referenceDone["exportStatus"].toString()=="WAV saved","loop WAV reference export saved");
+    const auto referenceBytes=readDroneExportFile(referenceFile);
+    check(referenceBytes.size()>44&&std::memcmp(referenceBytes.data(),"RIFF",4)==0
+        &&std::memcmp(referenceBytes.data()+8,"WAVE",4)==0,"loop WAV reference is a complete RIFF/WAVE file");
+    // A read-only existing destination is replaced with exact bytes and leaves
+    // no staged temporary or backup file.
+    const auto readOnlyDir=tempDir.getChildFile("readonly");
+    check(readOnlyDir.createDirectory().wasOk(),"loop WAV read-only fixture directory");
+    const auto readOnlyTarget=readOnlyDir.getChildFile("ReadOnly.wav");
+    check(readOnlyTarget.replaceWithText("old-readonly-loop-wav"),"loop WAV read-only marker");
+    check(readOnlyTarget.setReadOnly(true),"loop WAV read-only attribute");
+    check(static_cast<bool>(exportRequest("ReadOnly.wav")["ok"]),"loop WAV read-only overwrite admitted");
+    auto readOnlyChoice=waitChoice("loop WAV read-only chooser timeout");
+    readOnlyChoice.complete(readOnlyTarget);
+    auto readOnlyDone=waitDone("loop WAV read-only completion timeout");
+    check(readOnlyDone["exportStatus"].toString()=="WAV saved","loop WAV read-only overwrite saved");
+    check(readDroneExportFile(readOnlyTarget)==referenceBytes,
+        "loop WAV read-only overwrite publishes exact new bytes");
+    check(readOnlyDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+        &&readOnlyDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+        &&readOnlyDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+        "loop WAV read-only overwrite leaves only the exact target");
+    // A publication failure after staging a read-only previous target restores
+    // it unchanged and leaves no temporary or backup file.
+    const auto failDir=tempDir.getChildFile("publish-failure");
+    check(failDir.createDirectory().wasOk(),"loop WAV publish failure fixture directory");
+    const auto failTarget=failDir.getChildFile("PublishFailure.wav");
+    check(failTarget.replaceWithText("old-publish-target"),"loop WAV publish failure marker");
+    check(failTarget.setReadOnly(true),"loop WAV publish failure read-only attribute");
+    const auto oldFailBytes=readDroneExportFile(failTarget);
+    p->injectLoopExportFailureForTest(2);
+    check(static_cast<bool>(exportRequest("PublishFailure.wav")["ok"]),
+        "loop WAV publish failure overwrite admitted");
+    auto failChoice=waitChoice("loop WAV publish failure chooser timeout");
+    failChoice.complete(failTarget);
+    auto failDone=waitDone("loop WAV publish failure completion timeout");
+    check(failDone["exportStatus"].toString().containsIgnoreCase("failed"),
+        "loop WAV publish failure reports failure");
+    check(readDroneExportFile(failTarget)==oldFailBytes&&!failTarget.hasWriteAccess(),
+        "loop WAV publish failure restores the read-only previous target unchanged");
+    check(failDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+        &&failDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+        &&failDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+        "loop WAV publish failure leaves no temporary or backup");
+    check(failTarget.setReadOnly(false),"loop WAV publish failure fixture clears read-only");
+    // Cancellation at the chooser preserves an existing destination unchanged.
+    const auto cancelDir=tempDir.getChildFile("cancel-target");
+    check(cancelDir.createDirectory().wasOk(),"loop WAV cancel fixture directory");
+    const auto cancelTarget=cancelDir.getChildFile("CancelTarget.wav");
+    check(cancelTarget.replaceWithText("old-cancel-target"),"loop WAV cancel marker");
+    const auto oldCancelBytes=readDroneExportFile(cancelTarget);
+    check(static_cast<bool>(exportRequest("CancelTarget.wav")["ok"]),
+        "loop WAV cancel overwrite admitted");
+    auto cancelChoice=waitChoice("loop WAV cancel chooser timeout");
+    cancelChoice.complete(juce::File{});
+    auto cancelDone=waitDone("loop WAV cancel completion timeout");
+    check(cancelDone["exportStatus"].toString()=="WAV export cancelled",
+        "loop WAV chooser cancel reports cancelled");
+    check(readDroneExportFile(cancelTarget)==oldCancelBytes
+        &&cancelDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+        &&cancelDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+        &&cancelDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+        "loop WAV chooser cancel preserves the previous file unchanged");
+    // A post-publication backup cleanup failure keeps the exact new bytes,
+    // reports explicit recovery and names the surviving read-only backup.
+    const auto cleanupDir=tempDir.getChildFile("cleanup-failure");
+    check(cleanupDir.createDirectory().wasOk(),"loop WAV cleanup failure fixture directory");
+    const auto cleanupTarget=cleanupDir.getChildFile("Cleanup.wav");
+    check(cleanupTarget.replaceWithText("old-cleanup-loop-wav"),"loop WAV cleanup failure marker");
+    check(cleanupTarget.setReadOnly(true),"loop WAV cleanup failure read-only attribute");
+    const auto oldCleanupBytes=readDroneExportFile(cleanupTarget);
+    p->injectLoopExportFailureForTest(1);
+    check(static_cast<bool>(exportRequest("Cleanup.wav")["ok"]),
+        "loop WAV cleanup failure overwrite admitted");
+    auto cleanupChoice=waitChoice("loop WAV cleanup failure chooser timeout");
+    cleanupChoice.complete(cleanupTarget);
+    auto cleanupDone=waitDone("loop WAV cleanup failure completion timeout");
+    const auto cleanupStatus=cleanupDone["exportStatus"].toString();
+    const auto cleanupLeftovers=cleanupDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*");
+    check(cleanupStatus.containsIgnoreCase("cleanup recovery")
+        &&cleanupStatus.containsIgnoreCase("backup")&&cleanupStatus!="WAV saved",
+        "loop WAV backup cleanup failure reports explicit recovery status");
+    check(readDroneExportFile(cleanupTarget)==referenceBytes,
+        "loop WAV backup cleanup failure keeps the exact published bytes");
+    check(cleanupLeftovers.size()==1
+        &&cleanupStatus.contains(cleanupLeftovers[0].getFileName())
+        &&cleanupDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty(),
+        "loop WAV backup cleanup failure names the surviving backup and leaves no temporaries");
+    if(cleanupLeftovers.size()==1){
+        check(readDroneExportFile(cleanupLeftovers[0])==oldCleanupBytes,
+            "loop WAV backup cleanup failure leaves the staged previous file");
+        (void)cleanupLeftovers[0].setReadOnly(false);
+        check(cleanupLeftovers[0].deleteFile()
+            &&cleanupDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+            "loop WAV backup cleanup failure fixture cleanup");
+    }
+    p.reset();
+    check(tempDir.deleteRecursively(),"loop WAV export temp cleanup");
+    std::cout<<"PASS: loop clip WAV export read-only overwrite, publication rollback, cancellation, injected backup cleanup recovery, exact bytes and temporary cleanup at "<<block<<'\n';
+    return 0;
+}
 // Focused production-processor coverage for native drone solo: shared request,
 // snapshot state, actual Engine PCM at 64/128, mute precedence, repeat/transfer,
 // stale/invalid rejection, loop-solo interaction and stop/clear/prepare/project
@@ -7608,6 +7786,8 @@ int main(int argc, char **argv) {
         return droneProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--sampler")
         return samplerProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--wav-export")
+        return loopWavExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--project-save") {
         const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
         // The coordinator's project-persistence profile reuses this existing
@@ -7615,6 +7795,7 @@ int main(int argc, char **argv) {
         // after the unchanged save suite so the new native slice is mapped.
         const auto result=projectSaveProcessorTests(block);
         if(result)return result;
+        if(const auto wavResult=loopWavExportProcessorTests(block))return wavResult;
         const auto droneResult=droneProcessorTests(block);
         if(droneResult)return droneResult;
         const auto masterResult=masterRecordProcessorTests(block);

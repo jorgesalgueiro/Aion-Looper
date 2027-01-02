@@ -322,6 +322,60 @@ bool publishProjectArchiveWithoutReplace(const juce::TemporaryFile& temporary,
     error="project save failed: destination cannot be published atomically without replacing a file";
     return false;
 }
+bool cleanupStagedBackups(std::span<juce::File> backups,std::span<char> backedUp,
+                          bool injectFailure,juce::String& failures);
+// Transactional single-file replacement shared by WAV export and project
+// archive publication. An existing destination is staged as a unique sibling
+// backup before the completed temporary is published; this lets an authorized
+// overwrite replace a read-only destination on Windows (ReplaceFile refuses
+// it) and restores the previous file unchanged when publication fails. Any
+// backup surviving post-publication cleanup is reported by file name.
+bool publishSingleFileWithBackup(juce::TemporaryFile& temporary,const juce::File& target,
+                                 bool injectBackupCleanupFailure,bool injectPublishFailure,
+                                 juce::String& cleanupFailures){
+    cleanupFailures.clear();
+    if(target.getFileName().isEmpty()||target.isDirectory())return false;
+    if(!temporary.getFile().existsAsFile())return false;
+    juce::File backup;
+    bool backedUp=false,published=false;
+    const auto restore=[&]{
+        if(published){
+            (void)target.setReadOnly(false);
+            (void)target.deleteFile();
+            published=false;
+        }
+        if(backedUp&&backup.moveFileTo(target))backedUp=false;
+    };
+    try {
+        if(target.existsAsFile()){
+            backup=target.getSiblingFile(target.getFileName()+".aion-backup-"+juce::Uuid().toString());
+            if(!target.moveFileTo(backup))return false;
+            backedUp=true;
+        }else if(target.exists()){
+            return false;
+        }
+        if(injectPublishFailure||!temporary.overwriteTargetFileWithTemporary()){
+            restore();
+            return false;
+        }
+        published=true;
+    }catch(...){
+        restore();
+        throw;
+    }
+    if(!backedUp)return true;
+    juce::File backupList[1]{backup};
+    char backedUpFlags[1]{1};
+    try {
+        if(!cleanupStagedBackups(std::span<juce::File>(backupList,1),
+                std::span<char>(backedUpFlags,1),injectBackupCleanupFailure,cleanupFailures)
+            &&cleanupFailures.isEmpty())
+            cleanupFailures="backup cleanup state is inconsistent";
+    }catch(...){
+        cleanupFailures=backup.getFileName();
+    }
+    return true;
+}
 // Returns false with a bounded message on every I/O, encode, rename or
 // cancellation failure. The caller additionally checks the injected failure
 // seam before opening any destination-visible temporary.
@@ -329,6 +383,7 @@ bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
                          std::vector<ProjectArchiveEntry>& allEntries,
                          const std::function<bool(const juce::File&,juce::String&)>& validateRecovery,
                          juce::String& error){
+    job.writeWarning.clear();
     const auto injected=job.injectedFailure.load(std::memory_order_acquire);
     if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::outOfMemory))
         throw std::bad_alloc();
@@ -403,8 +458,18 @@ bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
     // destination and any previous archive untouched. After it, publication is
     // atomic: a later cancellation cannot undo or partially replace the archive.
     if(job.overwriteAuthorized){
-        if(!temporary.overwriteTargetFileWithTemporary()){
-            temporary.deleteTemporaryFile();error="project save failed: could not replace the destination";return false;
+        const bool injectPublishFailure=injected==static_cast<int>(
+            AionProcessor::ProjectSaveInjectedFailure::publication);
+        const bool injectBackupCleanup=injected==static_cast<int>(
+            AionProcessor::ProjectSaveInjectedFailure::backupCleanup);
+        if(!publishSingleFileWithBackup(temporary,job.target,injectBackupCleanup,
+                injectPublishFailure,job.writeWarning)){
+            temporary.deleteTemporaryFile();
+            job.writeWarning.clear();
+            error=injectPublishFailure
+                ?"project save failed: injected publication failure"
+                :"project save failed: could not replace the destination";
+            return false;
         }
     } else if(!publishProjectArchiveWithoutReplace(temporary,job.target,error)){
         temporary.deleteTemporaryFile();return false;
@@ -2644,6 +2709,36 @@ bool writeDroneWavPair(const juce::File& wet,const juce::File& dry,
         return true;
     }catch(...) {
         rollback();
+        return false;
+    }
+}
+bool writeLoopClipWav(const juce::File& target,
+                      const std::shared_ptr<std::vector<std::uint8_t>>& data,
+                      bool injectBackupCleanupFailure,bool injectPublishFailure,
+                      juce::String& cleanupFailures){
+    cleanupFailures.clear();
+    try {
+        juce::TemporaryFile temporary(target);
+        bool ok=false;
+        {
+            juce::FileOutputStream stream(temporary.getFile());
+            ok=stream.openedOk()&&stream.write(data->data(),data->size());
+            stream.flush();
+            ok=ok&&stream.getStatus().wasOk();
+        }
+        if(!ok){
+            temporary.deleteTemporaryFile();
+            return false;
+        }
+        if(!publishSingleFileWithBackup(temporary,target,injectBackupCleanupFailure,
+                injectPublishFailure,cleanupFailures)){
+            temporary.deleteTemporaryFile();
+            cleanupFailures.clear();
+            return false;
+        }
+        return true;
+    }catch(...) {
+        cleanupFailures.clear();
         return false;
     }
 }
@@ -6251,8 +6346,12 @@ void AionProcessor::serviceProjectSave(){
                 projectName=projectSaveJob->projectName;
                 ++projectNameRevision;
             }
+            const auto cleanupWarning=projectSaveJob->writeWarning.isNotEmpty()
+                ?"; backup cleanup recovery required: could not remove staged backup file(s): "
+                    +projectSaveJob->writeWarning
+                :juce::String();
             finishProjectSave(ProjectSaveState::saved,
-                "Project saved: "+projectSaveJob->target.getFileName());
+                "Project saved: "+projectSaveJob->target.getFileName()+cleanupWarning);
         }
         else if(result==3)finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");
         else finishProjectSave(ProjectSaveState::failed,
@@ -6487,15 +6586,20 @@ void AionProcessor::serviceProjectAutosave(){
             projectRecoveryNextCheck=0;
             projectAutosavePublishedRevision=projectAutosaveAttemptRevision;
             const bool newer=projectAutosaveEditRevision!=projectAutosaveAttemptRevision;
+            const auto cleanupWarning=job.writeWarning.isNotEmpty()
+                ?"; backup cleanup recovery required: could not remove staged backup file(s): "
+                    +job.writeWarning
+                :juce::String();
             if(newer){
                 projectAutosaveState=ProjectAutosaveState::idle;
-                projectAutosaveStatus="Autosave recovery saved; newer edits are pending";
+                projectAutosaveStatus="Autosave recovery saved; newer edits are pending"
+                    +cleanupWarning;
                 projectAutosaveNotBefore=juce::Time::getMillisecondCounterHiRes()
                     +projectAutosaveDebounceMs;
                 projectAutosaveJob.reset();
             }else{
                 projectAutosaveState=ProjectAutosaveState::published;
-                projectAutosaveStatus="Autosave recovery saved";
+                projectAutosaveStatus="Autosave recovery saved"+cleanupWarning;
                 projectAutosaveJob.reset();
             }
         }else{
@@ -9050,15 +9154,17 @@ void AionProcessor::serviceWavExport(){
             exportBusy=false;exportOwner=WavExportOwner::none;exportStatus="WAV export cancelled";return;
         }
         exportStatus="Saving WAV";if(exportWriteWarning)exportWriteWarning->clear();
-        exportWriteResult->store(-1);
-        try {exportWriter.addJob([file,data,state=exportWriteResult]{
+        const auto injectedFailure=loopExportFailureInjection.exchange(0,std::memory_order_acq_rel);
+        const bool injectBackupCleanup=injectedFailure==1;
+        const bool injectPublishFailure=injectedFailure==2;
+        exportWriteResult->store(-1,std::memory_order_release);
+        try {exportWriter.addJob([file,data,state=exportWriteResult,warning=exportWriteWarning,
+                injectBackupCleanup,injectPublishFailure]{
             bool ok=false;
-            try {
-                juce::TemporaryFile temporary(file);
-                {juce::FileOutputStream stream(temporary.getFile());
-                 ok=stream.openedOk()&&stream.write(data->data(),data->size());stream.flush();ok=ok&&stream.getStatus().wasOk();}
-                if(ok)ok=temporary.overwriteTargetFileWithTemporary();
-            }catch(...){ok=false;}
+            juce::String cleanupFailures;
+            try{ok=writeLoopClipWav(file,data,injectBackupCleanup,injectPublishFailure,
+                cleanupFailures);}catch(...){ok=false;cleanupFailures.clear();}
+            *warning=ok?cleanupFailures:juce::String();
             state->store(ok?1:2,std::memory_order_release);
         });}catch(...){exportWriteResult->store(2,std::memory_order_release);}
     };

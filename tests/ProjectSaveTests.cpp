@@ -520,6 +520,63 @@ int projectRecoveryProcessorTests(int block){
         loadCheck(projectTestSha256(std::span<const std::uint8_t>(
             static_cast<const std::uint8_t*>(recoveredBytes.getData()),recoveredBytes.getSize()))!=previousHash,
             "later edit replaces the recovery archive");
+        // Read-only existing recovery archive is replaced transactionally with
+        // the new archive and no staged temporary or backup file.
+        loadCheck(recoveryFile.setReadOnly(true),"read-only recovery target marked read-only");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.45}}))["ok"],
+            "read-only autosave edit accepted");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        const auto readOnlySaved=harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"read-only autosave recovery publishes");
+        loadCheck(readOnlySaved["projectAutosaveStatus"].toString()=="Autosave recovery saved",
+            "read-only autosave recovery reports clean saved status");
+        juce::MemoryBlock readOnlyRecoveredBytes;loadCheck(recoveryFile.loadFileAsData(readOnlyRecoveredBytes),
+            "read-only autosave recovery archive read");
+        loadCheck(readOnlyRecoveredBytes!=recoveredBytes,
+            "read-only autosave overwrite replaces the prior recovery archive bytes");
+        loadCheck(recoveryDirectory.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+            &&recoveryDirectory.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty(),
+            "read-only autosave overwrite leaves only the recovery archive");
+        // A post-publication backup cleanup failure keeps the new recovery
+        // archive, reports explicit recovery and names the surviving backup.
+        const auto beforeAutosaveCleanup=readOnlyRecoveredBytes;
+        loadCheck(recoveryFile.setReadOnly(true),"autosave cleanup recovery target marked read-only");
+        harness.processor->injectProjectSaveFailureForTest(
+            AionProcessor::ProjectSaveInjectedFailure::backupCleanup);
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","pan"},{"value",5}}))["ok"],
+            "autosave cleanup recovery edit accepted");
+        harness.processor->triggerProjectAutosaveForTest();
+        const auto autosaveCleanupState=harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"autosave cleanup recovery publishes");
+        const auto autosaveCleanupStatus=autosaveCleanupState["projectAutosaveStatus"].toString();
+        const auto autosaveLeftovers=recoveryDirectory.findChildFiles(juce::File::findFiles,false,
+            "recovery.aionp.aion-backup*");
+        loadCheck(autosaveCleanupStatus.containsIgnoreCase("cleanup recovery")
+            &&autosaveCleanupStatus.containsIgnoreCase("backup")
+            &&autosaveCleanupStatus!="Autosave recovery saved",
+            "autosave backup cleanup failure reports explicit recovery status");
+        juce::MemoryBlock cleanupRecoveredBytes;loadCheck(recoveryFile.loadFileAsData(cleanupRecoveredBytes),
+            "autosave cleanup recovery archive read");
+        loadCheck(cleanupRecoveredBytes!=beforeAutosaveCleanup,
+            "autosave cleanup recovery keeps the new archive bytes");
+        loadCheck(autosaveLeftovers.size()==1
+            &&autosaveCleanupStatus.contains(autosaveLeftovers[0].getFileName())
+            &&recoveryDirectory.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty(),
+            "autosave cleanup failure names the surviving backup and leaves no temporary");
+        if(autosaveLeftovers.size()==1){
+            juce::MemoryBlock leftoverBytes;loadCheck(autosaveLeftovers[0].loadFileAsData(leftoverBytes),
+                "autosave cleanup leftover readable");
+            loadCheck(leftoverBytes==beforeAutosaveCleanup,
+                "autosave cleanup failure leaves the staged previous archive");
+            (void)autosaveLeftovers[0].setReadOnly(false);
+            loadCheck(autosaveLeftovers[0].deleteFile(),"autosave cleanup failure fixture cleanup");
+        }
         inspectArchiveWithExternalPython(recoveryFile);
     }
     // D2b36-R1: a foreground project transaction takes the boundary from an
@@ -3543,6 +3600,77 @@ int projectSaveProcessorTests(int block){
     loadCheck(!refused["ok"],"existing target without overwrite is refused");
     juce::MemoryBlock unchanged;target.loadFileAsData(unchanged);
     loadCheck(unchanged==original,"refused overwrite leaves bytes untouched");
+    // Authorized overwrite replaces a read-only existing archive with a new
+    // complete archive and leaves no staged temporary or backup file.
+    const auto readOnlyTarget=root.getChildFile("readonly-overwrite.aionp");
+    loadCheck(readOnlyTarget.replaceWithText("old-readonly-archive"),"read-only project fixture");
+    loadCheck(readOnlyTarget.setReadOnly(true),"read-only project fixture marks target read-only");
+    const auto readOnlyReply=saveTo(readOnlyTarget,true,"Read-only overwrite");
+    loadCheck(readOnlyReply["ok"]&&readOnlyReply["queued"],"read-only explicit overwrite admitted");
+    const auto readOnlyState=waitSave(readOnlyReply,"read-only explicit overwrite terminal");
+    loadCheck(readOnlyState["projectSaveState"].toString()=="saved","read-only explicit overwrite saved");
+    loadCheck(readOnlyState["projectSaveStatus"].toString()=="Project saved: readonly-overwrite.aionp",
+        "read-only explicit overwrite reports clean saved status");
+    loadCheck(manifestProjectName(readOnlyTarget)=="Read-only overwrite",
+        "read-only explicit overwrite publishes the new archive");
+    loadCheck(readOnlyTarget.getSize()>0&&juce::ZipFile(readOnlyTarget).getNumEntries()>=4,
+        "read-only explicit overwrite publishes a complete archive");
+    loadCheck(readOnlyTarget.loadFileAsString()!="old-readonly-archive",
+        "read-only explicit overwrite replaces the prior bytes");
+    loadCheck(root.findChildFiles(juce::File::findFiles,false,"readonly-overwrite.aionp_temp*").isEmpty()
+        &&root.findChildFiles(juce::File::findFiles,false,"readonly-overwrite.aionp.aion-backup*").isEmpty(),
+        "read-only explicit overwrite leaves no temporary or backup files");
+    inspectArchiveWithExternalPython(readOnlyTarget);
+    juce::MemoryBlock readOnlyBaseline;loadCheck(readOnlyTarget.loadFileAsData(readOnlyBaseline),
+        "read-only explicit overwrite baseline archive read");
+    // A publication failure after staging a read-only previous archive restores
+    // it unchanged and leaves no temporary or backup file.
+    loadCheck(readOnlyTarget.setReadOnly(true),"publication failure target marked read-only");
+    p->injectProjectSaveFailureForTest(AionProcessor::ProjectSaveInjectedFailure::publication);
+    auto publicationReply=saveTo(readOnlyTarget,true,"Publication failure");
+    loadCheck(publicationReply["ok"]&&publicationReply["queued"],"publication failure save admitted");
+    auto publicationState=waitSave(publicationReply,"publication failure terminal");
+    loadCheck(publicationState["projectSaveState"].toString()=="failed"
+        &&publicationState["projectSaveStatus"].toString().contains("injected publication failure"),
+        "publication failure fails clearly");
+    juce::MemoryBlock afterPublicationFailure;loadCheck(readOnlyTarget.loadFileAsData(afterPublicationFailure),
+        "publication failure target read");
+    loadCheck(afterPublicationFailure==readOnlyBaseline&&!readOnlyTarget.hasWriteAccess(),
+        "publication failure restores the read-only previous archive unchanged");
+    loadCheck(root.findChildFiles(juce::File::findFiles,false,"readonly-overwrite.aionp_temp*").isEmpty()
+        &&root.findChildFiles(juce::File::findFiles,false,"readonly-overwrite.aionp.aion-backup*").isEmpty(),
+        "publication failure leaves no temporary or backup files");
+    loadCheck(readOnlyTarget.setReadOnly(false),"publication restoration fixture clears read-only");
+    // A post-publication backup cleanup failure keeps the complete new archive,
+    // reports explicit recovery and names the surviving backup.
+    const auto cleanupTarget=root.getChildFile("cleanup-recovery.aionp");
+    loadCheck(cleanupTarget.replaceWithText("old-cleanup-archive"),"cleanup recovery fixture");
+    loadCheck(cleanupTarget.setReadOnly(true),"cleanup recovery target marked read-only");
+    p->injectProjectSaveFailureForTest(AionProcessor::ProjectSaveInjectedFailure::backupCleanup);
+    auto cleanupReply=saveTo(cleanupTarget,true,"Cleanup recovery");
+    loadCheck(cleanupReply["ok"]&&cleanupReply["queued"],"backup cleanup save admitted");
+    auto cleanupState=waitSave(cleanupReply,"backup cleanup terminal");
+    const auto cleanupStatus=cleanupState["projectSaveStatus"].toString();
+    const auto cleanupLeftovers=root.findChildFiles(juce::File::findFiles,false,
+        "cleanup-recovery.aionp.aion-backup*");
+    loadCheck(cleanupState["projectSaveState"].toString()=="saved"
+        &&cleanupStatus.containsIgnoreCase("cleanup recovery")
+        &&cleanupStatus.containsIgnoreCase("backup")
+        &&cleanupStatus!="Project saved: cleanup-recovery.aionp",
+        "backup cleanup failure reports explicit recovery status");
+    loadCheck(manifestProjectName(cleanupTarget)=="Cleanup recovery"
+        &&cleanupTarget.getSize()>0&&juce::ZipFile(cleanupTarget).getNumEntries()>=4,
+        "backup cleanup failure keeps the complete new archive");
+    loadCheck(cleanupLeftovers.size()==1
+        &&cleanupStatus.contains(cleanupLeftovers[0].getFileName())
+        &&root.findChildFiles(juce::File::findFiles,false,"cleanup-recovery.aionp_temp*").isEmpty(),
+        "backup cleanup failure names the surviving backup and leaves no temporary");
+    if(cleanupLeftovers.size()==1){
+        loadCheck(cleanupLeftovers[0].loadFileAsString()=="old-cleanup-archive",
+            "backup cleanup failure leaves the staged previous archive");
+        (void)cleanupLeftovers[0].setReadOnly(false);
+        loadCheck(cleanupLeftovers[0].deleteFile(),"backup cleanup failure fixture cleanup");
+    }
     p->injectProjectSaveFailureForTest(AionProcessor::ProjectSaveInjectedFailure::write);
     reply=saveTo(target,true,"Injected write");
     state=waitSave(reply,"injected write terminal");
