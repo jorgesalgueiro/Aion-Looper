@@ -6442,12 +6442,36 @@ static void masterRecordRepairProcessorTests(int block){
     });
     masterCheck(!static_cast<bool>(staleLocal.getProperty("ok",true)),
         "stale generation start during active recording is rejected");
+    const auto invalidSaveMissing=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+    });
+    masterCheck(!static_cast<bool>(invalidSaveMissing.getProperty("ok",true)),
+        "malformed save request during active recording is rejected");
+    const auto invalidSaveOverwrite=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",root.getChildFile("invalid-save.wav").getFullPathName());
+        object.setProperty("overwrite","yes");
+    });
+    masterCheck(!static_cast<bool>(invalidSaveOverwrite.getProperty("ok",true)),
+        "invalid overwrite flag save request during active recording is rejected");
+    const auto saveChooseDuringTake=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("choose",true);
+    });
+    masterCheck(!static_cast<bool>(saveChooseDuringTake.getProperty("ok",true))
+        &&saveChooseDuringTake.getProperty("error",{}).toString().containsIgnoreCase("take is already in progress"),
+        "save chooser request during active recording is rejected");
     const auto stillActive=snapshot();
     masterCheck(stateOf(stillActive)=="recording"
         &&stillActive.getProperty("masterRecordStatus",{}).toString()==activeStatus
         &&stillActive.getProperty("masterRecordPath",{}).toString()==activePath
-        &&static_cast<bool>(stillActive.getProperty("masterRecordActive",false)),
-        "rejected duplicate/stale starts keep the active recording state and status");
+        &&static_cast<bool>(stillActive.getProperty("masterRecordActive",false))
+        &&!static_cast<bool>(stillActive.getProperty("masterRecordSaveBusy",true))
+        &&static_cast<int>(stillActive.getProperty("masterRecordSaveOutcome",-1))==0,
+        "rejected duplicate/stale starts and invalid save requests keep the active recording state and status");
     recordFrames(block*3,true);
     const auto savedTake=stopTake();
     const auto savedPath=savedTake.getProperty("masterRecordPath",{}).toString();
@@ -6459,6 +6483,24 @@ static void masterRecordRepairProcessorTests(int block){
     // Completed local take survives a cancelled next take and a failed storage start.
     startLocal();
     waitState("recording","repair second take records",true);
+    const auto secondActiveBefore=snapshot();
+    const auto invalidSaveWithCompleted=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("overwrite","yes");
+    });
+    masterCheck(!static_cast<bool>(invalidSaveWithCompleted.getProperty("ok",true))
+        &&invalidSaveWithCompleted.getProperty("error",{}).toString().containsIgnoreCase("overwrite flag"),
+        "malformed save request during a take with a completed prior take is rejected");
+    const auto secondActiveAfter=snapshot();
+    masterCheck(stateOf(secondActiveAfter)=="recording"
+        &&secondActiveAfter.getProperty("masterRecordStatus",{}).toString()
+            ==secondActiveBefore.getProperty("masterRecordStatus",{}).toString()
+        &&secondActiveAfter.getProperty("masterRecordPath",{}).toString()
+            ==secondActiveBefore.getProperty("masterRecordPath",{}).toString()
+        &&static_cast<int>(secondActiveAfter.getProperty("masterRecordSaveOutcome",-1))
+            ==static_cast<int>(secondActiveBefore.getProperty("masterRecordSaveOutcome",-2)),
+        "rejected save request cannot replace an active take with the prior completed take");
     recordFrames(block,true);
     const auto cancelNext=call([](juce::DynamicObject& object){
         object.setProperty("operation","masterRecord");
@@ -6529,6 +6571,24 @@ static void masterRecordRepairProcessorTests(int block){
     });
     masterCheck(static_cast<bool>(chooseSave.getProperty("ok",{}))&&chooser&&*chooser,
         "repair save chooser opens for overwrite regression");
+    const auto chooserBefore=snapshot();
+    const auto invalidSaveDuringChooser=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("overwrite","yes");
+    });
+    masterCheck(!static_cast<bool>(invalidSaveDuringChooser.getProperty("ok",true))
+        &&invalidSaveDuringChooser.getProperty("error",{}).toString().containsIgnoreCase("overwrite flag"),
+        "malformed save request during open save chooser is rejected");
+    const auto chooserStillOpen=snapshot();
+    masterCheck(stateOf(chooserStillOpen)=="choosing"
+        &&chooserStillOpen.getProperty("masterRecordStatus",{}).toString()
+            ==chooserBefore.getProperty("masterRecordStatus",{}).toString()
+        &&chooserStillOpen.getProperty("masterRecordExportPath",{}).toString()
+            ==chooserBefore.getProperty("masterRecordExportPath",{}).toString()
+        &&static_cast<int>(chooserStillOpen.getProperty("masterRecordSaveOutcome",-1))
+            ==static_cast<int>(chooserBefore.getProperty("masterRecordSaveOutcome",-2)),
+        "rejected save request leaves an open save chooser and metadata unchanged");
     (*chooser)(recoveredTarget);
     const auto chooserState=snapshot();
     const auto chooserSaveId=static_cast<juce::int64>(chooserState.getProperty("masterRecordSaveId",0));

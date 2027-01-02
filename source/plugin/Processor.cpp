@@ -2943,14 +2943,17 @@ void AionProcessor::rejectMasterRecordAdmission(const juce::String& error){
 }
 void AionProcessor::failMasterRecordSaveAdmission(const juce::String& error){
     if(masterRecordSaving)return;
-    masterRecordSaveOutcome=3;
-    masterRecordExportPath.clear();masterRecordExportStems.clear();
+    const auto state=masterRecordState;
+    if(state==MasterRecordState::choosing||state==MasterRecordState::starting
+        ||state==MasterRecordState::recording||state==MasterRecordState::stopping)return;
     const auto message=error.isNotEmpty()?error:juce::String("RECORD MASTER save failed");
     if(masterRecordCompletedLocalTake.valid){
-        masterRecordState=MasterRecordState::saved;
-        masterRecordLocalTake=true;masterRecordLocalFinalized=true;
-        masterRecordStatus=message+"; completed take kept in local storage";
+        restoreCompletedLocalTake(message+"; completed take kept in local storage");
+        masterRecordSaveOutcome=3;
+        masterRecordExportPath.clear();masterRecordExportStems.clear();
     }else{
+        masterRecordSaveOutcome=3;
+        masterRecordExportPath.clear();masterRecordExportStems.clear();
         masterRecordStatus=message;
     }
 }

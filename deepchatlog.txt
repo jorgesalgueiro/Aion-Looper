@@ -23585,3 +23585,17 @@ CHANGED FILES (staged only): tools/aion.py, tests/CliDiscoveryTests.py, docs/CLI
 OUTCOME: plugins scan remains synchronous by default. --no-wait or --timeout SECONDS sends native pluginLibrary scan with async true and explicit --path values, using the shared snapshot/serial/generation wait, scanResult classification, already-active pre-check and racing rejection refresh. Returns truthful completed/cancelled/failed/failed-start/stale-generation/active-timeout states without a second scan. scan-folders behavior preserved; docs/CLI.md and argparse help document options, default fallback when no --path, timeout rules and limits.
 WORKER-LOCAL EVIDENCE: CliDiscoveryTests 24 tests passed, including new focused async explicit-path coverage and help assertions: build/agent-automation/focused-logs/cli-plugin-async-scan-dev-20270102T100950330765Z-ee05561b.log
 REMAINING: deterministic configured validation and fresh independent state/CLI review; no native/DSP/UI/schema/protected changes.
+TASK TYPE: implementation
+FEATURE IDENTITY: Immediate MASTER REC ownership/state repair and GUI/CLI master export safety (owner-ordered master stage)
+ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/master.patch against current main as source material only and resolve all six findings in build/agent-automation/owner-master-shared-fx-20261227/master/audit-report.json without replacing newer accepted work. Keep repairs on this stage until independent acceptance, then guarded commit and push before advancing to fx.
+ACCEPTANCE CHECKLIST:
+- Provide retained evidence for each of the six master/audit-report.json findings or a reviewed reason why it no longer applies
+- Protect active recording and save state against duplicate starts and preserve the last completed take across failed starts
+- Keep chooser cancellation on the UI thread during device changes and restore GUI export through existing EXP MASTER and applicable stem controls with no redesign
+- Require explicit safe overwrite handling for all outputs and clear invalid paths and status after cancellation or failure
+- Add and run focused tests for these recording, save, chooser and playback cases with fresh independent audio/state/concurrency reviewCANDIDATE HANDOFF — 2 Jan 2027 (implementation, DeepSeek V4.1 Flash HIGH)
+Source checkpoint: 36b662a working tree (uncommitted repair).
+Outcome: Reconciled current main against master.patch/audit-report.json; all six findings covered by existing completed-take metadata/restore, message-thread prepare/release save cancellation, EXP MASTER/EXP INPUT/EXP ALL GUI save-chooser wiring, chooser stem overwrite authorization, and stale path/outcome clearing. Added repair: malformed save admission during active take/chooser now preserves state/status/outcome and restores completed-take metadata; new focused regression cases.
+Changed: source/plugin/Processor.cpp; tests/MasterRecordTests.cpp.
+Evidence: build/windows/focused-logs/master-repair-build-20270102T102634752817Z-07ceefbf.log; master-repair-64-20270102T102851719963Z-324a0d36.log; master-repair-128-20270102T102851701866Z-ab228149.log; master-record-ui-20270102T103210028578Z-2f86cf9a.log.
+Remaining: coordinator Windows/Linux 64/128 checks, fresh independent audio/state/concurrency review; OS dialog/device/listening unverified. No commit/push.

@@ -1,9 +1,9 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Immediate MASTER REC ownership/state repair and GUI/CLI master export safety (owner-ordered master stage)
-ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/master.patch against current main as source material only and resolve all six findings in build/agent-automation/owner-master-shared-fx-20261227/master/audit-report.json without replacing newer accepted work. Keep repairs on this stage until independent acceptance, then guarded commit and push before advancing to fx.
+FEATURE IDENTITY: Reconciled sampler/drone regular FX chain state, shared metadata and Reverse repaint repair (owner-ordered fx stage)
+ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/fx.patch and fx/audit-report.json against current main as source material only and resolve all five findings without replacing newer accepted work such as the shared AionTrackFx adapter. Keep repairs on this stage until independent acceptance, then guarded commit and push.
 ACCEPTANCE CHECKLIST:
-- Provide retained evidence for each of the six master/audit-report.json findings or a reviewed reason why it no longer applies
-- Protect active recording and save state against duplicate starts and preserve the last completed take across failed starts
-- Keep chooser cancellation on the UI thread during device changes and restore GUI export through existing EXP MASTER and applicable stem controls with no redesign
-- Require explicit safe overwrite handling for all outputs and clear invalid paths and status after cancellation or failure
-- Add and run focused tests for these recording, save, chooser and playback cases with fresh independent audio/state/concurrency review
+- Give retained evidence for each of the five fx/audit-report.json findings or a reviewed reason it no longer applies on current main
+- Reconcile pending edits, accepted replies and stale polls in sampler links, panels and repeat controls, with immediate optimistic rendering after accepted chainSet and preserved in-flight toggle intent
+- Share drone and sampler command queues, drive mapping, supported-effect sets, ordering and preset helpers while keeping per-track state and explicit empty chains isolated
+- Reuse verified input ordering and preset helpers only where safe, preserving four-placement limits, unsupported slots, saved IDs and project compatibility
+- Add focused regressions for fast clicks, stale snapshots, rejected edits and actual WebView sampler Reverse repaint at 64/128, keep the loop reference and saved projects intact, and obtain fresh independent review before guarded push
