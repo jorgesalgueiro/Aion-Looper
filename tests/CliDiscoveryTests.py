@@ -1293,6 +1293,324 @@ class CliDiscoveryTests(unittest.TestCase):
             self.assertEqual(sum(1 for c in timeout_calls if c.get('action') == 'scanFolders'), 1)
             self.assertFalse(any(c.get('action') == 'scanResult' for c in timeout_calls))
 
+    def test_plugin_scan_explicit_path_async_uses_shared_wait_and_keeps_sync_default(self):
+        def state(active=False, serial=0, completed=0, status='Idle', error=''):
+            return {'active': active, 'status': status, 'serial': serial,
+                    'completedSerial': completed, 'truncated': False, 'error': error,
+                    'chooserOpen': False, 'chooserStatus': ''}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+
+            # Default stays the existing synchronous discovery request.
+            calls = []
+            sync_reply = {'ok': True, 'plugins': [{'name': 'Sync', 'format': 'VST3'}],
+                          'truncated': False, 'pluginLibrary': {'entries': []}}
+            def sync_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    return {'ok': True, 'generation': 70}
+                self.assertEqual(request.get('operation'), 'pluginLibrary')
+                self.assertEqual(request.get('action'), 'scan')
+                self.assertEqual(request.get('paths'), ['C:/sync'])
+                self.assertNotIn('async', request)
+                return dict(sync_reply)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=sync_invoke):
+                sync = API.main(['--root', directory, '--instance', 'healthy',
+                                 'plugins', 'scan', '--path', 'C:/sync'])
+            self.assertEqual(sync, sync_reply)
+            self.assertEqual(len(calls), 2, calls)
+            self.assertEqual(calls[0], {'operation': 'snapshot'})
+            self.assertEqual(calls[1]['generation'], 70)
+            self.assertIsInstance(calls[1]['expiresAt'], int)
+
+            # --timeout opts into the native async scan, waits via the shared
+            # snapshot state and reads scanResult once after completion.
+            completed = state(False, 5, 5, 'Scan complete: 2 plugins discovered')
+            active = state(True, 5, 4, 'Scanning 2 plugin folders...')
+            plugins = [{'name': 'A', 'format': 'VST3'}, {'name': 'B', 'format': 'LV2'}]
+            calls = []
+            snapshots = [0]
+            def completed_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    snapshots[0] += 1
+                    if snapshots[0] == 1:
+                        return {'ok': True, 'generation': 71,
+                                'pluginScanFolders': ['folder-a'],
+                                'pluginScan': state(False, 0, 0)}
+                    if snapshots[0] == 2:
+                        return {'ok': True, 'generation': 71,
+                                'pluginScanFolders': ['folder-a'], 'pluginScan': active}
+                    return {'ok': True, 'generation': 71,
+                            'pluginScanFolders': ['folder-a'], 'pluginScan': completed}
+                if request.get('action') == 'scan':
+                    self.assertEqual(request.get('async'), True)
+                    self.assertEqual(request.get('paths'), ['C:/one', 'C:/two'])
+                    self.assertEqual(request.get('generation'), 71)
+                    self.assertIsInstance(request.get('expiresAt'), int)
+                    return {'ok': True, 'scanning': True, 'scanState': active}
+                if request.get('action') == 'scanResult':
+                    return {'ok': True, 'folders': ['folder-a'], 'scanState': completed,
+                            'plugins': plugins, 'truncated': False, 'error': '',
+                            'status': completed['status'], 'completedSerial': 5}
+                raise AssertionError(request)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=completed_invoke), \
+                    mock.patch.object(API, 'PLUGIN_SCAN_POLL_SECONDS', 0):
+                waited = API.main(['--root', directory, '--instance', 'healthy',
+                                   'plugins', 'scan', '--path', 'C:/one',
+                                   '--path', 'C:/two', '--timeout', '5'])
+            self.assertTrue(waited['ok'], waited)
+            self.assertEqual(waited['state'], 'completed')
+            self.assertEqual(waited['plugins'], plugins)
+            self.assertEqual(waited['scanState'], completed)
+            self.assertEqual(waited['folders'], ['folder-a'])
+            self.assertEqual([c.get('action', c.get('operation')) for c in calls],
+                             ['snapshot', 'scan', 'snapshot', 'snapshot', 'scanResult'])
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+
+            # --no-wait returns the accepted active state without polling or scanResult.
+            nowait_active = state(True, 6, 5, 'Scanning 1 plugin folder...')
+            nowait_calls = []
+            def nowait_invoke(endpoint_arg, request):
+                nowait_calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    return {'ok': True, 'generation': 72, 'pluginScanFolders': [],
+                            'pluginScan': state(False, 5, 5)}
+                self.assertEqual(request.get('action'), 'scan')
+                self.assertEqual(request.get('async'), True)
+                self.assertEqual(request.get('paths'), ['C:/one'])
+                return {'ok': True, 'scanning': True, 'scanState': nowait_active}
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=nowait_invoke):
+                nowait = API.main(['--root', directory, '--instance', 'healthy',
+                                   'plugins', 'scan', '--path', 'C:/one', '--no-wait'])
+            self.assertTrue(nowait['ok'], nowait)
+            self.assertEqual(nowait['state'], 'active')
+            self.assertEqual(nowait['scanState'], nowait_active)
+            self.assertEqual([c.get('action', c.get('operation')) for c in nowait_calls],
+                             ['snapshot', 'scan'])
+            self.assertFalse(any(c.get('action') == 'scanResult' for c in nowait_calls))
+
+            help_result = subprocess.run(
+                [sys.executable, str(CLIENT), 'plugins', 'scan', '--help'],
+                env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),
+                capture_output=True, text=True)
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn('--no-wait', help_result.stdout)
+            self.assertIn('--timeout', help_result.stdout)
+            self.assertIn('asynchronous', help_result.stdout)
+
+    def test_plugin_scan_explicit_path_async_reports_truthful_states_once(self):
+        def state(active=False, serial=0, completed=0, status='Idle', error=''):
+            return {'active': active, 'status': status, 'serial': serial,
+                    'completedSerial': completed, 'truncated': False, 'error': error,
+                    'chooserOpen': False, 'chooserStatus': ''}
+
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = (Path(directory), {'instance': 'healthy', 'token': 'valid-token'})
+
+            def run_terminal(final_state, plugins, *options):
+                calls = []
+                started = state(True, final_state['serial'],
+                                max(0, final_state['serial'] - 1),
+                                'Scanning explicit plugin paths...')
+                def invoke(endpoint_arg, request):
+                    calls.append(request)
+                    if request == {'operation': 'snapshot'}:
+                        if len(calls) == 1:
+                            return {'ok': True, 'generation': 60,
+                                    'pluginScanFolders': [],
+                                    'pluginScan': state(False, 0, 0)}
+                        return {'ok': True, 'generation': 60,
+                                'pluginScanFolders': [], 'pluginScan': final_state}
+                    if request.get('action') == 'scan':
+                        self.assertEqual(request.get('async'), True)
+                        self.assertEqual(request.get('paths'), ['C:/explicit'])
+                        return {'ok': True, 'scanning': True, 'scanState': started}
+                    if request.get('action') == 'scanResult':
+                        return {'ok': True, 'folders': [], 'scanState': final_state,
+                                'plugins': plugins, 'truncated': False,
+                                'error': final_state['error'],
+                                'status': final_state['status'],
+                                'completedSerial': final_state['completedSerial']}
+                    raise AssertionError(request)
+                with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                        mock.patch.object(API, 'invoke', side_effect=invoke), \
+                        mock.patch.object(API, 'PLUGIN_SCAN_POLL_SECONDS', 0):
+                    result = API.main(['--root', directory, '--instance', 'healthy',
+                                       'plugins', 'scan', '--path', 'C:/explicit', *options])
+                return result, calls
+
+            warning = 'Inaccessible folder: C:/Users/jorge/Documents/Cancelled set/Plugins'
+            completed_warning = state(False, 3, 3,
+                'Scan complete: 0 plugins discovered (' + warning + ')', warning)
+            completed, calls = run_terminal(completed_warning, [], '--timeout', '5')
+            self.assertTrue(completed['ok'], completed)
+            self.assertEqual(completed['state'], 'completed')
+            self.assertEqual(completed['status'], completed_warning['status'])
+            self.assertEqual(completed['error'], warning)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scanResult'), 1)
+
+            cancelled_state = state(False, 5, 5, 'Scan cancelled', 'Plugin scan cancelled')
+            cancelled, calls = run_terminal(
+                cancelled_state, [{'name': 'Partial', 'format': 'LV2'}], '--timeout', '5')
+            self.assertFalse(cancelled['ok'], cancelled)
+            self.assertEqual(cancelled['state'], 'cancelled')
+            self.assertEqual(cancelled['error'], 'Plugin scan cancelled')
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scanResult'), 1)
+
+            failed_state = state(False, 6, 6, 'Scan failed: Hosted plugin discovery failed',
+                                 'Hosted plugin discovery failed')
+            failed, calls = run_terminal(failed_state, [], '--timeout', '5')
+            self.assertFalse(failed['ok'], failed)
+            self.assertEqual(failed['state'], 'failed')
+            self.assertIn('Hosted plugin discovery failed', failed['error'])
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scanResult'), 1)
+
+            uncompleted = state(False, 7, 6, 'Scanning explicit plugin paths...')
+            failed_start, calls = run_terminal(uncompleted, [], '--timeout', '5')
+            self.assertFalse(failed_start['ok'], failed_start)
+            self.assertEqual(failed_start['state'], 'failed-start')
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertFalse(any(c.get('action') == 'scanResult' for c in calls))
+
+            still_active = state(True, 8, 7, 'Scanning explicit plugin paths...')
+            timed, calls = run_terminal(still_active, [], '--timeout', '0')
+            self.assertFalse(timed['ok'], timed)
+            self.assertEqual(timed['state'], 'active')
+            self.assertEqual(timed['scanState'], still_active)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertFalse(any(c.get('action') == 'scanResult' for c in calls))
+
+            # A snapshot already reporting an active scan starts nothing new.
+            calls = []
+            active_existing = state(True, 9, 8, 'Scanning 2 plugin folders...')
+            def active_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    return {'ok': True, 'generation': 61,
+                            'pluginScanFolders': ['folder-a'], 'pluginScan': active_existing}
+                raise AssertionError(request)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=active_invoke):
+                refused = API.main(['--root', directory, '--instance', 'healthy',
+                                    'plugins', 'scan', '--path', 'C:/explicit', '--timeout', '5'])
+            self.assertFalse(refused['ok'], refused)
+            self.assertEqual(refused['state'], 'active')
+            self.assertEqual(refused['scanState'], active_existing)
+            self.assertEqual(refused['folders'], ['folder-a'])
+            self.assertEqual(calls, [{'operation': 'snapshot'}])
+
+            # A racing native already-running rejection refreshes state without a second start.
+            calls = []
+            race_active = state(True, 10, 9, 'Scanning explicit plugin paths...')
+            def race_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    return {'ok': True, 'generation': 62, 'pluginScanFolders': [],
+                            'pluginScan': state(False, 9, 9)}
+                if request.get('action') == 'scan':
+                    self.assertEqual(request.get('async'), True)
+                    self.assertEqual(request.get('paths'), ['C:/explicit'])
+                    return {'ok': False, 'error': 'A plugin scan is already running'}
+                if request.get('action') == 'scanState':
+                    return {'ok': True, 'folders': [], 'scanState': race_active}
+                raise AssertionError(request)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=race_invoke):
+                raced = API.main(['--root', directory, '--instance', 'healthy',
+                                  'plugins', 'scan', '--path', 'C:/explicit', '--timeout', '5'])
+            self.assertFalse(raced['ok'], raced)
+            self.assertEqual(raced['state'], 'active')
+            self.assertEqual(raced['scanState'], race_active)
+            self.assertEqual([c.get('action', c.get('operation')) for c in calls],
+                             ['snapshot', 'scan', 'scanState'])
+
+            # Worker start failure and invalid explicit paths keep honest failed states.
+            for error_text, expected_state in (
+                    ('Scan failed: could not start discovery worker', 'failed-start'),
+                    ('Invalid hosted discovery path', 'failed')):
+                calls = []
+                def start_fail_invoke(endpoint_arg, request, error_text=error_text):
+                    calls.append(request)
+                    if request == {'operation': 'snapshot'}:
+                        return {'ok': True, 'generation': 63, 'pluginScanFolders': [],
+                                'pluginScan': state(False, 0, 0)}
+                    if request.get('action') == 'scan':
+                        self.assertEqual(request.get('async'), True)
+                        return {'ok': False, 'error': error_text}
+                    raise AssertionError(request)
+                with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                        mock.patch.object(API, 'invoke', side_effect=start_fail_invoke):
+                    failed_start = API.main(['--root', directory, '--instance', 'healthy',
+                                             'plugins', 'scan', '--path', 'C:/explicit',
+                                             '--timeout', '5'])
+                self.assertFalse(failed_start['ok'], failed_start)
+                self.assertEqual(failed_start['state'], expected_state)
+                self.assertEqual(failed_start['error'], error_text)
+                self.assertEqual(len(calls), 2, calls)
+
+            # Audio generation and scan serial replacements are stale, never completed.
+            calls = []
+            def stale_generation_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    if len(calls) == 1:
+                        return {'ok': True, 'generation': 30, 'pluginScanFolders': [],
+                                'pluginScan': state(False, 1, 1)}
+                    return {'ok': True, 'generation': 31, 'pluginScanFolders': [],
+                            'pluginScan': state(True, 11, 10,
+                                                'Scanning explicit plugin paths...')}
+                if request.get('action') == 'scan':
+                    return {'ok': True, 'scanning': True,
+                            'scanState': state(True, 11, 10,
+                                               'Scanning explicit plugin paths...')}
+                raise AssertionError(request)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=stale_generation_invoke), \
+                    mock.patch.object(API, 'PLUGIN_SCAN_POLL_SECONDS', 0):
+                stale = API.main(['--root', directory, '--instance', 'healthy',
+                                  'plugins', 'scan', '--path', 'C:/explicit', '--timeout', '5'])
+            self.assertFalse(stale['ok'], stale)
+            self.assertEqual(stale['state'], 'stale-generation')
+            self.assertEqual(stale['startedGeneration'], 30)
+            self.assertEqual(stale['generation'], 31)
+            self.assertEqual(stale['scanState']['serial'], 11)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertFalse(any(c.get('action') == 'scanResult' for c in calls))
+
+            calls = []
+            def stale_serial_invoke(endpoint_arg, request):
+                calls.append(request)
+                if request == {'operation': 'snapshot'}:
+                    if len(calls) == 1:
+                        return {'ok': True, 'generation': 40, 'pluginScanFolders': [],
+                                'pluginScan': state(False, 1, 1)}
+                    return {'ok': True, 'generation': 40, 'pluginScanFolders': [],
+                            'pluginScan': state(True, 12, 11,
+                                                'Scanning explicit plugin paths...')}
+                if request.get('action') == 'scan':
+                    return {'ok': True, 'scanning': True,
+                            'scanState': state(True, 11, 10,
+                                               'Scanning explicit plugin paths...')}
+                raise AssertionError(request)
+            with mock.patch.object(API, 'instances', return_value=[endpoint]), \
+                    mock.patch.object(API, 'invoke', side_effect=stale_serial_invoke), \
+                    mock.patch.object(API, 'PLUGIN_SCAN_POLL_SECONDS', 0):
+                replaced = API.main(['--root', directory, '--instance', 'healthy',
+                                     'plugins', 'scan', '--path', 'C:/explicit', '--timeout', '5'])
+            self.assertFalse(replaced['ok'], replaced)
+            self.assertEqual(replaced['state'], 'stale-generation')
+            self.assertEqual(replaced['startedSerial'], 11)
+            self.assertEqual(sum(1 for c in calls if c.get('action') == 'scan'), 1)
+            self.assertFalse(any(c.get('action') == 'scanResult' for c in calls))
+
     def test_help_does_not_require_a_valid_runtime_environment(self):
         result = subprocess.run([sys.executable, str(CLIENT), '--help'],
                                 env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),

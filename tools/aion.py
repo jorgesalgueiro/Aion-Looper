@@ -951,6 +951,10 @@ def plugin_scan_result_reply(reply):
     result['error'] = str(message)
     return result
 
+def plugin_scan_is_async(args):
+    return (bool(getattr(args, 'no_wait', False))
+            or getattr(args, 'timeout', None) is not None)
+
 def plugin_scan_start_failure(reply):
     error_text = str(reply.get('error', '') or '')
     lowered = error_text.lower()
@@ -960,7 +964,19 @@ def plugin_scan_start_failure(reply):
         return dict(reply, state='failed-start')
     return dict(reply, state='failed')
 
-def wait_plugin_scan_folders(endpoint, args, request, reply):
+def plugin_scan_start_result(endpoint, reply):
+    result = plugin_scan_start_failure(reply if isinstance(reply, dict) else {'ok': False})
+    if result.get('state') == 'active' and not isinstance(result.get('scanState'), dict):
+        observed = invoke(endpoint, {'operation': 'pluginLibrary', 'action': 'scanState'})
+        if observed.get('ok'):
+            result['scanState'] = observed.get('scanState')
+            if isinstance(observed.get('folders'), list):
+                result['folders'] = observed['folders']
+            if isinstance(observed.get('scanState'), dict):
+                result['state'] = classify_plugin_scan(observed['scanState'])
+    return result
+
+def wait_plugin_scan(endpoint, args, request, reply, label='scan'):
     started_state = plugin_scan_state_from(reply)
     started_serial = plugin_scan_number(started_state.get('serial'))
     started_generation = request.get('generation')
@@ -983,7 +999,7 @@ def wait_plugin_scan_folders(endpoint, args, request, reply):
                     'scanState': started_state}
         if started_generation is not None and current_generation != started_generation:
             result = {'ok': False, 'state': 'stale-generation',
-                      'error': 'Audio generation changed before the plugin folder scan completed; '
+                      'error': 'Audio generation changed before the plugin ' + label + ' completed; '
                                'inspect with plugins scan-state or plugins scan-result',
                       'generation': current_generation,
                       'startedGeneration': started_generation,
@@ -1042,13 +1058,16 @@ def wait_plugin_scan_folders(endpoint, args, request, reply):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {'ok': False, 'state': 'active',
-                    'error': 'Plugin folder scan is still active; '
+                    'error': 'Plugin ' + label + ' is still active; '
                              'inspect with plugins scan-state or plugins scan-result',
                     'generation': current_generation,
                     'startedGeneration': started_generation,
                     'startedSerial': started_serial,
                     'scanState': observed_scan}
         time.sleep(min(PLUGIN_SCAN_POLL_SECONDS, remaining))
+
+def wait_plugin_scan_folders(endpoint, args, request, reply):
+    return wait_plugin_scan(endpoint, args, request, reply, label='folder scan')
 
 def track(value):
     number = int(value)
@@ -1290,9 +1309,14 @@ def main(argv=None):
     plugins = commands.add_parser('plugins', help='Verified VST3/LV2 plugin library (instruments and effects)')
     plugins_commands = plugins.add_subparsers(dest='plugins_action', required=True)
     plugins_commands.add_parser('list', help='List library entries with reference, name, format, type and status')
-    plugins_scan = plugins_commands.add_parser('scan', help='Scan installed plugins and refresh library status')
+    plugins_scan = plugins_commands.add_parser('scan', help='Scan installed plugins and refresh library status '
+                                                     '(synchronous by default; --no-wait/--timeout start the native async scan)')
     plugins_scan.add_argument('--path', action='append', dest='paths',
                               help='Optional explicit plugin file or directory (repeatable, max 8)')
+    plugins_scan.add_argument('--no-wait', action='store_true',
+                              help='Start an asynchronous native scan and return the active scan state immediately')
+    plugins_scan.add_argument('--timeout', type=float, default=None,
+                              help='Wait up to SECONDS for an asynchronous native scan (implies async; 0 polls once)')
     plugins_add = plugins_commands.add_parser('add', help='Add a scanned/verified plugin under a library reference')
     plugins_add.add_argument('--reference', required=True)
     plugins_add.add_argument('--format', choices=('VST3', 'LV2'), required=True)
@@ -2029,8 +2053,19 @@ def main(argv=None):
                        'action': PLUGIN_FOLDER_ACTIONS.get(action, action),
                        'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
-            if action == 'scan' and args.paths:
-                request['paths'] = args.paths
+            if action == 'scan':
+                if args.paths:
+                    request['paths'] = args.paths
+                if plugin_scan_is_async(args):
+                    request['async'] = True
+                    active = status.get('pluginScan') if isinstance(status.get('pluginScan'), dict) else {}
+                    if bool(active.get('active')):
+                        result = {'ok': False, 'state': 'active',
+                                  'error': 'A plugin scan is already running',
+                                  'scanState': active}
+                        if isinstance(status.get('pluginScanFolders'), list):
+                            result['folders'] = status['pluginScanFolders']
+                        return result
             elif action == 'add':
                 request.update(reference=args.reference, format=args.format,
                                identifier=args.identifier, uniqueId=args.unique_id)
@@ -2672,21 +2707,15 @@ def main(argv=None):
         return dict(reply, ok=False, error='Command outcome is unconfirmed; inspect status before retrying')
     if args.command == 'plugins':
         canonical = PLUGIN_ACTION_ALIASES.get(args.plugins_action, args.plugins_action)
-        if canonical == 'scan-folders':
+        async_scan = canonical == 'scan' and plugin_scan_is_async(args)
+        if canonical == 'scan-folders' or async_scan:
             if not isinstance(reply, dict) or not reply.get('ok'):
-                result = plugin_scan_start_failure(reply if isinstance(reply, dict) else {'ok': False})
-                if result.get('state') == 'active' and not isinstance(result.get('scanState'), dict):
-                    observed = invoke(endpoint, {'operation': 'pluginLibrary', 'action': 'scanState'})
-                    if observed.get('ok'):
-                        result['scanState'] = observed.get('scanState')
-                        if isinstance(observed.get('folders'), list):
-                            result['folders'] = observed['folders']
-                        if isinstance(observed.get('scanState'), dict):
-                            result['state'] = classify_plugin_scan(observed['scanState'])
-                return result
+                return plugin_scan_start_result(endpoint, reply)
             if getattr(args, 'no_wait', False):
                 return dict(reply, state=plugin_scan_reply_state(reply))
-            return wait_plugin_scan_folders(endpoint, args, request, reply)
+            if canonical == 'scan-folders':
+                return wait_plugin_scan_folders(endpoint, args, request, reply)
+            return wait_plugin_scan(endpoint, args, request, reply, label='scan')
         if canonical in ('get-paths', 'add-path', 'remove-path', 'scan-state', 'scan-result', 'cancel-scan'):
             if reply.get('ok'):
                 return dict(reply, state=plugin_scan_reply_state(reply))

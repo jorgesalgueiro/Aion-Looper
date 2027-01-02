@@ -23570,3 +23570,18 @@ OUTCOME (reported by worker, not independently accepted):
 CHANGED FILES: tools/aion.py, tests/CliDiscoveryTests.py, docs/CLI.md only. No protected paths or native/DSP/UI/schema changes.
 LOCAL EVIDENCE (worker-run): build/agent-automation/development-logs/cli-scan-cancel-warning-rerun-c225dd36f57e4b9c9a1cb6c165915eaa.log (parse, whitespace, CliDiscoveryTests 22 tests OK). Reproducer log: build/agent-automation/development-logs/cli-scan-cancel-warning-d6053a0c22bb45e4a9c33c9406fe782c.log.
 REMAINING FOR COORDINATOR: deterministic configured validation (source-whitespace, python-cli-parse, cli-discovery-regressions, project-save-cli-selftest, freeze-cli-regressions) and fresh independent audit/acceptance/push.
+TASK TYPE: implementation
+FEATURE IDENTITY: Running-app CLI asynchronous explicit-path plugin scan
+ACTIVE ASSIGNMENT: Extend tools/aion.py `plugins scan --path ...` to use the existing native pluginLibrary `scan` async contract (`async: true`, explicit paths) with the shared snapshot wait, scan-state classification and bounded timeout semantics used by `plugins scan-folders` (optional `--no-wait`/`--timeout`), preserving the synchronous default behavior, existing plugin library results and aliases; document exact behavior and limits in docs/CLI.md and add focused CliDiscoveryTests coverage.
+ACCEPTANCE CHECKLIST:
+- Asynchronous explicit-path scan starts once through the shared native plug-in scan owner and returns completed results or truthful cancelled/failed/failed-start/stale-generation/active-timeout states without fabricating results or issuing a second scan.
+- Existing synchronous `plugins scan` behavior and all existing plugin library commands/tests remain unchanged and compatible, with no new discovery path, DSP, visible UI or saved-state schema.
+- Focused CliDiscoveryTests and deterministic configured validation pass, and docs/CLI.md plus argparse help document the new options and honest limits.
+- Fresh independent state/CLI review confirms only task files are staged and all protected owner paths remain untouched.
+AUTHOR/DATE: Independent audit, 2027-01-02.TASK TYPE: implementation
+FEATURE IDENTITY: Running-app CLI asynchronous explicit-path plugin scan
+STATUS: CANDIDATE at HEAD 911fe59a57a57a6dbaff31802f4d14164f2b73c5 with staged task files; not audited or pushed
+CHANGED FILES (staged only): tools/aion.py, tests/CliDiscoveryTests.py, docs/CLI.md
+OUTCOME: plugins scan remains synchronous by default. --no-wait or --timeout SECONDS sends native pluginLibrary scan with async true and explicit --path values, using the shared snapshot/serial/generation wait, scanResult classification, already-active pre-check and racing rejection refresh. Returns truthful completed/cancelled/failed/failed-start/stale-generation/active-timeout states without a second scan. scan-folders behavior preserved; docs/CLI.md and argparse help document options, default fallback when no --path, timeout rules and limits.
+WORKER-LOCAL EVIDENCE: CliDiscoveryTests 24 tests passed, including new focused async explicit-path coverage and help assertions: build/agent-automation/focused-logs/cli-plugin-async-scan-dev-20270102T100950330765Z-ee05561b.log
+REMAINING: deterministic configured validation and fresh independent state/CLI review; no native/DSP/UI/schema/protected changes.

@@ -1444,7 +1444,10 @@ letters/digits/underscore/hyphen) independent of the stable numeric library
 `key` and verified plugin identity. `scan` uses the existing in-process JUCE
 VST3/LV2 discovery on the message thread, off the audio callback, returns real
 plugin identities and updates library status (`unscanned`, `ready`, `missing`,
-`failed`). Discovery is only C++ exception-isolated: when a VST3 bundle lacks
+`failed`). By default `plugins scan` is synchronous; `--no-wait` or
+`--timeout SECONDS` opt into the same native asynchronous scan worker with
+explicit `--path` values and the shared snapshot wait described below.
+Discovery is only C++ exception-isolated: when a VST3 bundle lacks
 `moduleinfo.json`, JUCE loads the VST3 module in-process and calls its factory,
 so scanning may execute native plugin code and a hard crash is not
 process-isolated. `add` accepts only a currently verified identity and preserves
@@ -1491,6 +1494,8 @@ remain unchanged.
 ```sh
 python tools/aion.py plugins list
 python tools/aion.py plugins scan --path "C:/Program Files/Common Files/VST3"
+python tools/aion.py plugins scan --path "C:/Plugins" --timeout 30
+python tools/aion.py plugins scan --path "C:/Plugins" --no-wait
 python tools/aion.py plugins add --reference C1 --format VST3 --identifier "C:/Plugins/Comp.vst3" --unique-id 1234567
 python tools/aion.py plugins rename --key 1 --reference C1
 python tools/aion.py plugins open --key 2
@@ -1567,20 +1572,37 @@ running after timeout, stale-generation or `cancel-scan`; inspect it with
 scan. `cancel-scan` reports the immediate native state (for example `active`
 with "Cancelling plugin scan..."), not an already-finished cancellation.
 
+`plugins scan` uses that same native asynchronous worker when `--no-wait` or
+`--timeout SECONDS` is supplied; without either option it stays the synchronous
+discovery command and sends no `async` flag. Asynchronous `scan` sends
+`async: true` plus the repeatable explicit `--path` values (native limit eight,
+existing path validation) and follows the same snapshot wait, serial/generation
+checks, `scanResult` read and terminal-state classification as `scan-folders`.
+Completed scans return `ok: true`, `state: "completed"` and the native
+`plugins`, `truncated`, `status`, `error`, `completedSerial`, `scanState` and
+`folders`; cancelled, failed, failed-start, stale-generation and active-timeout scans keep
+the same truthful non-completed states and never fabricate results.
+`--no-wait` returns immediately after start with `state: "active"`;
+`--timeout SECONDS` both opts into async mode and bounds the wait (`0` polls
+once), because omitting both options preserves the synchronous default. An
+already-active scan or racing native already-running rejection returns
+`ok: false`, `state: "active"` without issuing a second scan.
+
 Honest limits: these commands expose only the existing native Config folder and
-scan state (no `browsePath` UI chooser); `scan` remains the synchronous
-explicit-path discovery command, and `scan-folders` runs the persistent Config
-folders through the existing off-audio worker. When that Config folder list is
-empty, the native start request falls back to scanning the default VST3/LV2
-plugin locations (`Scanning default VST3/LV2 plugin locations...`), matching
-the native Inputs & Plugins folder scan instead of completing with no discovery.
-As with `scan`, discovery
-is only C++ exception-isolated and can execute native VST3/LV2 plugin code
-in-process; the CLI does not isolate a hard crash. `scan-result` is the last
-native scan state only (cleared when a new scan starts), not per-serial
-history. Cancellation, timeout and stale-generation are asynchronous and do not
-promise immediate worker termination. No visible UI, saved-state schema, DSP
-or new discovery path is added.
+scan state (no `browsePath` UI chooser); `scan` is synchronous by default and
+uses the existing off-audio native scan worker only with `--no-wait` or
+`--timeout`, while `scan-folders` always runs asynchronously. Asynchronous
+`scan` forwards explicit `--path` values; with no `--path` it uses the
+configured Config folders. When that effective folder list is empty, the native
+start request falls back to scanning the default VST3/LV2 plugin locations
+(`Scanning default VST3/LV2 plugin locations...`), matching the native Inputs &
+Plugins folder scan instead of completing with no discovery. As with the
+synchronous scan, discovery is only C++ exception-isolated and can execute
+native VST3/LV2 plugin code in-process; the CLI does not isolate a hard crash.
+`scan-result` is the last native scan state only (cleared when a new scan
+starts), not per-serial history. Cancellation, timeout and stale-generation are
+asynchronous and do not promise immediate worker termination. No visible UI,
+saved-state schema, DSP or new discovery path is added.
 
 Snapshots expose `pluginLibrary.entries` with reference, name, format, type,
 status, error, stable key and active-effect flags, plus `pluginScanFolders` and
