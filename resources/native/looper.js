@@ -979,6 +979,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             scan=scan||{};
             return [!!scan.active,!!scan.chooserOpen,Number(scan.serial??0),Number(scan.completedSerial??0),String(scan.status??''),String(scan.error??'')].join('\u0001');
         }
+        let configPluginChooserFeedback=null,configPluginChooserSeenStatus='';
         function configPluginFolderFeedback(prefix,warning){
             return prefix+(warning?` (${String(warning)})`:'');
         }
@@ -987,6 +988,14 @@ body.aion-manual-page-open #native-manual-page{display:block}
             configPluginStatus.textContent=text;
             configPluginFeedback={text,scanKey:pluginScanStatusKey(snapshot?.pluginScan)};
             return text;
+        }
+        function applyPluginLibraryFolderReply(reply){
+            if(!snapshot||!reply)return;
+            if(Array.isArray(reply.folders)){
+                snapshot.pluginScanFolders=reply.folders;
+                configPluginFoldersKey='';
+            }
+            if(reply.scanState)snapshot.pluginScan=reply.scanState;
         }
         function renderNativeConfigPluginState(){
             if(!snapshot)return;
@@ -1008,7 +1017,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         try{
                             const reply=await rpc({operation:'pluginLibrary',action:'removePath',path:String(folder)});
                             if(!reply.ok)notify(reply.error||'Could not remove plugin scan folder');
-                            else showPluginScanFolderFeedback('Removed plugin scan folder',reply.warning);
+                            else{applyPluginLibraryFolderReply(reply);showPluginScanFolderFeedback('Removed plugin scan folder',reply.warning);renderNativeConfigPluginState();}
                         }catch(e){notify(e.message);}finally{configPluginActionBusy=false;refresh();}
                     });
                     row.append(pathText,remove);configPluginList.append(row);
@@ -1021,17 +1030,28 @@ body.aion-manual-page-open #native-manual-page{display:block}
             configPluginAdd.disabled=configPluginActionBusy;
             configPluginBrowse.disabled=configPluginActionBusy;
             const scanKey=pluginScanStatusKey(scan);
+            const chooserStatus=String(scan.chooserStatus??'');
             if(scan.chooserOpen){
-                configPluginFeedback=null;
+                configPluginFeedback=null;configPluginChooserFeedback=null;configPluginChooserSeenStatus='';
                 configPluginStatus.textContent=scan.chooserStatus||'Choose a folder in the native dialog...';
             }else if(active){
-                configPluginFeedback=null;
+                configPluginFeedback=null;configPluginChooserFeedback=null;
+                if(chooserStatus)configPluginChooserSeenStatus=chooserStatus;
                 if(scan.status)configPluginStatus.textContent=String(scan.status)+(scan.error?` (${scan.error})`:'');
-            }else if(configPluginFeedback&&configPluginFeedback.scanKey===scanKey){
-                configPluginStatus.textContent=configPluginFeedback.text;
             }else{
-                configPluginFeedback=null;
-                if(scan.status&&scan.status!=='Idle')configPluginStatus.textContent=String(scan.status)+(scan.error?` (${scan.error})`:'');
+                if(!chooserStatus)configPluginChooserFeedback=null;
+                if(chooserStatus&&chooserStatus!==configPluginChooserSeenStatus){
+                    configPluginChooserSeenStatus=chooserStatus;
+                    configPluginChooserFeedback={text:chooserStatus,scanKey};
+                }
+                if(configPluginChooserFeedback&&configPluginChooserFeedback.scanKey!==scanKey)configPluginChooserFeedback=null;
+                if(configPluginFeedback&&configPluginFeedback.scanKey===scanKey){
+                    configPluginStatus.textContent=configPluginFeedback.text;
+                }else{
+                    configPluginFeedback=null;
+                    if(configPluginChooserFeedback)configPluginStatus.textContent=configPluginChooserFeedback.text;
+                    else if(scan.status&&scan.status!=='Idle')configPluginStatus.textContent=String(scan.status)+(scan.error?` (${scan.error})`:'');
+                }
             }
         }
         async function refreshConfigPluginPaths(){
@@ -1055,7 +1075,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             try{
                 const reply=await rpc({operation:'pluginLibrary',action:'addPath',path});
                 if(!reply.ok){const error=reply.error||'Could not add plugin scan folder';configPluginStatus.textContent=error;notify(error);}
-                else{configPluginPath.value='';showPluginScanFolderFeedback('Added plugin scan folder',reply.warning);if(snapshot&&Array.isArray(reply.folders)){snapshot.pluginScanFolders=reply.folders;configPluginFoldersKey='';}renderNativeConfigPluginState();}
+                else{configPluginPath.value='';applyPluginLibraryFolderReply(reply);showPluginScanFolderFeedback('Added plugin scan folder',reply.warning);renderNativeConfigPluginState();}
             }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
             finally{configPluginActionBusy=false;refresh();}
         });
@@ -1066,7 +1086,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             try{
                 const reply=await rpc({operation:'pluginLibrary',action:'browsePath'});
                 if(!reply.ok){const error=reply.error||'Could not open folder chooser';configPluginStatus.textContent=error;notify(error);}
-                else configPluginStatus.textContent='Choose a folder in the native dialog...';
+                else{applyPluginLibraryFolderReply(reply);configPluginStatus.textContent='Choose a folder in the native dialog...';}
             }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
             finally{configPluginActionBusy=false;refresh();}
         });

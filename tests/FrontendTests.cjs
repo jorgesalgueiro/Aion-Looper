@@ -4425,3 +4425,107 @@ ${looper.slice(titleStart,titleEnd)}
  assert.equal(notices.length,0);
  console.log('PASS: CONFIG folder add/remove warning suffixes stay visible after completed scans while active scan and chooser status retain precedence');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// CONFIG folder chooser completion plus authoritative add/remove replies must
+// stay coherent with completed-scan status and cleanup warnings.
+(async()=>{
+ const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const from=looper.indexOf('        function pluginScanStatusKey(scan){');
+ const to=looper.indexOf('        loadNativeAudioConfig();',from);
+ assert(from>=0&&to>from,'Locate native config plugin status policy');
+ const makeEl=id=>{const el={id,style:{},dataset:{},attributes:{},children:[],textContent:'',value:'',disabled:false,_listeners:{},
+  addEventListener(type,fn){(this._listeners[type]??=[]).push(fn);},
+  async emit(type,event={}){for(const fn of this._listeners[type]||[])await fn({preventDefault(){},...event});},
+  append(...nodes){this.children.push(...nodes);},
+  replaceChildren(){this.children=[];},
+  setAttribute(name,value){this.attributes[name]=value;}};return el;};
+ const elements=Object.fromEntries(['native-config-plugin-path','native-config-plugin-add','native-config-plugin-browse','native-config-plugin-scan','native-config-plugin-cancel','native-config-plugin-list','native-config-plugin-status'].map(id=>[id,makeEl(id)]));
+ const calls=[],notices=[];let replies={};
+ const context={
+  document:{getElementById:id=>elements[id],createElement:tag=>makeEl(tag)},
+  configPluginPath:elements['native-config-plugin-path'],configPluginAdd:elements['native-config-plugin-add'],
+  configPluginBrowse:elements['native-config-plugin-browse'],configPluginScan:elements['native-config-plugin-scan'],
+  configPluginCancel:elements['native-config-plugin-cancel'],configPluginList:elements['native-config-plugin-list'],
+  configPluginStatus:elements['native-config-plugin-status'],
+  configPluginFoldersKey:'',configPluginActionBusy:false,configPluginFeedback:null,
+  snapshot:{pluginScanFolders:['/base'],pluginScan:{active:false,serial:5,completedSerial:5,status:'Scan complete: 3 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}},
+  rpc:async request=>{calls.push(request);return replies[request.action];},
+  notify:message=>notices.push(message),
+ };
+ context.refresh=()=>{context.__render();};
+ vm.runInNewContext(looper.slice(from,to)+'\nglobalThis.__render=renderNativeConfigPluginState;',context);
+ const status=context.configPluginStatus;
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 3 plugins discovered');
+ // Opening the native chooser applies its authoritative state and shows the placeholder.
+ replies.browsePath={ok:true,chooserOpen:true,scanState:{active:false,serial:5,completedSerial:5,status:'Scan complete: 3 plugins discovered',error:'',chooserOpen:true,chooserStatus:''}};
+ await elements['native-config-plugin-browse'].emit('click');
+ assert.equal(context.snapshot.pluginScan.chooserOpen,true,'browsePath reply applies chooser state');
+ assert.equal(status.textContent,'Choose a folder in the native dialog...','open chooser shows placeholder');
+ // Closing with an added folder completion outranks the stale completed-scan text.
+ context.snapshot.pluginScan={active:false,serial:5,completedSerial:5,status:'Scan complete: 3 plugins discovered',error:'',chooserOpen:false,chooserStatus:'Added plugin folder: /picked'};
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Added plugin folder: /picked','chooser completion survives repeated status polls');
+ // Active scan retains precedence and retires the older chooser completion.
+ context.snapshot.pluginScan={active:true,serial:6,completedSerial:5,status:'Scanning 2 plugin folders...',error:'',chooserOpen:false,chooserStatus:'Added plugin folder: /picked'};
+ context.__render();
+ assert.equal(status.textContent,'Scanning 2 plugin folders...','active scan outranks chooser completion');
+ context.snapshot.pluginScan={active:false,serial:6,completedSerial:6,status:'Scan complete: 4 plugins discovered',error:'',chooserOpen:false,chooserStatus:'Added plugin folder: /picked'};
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 4 plugins discovered','new completed scan replaces retired chooser completion');
+ // Cancellation and error completions from the backend are surfaced after close.
+ context.snapshot.pluginScan={active:false,serial:6,completedSerial:6,status:'Scan complete: 4 plugins discovered',error:'',chooserOpen:true,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Choose a folder in the native dialog...');
+ context.snapshot.pluginScan={active:false,serial:6,completedSerial:6,status:'Scan complete: 4 plugins discovered',error:'',chooserOpen:false,chooserStatus:'Folder selection cancelled'};
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Folder selection cancelled','chooser cancellation completion is surfaced');
+ context.snapshot.pluginScan={active:false,serial:6,completedSerial:6,status:'Scan complete: 4 plugins discovered',error:'',chooserOpen:true,chooserStatus:''};
+ context.__render();
+ context.snapshot.pluginScan={active:false,serial:6,completedSerial:6,status:'Scan complete: 4 plugins discovered',error:'',chooserOpen:false,chooserStatus:'Folder is not readable'};
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Folder is not readable','chooser error completion is surfaced');
+ // addPath/removePath replies advance the authoritative scan state while cleanup feedback stays visible.
+ context.snapshot.pluginScan={active:false,serial:7,completedSerial:7,status:'Scan complete: 2 plugins discovered',error:'',chooserOpen:false,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 2 plugins discovered');
+ context.configPluginPath.value='/new';
+ replies.addPath={ok:true,folders:['/base','/new'],warning:'already indexed',scanState:{active:false,serial:8,completedSerial:8,status:'Scan complete: 3 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}};
+ await elements['native-config-plugin-add'].emit('click');
+ assert.equal(status.textContent,'Added plugin scan folder (already indexed)','addPath warning shown');
+ assert.deepEqual(context.snapshot.pluginScanFolders,['/base','/new'],'addPath reply folders applied');
+ assert.equal(context.snapshot.pluginScan.serial,8,'addPath reply scanState applied');
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Added plugin scan folder (already indexed)','addPath warning keyed to authoritative reply scanState survives completed scan');
+ assert.equal(context.configPluginList.children.length,2,'folder rows render from reply folders');
+ context.configPluginPath.value='/clean';
+ replies.addPath={ok:true,folders:['/base','/new','/clean'],scanState:{active:false,serial:9,completedSerial:9,status:'Scan complete: 5 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}};
+ await elements['native-config-plugin-add'].emit('click');
+ assert.equal(status.textContent,'Added plugin scan folder','normal addPath success stays warning-free');
+ assert.equal(context.snapshot.pluginScan.serial,9,'normal addPath reply scanState applied');
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Added plugin scan folder','normal addPath success survives completed scan');
+ const removeRow=context.configPluginList.children.find(row=>row.children[0]?.textContent==='/base');
+ assert(removeRow&&typeof removeRow.children[1].emit==='function','folder row exposes REMOVE control');
+ replies.removePath={ok:true,folders:['/new','/clean'],warning:'folder missing on disk',scanState:{active:false,serial:10,completedSerial:10,status:'Scan complete: 6 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}};
+ await removeRow.children[1].emit('click');
+ assert.equal(status.textContent,'Removed plugin scan folder (folder missing on disk)','removePath warning shown');
+ assert.deepEqual(context.snapshot.pluginScanFolders,['/new','/clean'],'removePath reply folders applied');
+ assert.equal(context.snapshot.pluginScan.serial,10,'removePath reply scanState applied');
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Removed plugin scan folder (folder missing on disk)','removePath warning keyed to authoritative reply scanState survives completed scan');
+ const removeClean=context.configPluginList.children.find(row=>row.children[0]?.textContent==='/clean');
+ assert(removeClean,'rebuilt folder rows include remaining folders');
+ replies.removePath={ok:true,folders:['/new'],scanState:{active:false,serial:11,completedSerial:11,status:'Scan complete: 7 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}};
+ await removeClean.children[1].emit('click');
+ assert.equal(status.textContent,'Removed plugin scan folder','normal removePath success stays warning-free');
+ assert.equal(context.snapshot.pluginScan.serial,11,'normal removePath reply scanState applied');
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Removed plugin scan folder','normal removePath success survives completed scan');
+ // A genuinely newer completed scan still replaces local feedback.
+ context.snapshot.pluginScan={active:false,serial:12,completedSerial:12,status:'Scan complete: 8 plugins discovered',error:'',chooserOpen:false,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 8 plugins discovered','newer completed scan replaces folder feedback');
+ assert.equal(notices.length,0);
+ console.log('PASS: CONFIG chooser completion and authoritative add/remove reply state stay coherent with scan status and cleanup feedback');
+})().catch(error=>{console.error(error);process.exitCode=1;});

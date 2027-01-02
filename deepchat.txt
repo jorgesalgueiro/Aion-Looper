@@ -1,10 +1,11 @@
 AUTHOR: Independent audit, 2 January 2027.
-SOURCE CHECKPOINT: 5415b16e87ee998828c1859f30d81a3f779320e7 (pending guarded acceptance of this candidate).
+SOURCE CHECKPOINT: accepted candidate on d10479fc77a5eced3a3b93bbd7192ff703b0241e (after guarded commit of the Config chooser completion / authoritative folder reply task).
 TASK TYPE: implementation
-FEATURE IDENTITY: Native Config plugin-folder chooser completion status and authoritative folder/scan replies remain coherent with cleanup warnings
-ACTIVE ASSIGNMENT: In resources/native/looper.js, surface the backend chooser completion result (added folder, cancellation, or error) after chooserOpen becomes false, and apply reply.folders and reply.scanState from addPath/removePath so cleanup feedback is keyed to the authoritative scan state. Add focused FrontendTests coverage.
+FEATURE IDENTITY: Native Config persistent-folder scan results are shared with the existing Inputs & Plugins scan-results workspace.
+ACTIVE ASSIGNMENT: Hand off completed native Config persistent-folder scan results to the existing Inputs & Plugins scan-results list so users can add discovered VST3/LV2 instruments/effects through the existing ADD controls without running a second scan. Reuse the existing scanResult payload (plugins/truncated/error/status/scanState) and existing controls/layout; keep Config folder add/remove/browse, chooser completion, warning and active-scan precedence intact.
 ACCEPTANCE CHECKLIST:
-- After the native folder chooser closes, its completion status is shown in configPluginStatus and is not replaced by placeholder or stale completed-scan text.
-- addPath/removePath success warnings remain visible across completed scans even when the reply scanState advances relative to the polled snapshot; normal success stays warning-free.
-- Active-scan and open-chooser precedence, error handling, folder rendering, layout, schemas and native DSP remain unchanged.
-- Focused frontend assertions and looper.js syntax checks pass with fresh independent UI/state review and no protected-file changes.
+- After a Config folder scan completes, the existing Inputs & Plugins scan-results list shows the authoritative discovered plugins with truthful count/truncated/error/cancel status, without a second discovery scan.
+- Cancelled, failed, superseded or still-active scans never present stale discoveries as current; busy/workspace-switch and repeated-poll behavior remain coherent with existing scan status precedence.
+- Existing SCAN/ADD/OPEN/RENAME/REMOVE, library state, Config persistence/reload, saved schema, native DSP, ownership and visible layout/controls remain unchanged.
+- Add focused frontend assertions for completion handoff, cancel/error/truncated/stale-generation replacement and repeated renders; run syntax/frontend checks and applicable Windows validation including actual WebView2 at 64/128.
+- Fresh independent UI/state review confirms protected files untouched and guarded commit/push follows acceptance.
