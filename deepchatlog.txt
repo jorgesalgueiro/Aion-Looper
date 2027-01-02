@@ -23320,3 +23320,42 @@ Outcome: Repaired D6 double-delay for armed-loop capture through hosted InputId 
 Changed files: source/core/Engine.cpp, source/core/LoopBank.h, source/core/LoopBank.cpp, tests/HostedInstrumentTests.cpp, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/SIGNAL_CHAIN_MIGRATION.md, docs/INPUT_MIXER_ROUTER_DECISIONS.md. Protected files untouched.
 Local evidence: build/agent-automation/dev-logs/d6-dd-build3-20270101T234240621176Z-becc9f5b.log (exit 0); d6-dd-run64b-20270101T234402237862Z-bc3c4108.log and d6-dd-run128b-20270101T234426235064Z-a1a7fac8.log (exit 0, --hosted-instrument 64/128). Retained prior failure d6-dd-run64a-20270101T234133332050Z-f38d3fe2.log (old short-loop expectation inside crossfade) and d6-dd-build2-...log.
 Remaining: deterministic coordinator full configured Windows/Linux 64/128 validation, fresh independent audio/state/concurrency audit, guarded commit/push. Listening/device/OS-dialog and external plugin binaries unrun/not claimed.
+TASK TYPE: implementation
+FEATURE IDENTITY: Standalone REAPER project export for a completed performance
+ACTIVE ASSIGNMENT: Add a bounded, offline REAPER .RPP project export from the existing standalone session/master performance data: write aligned stereo WAV media for the performed master mix and the saved EXP INPUT/MASTER/ALL stem set, emit a deterministic .RPP that references those exact files at sample 0, and expose it through the existing shared native/CLI export command layer. Reuse existing decoded/saved take and stem PCM, stable IDs and transactional export patterns; do not change DSP, state schemas, visible UI or add live DAW/CLAP integration.
+ACCEPTANCE CHECKLIST:
+- Deterministic 64/128 tests verify exported .RPP structure, media URLs/paths, exact frame counts, sample rate, channel layout and sample-0 item alignment for master and stems.
+- Export is transactional off-audio: bounded temp-file write/flush/replace, explicit overwrite conflict handling, cancellation/stale-picker/editor-close cleanup and no partial project/media publication on failure.
+- Zero callback allocation/free/locks or audio-thread disk work; existing master recording, stem, loop/sampler/drone and project-open behavior remain unchanged.
+- CLI and docs cover the new export operation and honestly state that live REAPER host integration, MIDI clock and external DAW validation are not implied.
+- Focused Windows/Linux 64/128 checks pass and a fresh independent audio/state/concurrency audit approves before guarded commit and push of only the task files.TASK TYPE: implementation
+FEATURE IDENTITY: Standalone REAPER project export for a completed performance
+ACTIVE ASSIGNMENT: Add offline REAPER .RPP export of the completed saved RECORD MASTER take and its EXP INPUT/ALL stem set through the shared native/CLI layer, preserving exact saved float32 stereo PCM, sample-0 alignment, deterministic paths, transactional overwrite/failure cleanup, and no DSP/schema/UI changes.
+OUTCOME: Candidate ready in working tree on base a4fc974. Added reaperMaster formatter; reaperExportMaster / CLI export-master; deterministic <base>.rpp plus master/input/loop/drone/sampler media copied bit-for-bit with bounded worker temp write/flush/publish, explicit overwrite rollback, chooser/editor-close/stale-generation cleanup, source header/frame/rate validation, zero callback allocation. Changed: source/core/ReaperProject.h; source/plugin/Processor.h; source/plugin/Processor.cpp; tools/aion.py; docs/CLI.md; docs/PERFORMANCE_RECORDING_EXPORT.md; tests/ReaperExportTests.cpp; tests/ReaperExportCliTests.py.
+VERIFICATION: Windows 64/128 --reaper-export passed (build-4, test-64c, test-128b); ReaperExportCliTests 13 passed; master-record 64 regression passed. Logs under build/agent-automation/dev-logs/. Linux/coordinator matrices, independent audio/state/concurrency audit and guarded commit/push remain pending. No live REAPER host, MIDI clock, device or listening validation claimed.
+NEXT: Supervisor deterministic validation/audit/acceptance for this candidate only.
+TASK TYPE: implementation
+FEATURE IDENTITY: REAPER completed master-take export lacks Linux 64/128 execution, active-write cancellation coverage and accurate cleanup-failure documentation
+ACTIVE ASSIGNMENT: Close the REAPER master-export acceptance gaps without changing the export format or DSP. Evidence: validation-be37212927ca4cd3bd3faad799071371.json ran Windows --reaper-export 64/128, but build/agent-automation/linux_gate.py:140-148 only ran project-open/project-save/afx, so Linux compiled tests/ReaperExportTests.cpp (check-c028f6f865194a54a3972037b40f5bc6.log) without executing --reaper-export 64/128 or the POSIX cleanup branch. Add deterministic coverage for cancelling or editor-closing an active writing master export (plain and overwrite after backups), correct the cleanup-failure wording at docs/CLI.md:507 and docs/PERFORMANCE_RECORDING_EXPORT.md:940 to match the retained read-only media behavior at tests/ReaperExportTests.cpp:1453-1467, then rerun focused Windows/Linux 64/128 checks and retain logs.
+AUTHOR/DATE: independent audit, 2027-01-02.
+ACCEPTANCE CHECKLIST:
+- Add a deterministic 64/128 test that cancels or editor-closes a master export while reaperExportState is writing, for plain and overwrite destinations, and asserts cancelled state with no project or final media left, prior overwrite files restored and no temporaries or backups left.
+- Correct docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md so cleanup failures are described as best-effort with an explicit recovery error and possible surviving media rather than no partial publication.
+- Run aion_dusk_processor_tests --reaper-export 64 and 128 on Linux as well as Windows and retain logs covering the POSIX file publish and cleanup branch.
+- Preserve exact saved float32 PCM, RPP bytes, overwrite rollback, CLI behavior, zero callback allocation and existing master-record and project tests.
+- Obtain fresh independent audio/state/concurrency audit and guarded commit/push of only the task files.TASK TYPE: implementation - candidate ready
+FEATURE IDENTITY: REAPER completed master-take export lacks Linux 64/128 execution, active-write cancellation coverage and accurate cleanup-failure documentation
+AUTHOR/DATE: implementation session, 2027-01-02.
+SOURCE CHECKPOINT: working tree on a4fc9741799bd4185c1df78ecc8ac68dfb837d9a with uncommitted task diff (coordinator to stage/commit).
+OUTCOME:
+- Added deterministic master active-write checkpoint seam and 64/128 tests cancelling via cancelExport and editor-close cancelReaperExportChooser for plain and overwrite destinations; asserts writing state, staged temporaries/backups, cancelled outcome/status, restored prior overwrite files, no project/final media, no temporaries/backups.
+- Fixed cancelled publish branches in the master writer to clean temporaries and report explicit cleanup recovery errors if rollback cleanup fails.
+- Corrected cleanup-failure wording in docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md to best-effort cleanup with explicit recovery error and possible surviving read-only media, project not published, later media removed.
+- Extended build/agent-automation/linux_gate.py to run --reaper-export 64 and 128 (local runner, not committed).
+CHANGED TASK FILES: source/plugin/Processor.cpp, source/plugin/Processor.h, tests/ReaperExportTests.cpp, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md. Local runner only: build/agent-automation/linux_gate.py.
+LOCAL EVIDENCE (all exit 0):
+- build/agent-automation/runs/dev-reaper-active-cancel/build-win-20270102T021557648078Z-9375939d.log
+- build/agent-automation/runs/dev-reaper-active-cancel/reaper-64-20270102T022142886721Z-b855048d.log
+- build/agent-automation/runs/dev-reaper-active-cancel/reaper-128-20270102T022157913877Z-6d5bd161.log
+- build/agent-automation/runs/dev-reaper-active-cancel/linux-gate-20270102T022215805333Z-921fcbfb.log (BUILD_MS=605507, TEST_MS=394167; PASS REAPER export 64/128 with new coverage and POSIX cleanup branch; manifest build/agent-automation/runs/linux-gate-f21f42f6414247a8aa2a06a0c56ac99e/run-manifest.json)
+REMAINING: deterministic coordinator validation, fresh independent audio/state/concurrency audit, guarded commit/push of task files. No failures; no listening/device/OS-dialog claims.

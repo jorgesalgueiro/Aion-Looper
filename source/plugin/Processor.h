@@ -500,6 +500,17 @@ public:
     bool reaperExportCompletionPausedForTest() const noexcept {
         return reaperExportCompletionReached.load(std::memory_order_acquire);
     }
+    // Deterministic active master-export write checkpoint: after all media and
+    // project temporaries are staged (and, for overwrite, after existing
+    // destinations are backed up) but before the first publication. A cancel
+    // or editor close while paused must roll back and restore the prior set.
+    void pauseReaperMasterExportWriteForTest(bool pause) noexcept {
+        reaperMasterWritePauseForTest.store(pause,std::memory_order_release);
+        if(!pause)reaperMasterWriteReachedForTest.store(false,std::memory_order_release);
+    }
+    bool reaperMasterExportWritePausedForTest() const noexcept {
+        return reaperMasterWriteReachedForTest.load(std::memory_order_acquire);
+    }
     enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5,mediaWriteLater=6};
     void injectReaperExportFailureForTest(ReaperExportInjectedFailure failure) noexcept {
         reaperExportFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
@@ -854,10 +865,21 @@ private:
     // and complete-performance forms share admission helpers, completion
     // validation, destination refusal and the writer receipt.
     struct ReaperExportWriteResult {
-        std::atomic<int> status{0}; // 0 pending, 1 saved, 2 failed
+        std::atomic<int> status{0}; // 0 pending, 1 saved, 2 failed, 3 cancelled
+        std::atomic<bool> cancel{false};
         juce::String error;
     };
-    enum class ReaperExportMode : std::uint8_t {singleLoop,performance};
+    enum class ReaperExportMode : std::uint8_t {singleLoop,performance,masterPerformance};
+    struct ReaperMasterSourceOutput {
+        juce::File source;
+        bool loopStem=false, droneStem=false, samplerStem=false, dryTap=true;
+        unsigned trackId=0;
+    };
+    struct ReaperMasterTrack {
+        juce::File source, media, temp;
+        juce::String label;
+        std::uint64_t expectedBytes=0;
+    };
     struct ReaperPerformanceTrack {
         unsigned track=0;
         juce::String name;
@@ -869,8 +891,19 @@ private:
     };
     void serviceReaperExport();
     void serviceReaperPerformanceExport();
+    void serviceReaperMasterExport();
     void scheduleReaperPerformanceProjectWrite();
     bool validateReaperPerformanceCompletion(juce::String& error);
+    bool collectReaperMasterTake(std::vector<ReaperMasterSourceOutput>& outputs,
+        double& rate, std::uint64_t& frames, juce::String& error);
+    bool reaperMasterPreflight(std::uint32_t generation, double& bpm, double& rate,
+        std::uint64_t& frames, std::vector<ReaperMasterSourceOutput>& outputs,
+        juce::String& error);
+    bool admitReaperMasterExport(const juce::File& requested, std::uint32_t generation,
+        bool overwrite, juce::String& error, juce::DynamicObject& result);
+    bool beginReaperMasterChooser(const juce::var& generation, bool overwrite,
+        juce::String& error, juce::DynamicObject& result);
+    void clearReaperMasterState();
     // Complete-performance admission is shared by the existing path-taking IPC
     // and the native .rpp chooser. The preflight validates the exact live session
     // before a dialog opens and again when its destination arrives.
@@ -901,12 +934,20 @@ private:
     juce::String reaperExportState{"idle"},reaperExportStatus,reaperExportProjectPath,reaperExportMediaPath;
     juce::String reaperExportName;
     ReaperExportMode reaperExportMode=ReaperExportMode::singleLoop;
+    ReaperExportMode reaperExportChooserMode=ReaperExportMode::performance;
+    bool reaperExportChooserOverwrite=false;
     std::vector<ReaperPerformanceTrack> reaperPerformanceTracks;
     juce::StringArray reaperExportMediaPaths;
     std::size_t reaperPerformanceNext=0;
     bool reaperPerformanceAwaitingWrite=false,reaperPerformancePendingExport=false;
     std::string reaperPerformanceProjectText;
     int reaperPerformanceFailureInjection=0;
+    std::vector<ReaperMasterTrack> reaperMasterTracks;
+    bool reaperMasterOverwrite=false;
+    std::string reaperMasterProjectText;
+    int reaperMasterFailureInjection=0;
+    double reaperMasterSampleRate=0;
+    std::uint64_t reaperMasterFrames=0;
     std::uint64_t reaperExportRequest=0;
     std::uint64_t reaperExportWaveform=0;
     std::uint32_t reaperExportGeneration=0;
@@ -917,6 +958,7 @@ private:
     aion::WavExport reaperExportOutput;
     bool reaperExportOutputPending=false;
     std::atomic<bool> reaperExportPauseForTest{false},reaperExportCompletionReached{false};
+    std::atomic<bool> reaperMasterWritePauseForTest{false},reaperMasterWriteReachedForTest{false};
     std::atomic<int> reaperExportFailureInjection{0};
     // D2b28 native project save-only archive. The destination chooser and
     // admission fence are message-owned; snapshot encode/ZIP/write run on one

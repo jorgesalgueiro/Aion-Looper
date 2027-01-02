@@ -242,6 +242,145 @@ std::vector<std::uint8_t> reaperWav(unsigned channels, std::uint32_t sampleRate,
                                     const std::vector<std::int16_t>& samples) {
     return wav(channels, sampleRate, samples);
 }
+struct ExpectedMasterTrack {
+    std::string quotedName, length, quotedMedia;
+};
+std::string masterSecondsText(std::uint64_t frames, double rate) {
+    char buffer[96]{};
+    std::snprintf(buffer, sizeof buffer, "%.9f", static_cast<double>(frames) / rate);
+    std::string text(buffer);
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+    return text;
+}
+std::string expectedMasterProjectText(std::string_view tempo, std::string_view rate,
+        const std::vector<ExpectedMasterTrack>& tracks) {
+    std::string text;
+    text += "<REAPER_PROJECT 0.1 \"7.0\" 0\n";
+    text += "  TEMPO "; text += tempo; text += " 4 4 0\n";
+    text += "  SAMPLERATE "; text += rate; text += " 0 0\n";
+    for (const auto& track : tracks) {
+        text += "  <TRACK\n";
+        text += "    NAME " + track.quotedName + "\n";
+        text += "    <ITEM\n";
+        text += "      POSITION 0\n";
+        text += "      LENGTH " + track.length + "\n";
+        text += "      LOOP 0\n";
+        text += "      NAME " + track.quotedName + "\n";
+        text += "      SOFFS 0\n";
+        text += "      <SOURCE WAVE\n";
+        text += "        FILE " + track.quotedMedia + "\n";
+        text += "      >\n";
+        text += "    >\n";
+        text += "  >\n";
+    }
+    text += ">\n";
+    return text;
+}
+struct MasterTakeSource {
+    juce::var snapshot;
+    juce::File master;
+    std::uint64_t frames = 0;
+    std::vector<juce::File> stems;
+};
+MasterTakeSource masterTakeSource(const juce::var& saved) {
+    MasterTakeSource source;
+    source.snapshot = saved;
+    source.master = juce::File(saved["masterRecordPath"].toString());
+    source.frames = static_cast<std::uint64_t>(
+        static_cast<juce::int64>(saved["masterRecordFrames"]));
+    if (auto* stems = saved["masterRecordStems"].getArray())
+        for (const auto& entry : *stems)
+            source.stems.push_back(juce::File(entry["path"].toString()));
+    return source;
+}
+juce::var waitMasterState(ReaperProcessorFixture& fixture, const char* wanted,
+        const char* why, bool flushAudio) {
+    juce::AudioBuffer<float> flush(2, 0);
+    for (unsigned n = 0; n < 20000; ++n) {
+        if (flushAudio) {
+            fixture.processor->processBlock(flush, fixture.midi);
+            fixture.midi.clear();
+        }
+        const auto observed = fixture.snapshot();
+        const auto state = observed["masterRecordState"].toString();
+        if (state == wanted) return observed;
+        if ((state == "failed" || state == "cancelled") && juce::String(wanted) != state) {
+            std::cerr << why << " masterState='" << state.toRawUTF8() << "' status='"
+                      << observed["masterRecordStatus"].toString().toRawUTF8() << "'\n";
+            loadCheck(false, why);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(false, why);
+    return {};
+}
+juce::var recordMasterTake(ReaperProcessorFixture& fixture, bool local,
+        const juce::File& directTarget, int frames, float left, float right,
+        const char* why) {
+    loadCheck(frames > 0 && frames % fixture.block == 0, "master take frame fixture");
+    if (local)
+        fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+    auto start = object({{"operation", "masterRecord"}, {"action", "start"}});
+    if (local) start.getDynamicObject()->setProperty("local", true);
+    else start.getDynamicObject()->setProperty("output", directTarget.getFullPathName());
+    const auto startReply = fixture.send(start);
+    if (!startReply["ok"])
+        std::cerr << "master start error='" << startReply["error"].toString().toRawUTF8() << "'\n";
+    loadCheck(startReply["ok"], why);
+    waitMasterState(fixture, "recording", why, true);
+    for (int n = 0; n < frames; n += fixture.block) {
+        for (int i = 0; i < fixture.block; ++i) {
+            fixture.audio.setSample(0, i, left);
+            fixture.audio.setSample(1, i, right);
+        }
+        const auto before = operations;
+        watching = true;
+        fixture.processor->processBlock(fixture.audio, fixture.midi);
+        watching = false;
+        fixture.midi.clear();
+        loadCheck(operations == before, "master take audio callback performs no heap new/delete");
+    }
+    const auto stopReply = fixture.send(object({{"operation", "masterRecord"}, {"action", "stop"}}));
+    loadCheck(stopReply["ok"], why);
+    juce::AudioBuffer<float> flush(2, 0);
+    fixture.processor->processBlock(flush, fixture.midi);
+    fixture.midi.clear();
+    const auto saved = waitMasterState(fixture, "saved", why, false);
+    const auto source = masterTakeSource(saved);
+    loadCheck(source.master.existsAsFile() && source.frames == static_cast<std::uint64_t>(frames),
+        "master take finalizes exact frames");
+    return saved;
+}
+juce::var exportMasterTake(ReaperProcessorFixture& fixture, const juce::File& output,
+        bool overwrite = false) {
+    return fixture.send(object({{"operation", "reaperExportMaster"},
+        {"output", output.getFullPathName()}, {"overwrite", overwrite}}));
+}
+void checkMasterTakeWav(const juce::File& file, std::uint64_t frames, double rate,
+        const char* why) {
+    const auto bytes = reaperFileBytes(file);
+    loadCheck(bytes.size() == 56u + 8u * frames, why);
+    aion::WavData decoded;
+    loadCheck(aion::decodeWavProjectFloat32(
+        {bytes.data(), bytes.size()}, rate, static_cast<std::uint32_t>(frames), decoded)
+        == aion::WavDecodeStatus::ok, why);
+    loadCheck(decoded.channels == 2 && decoded.sampleRate == rate
+        && decoded.left.size() == frames && decoded.right.size() == frames, why);
+}
+bool noMasterFiles(const juce::File& output) {
+    if (!output.isDirectory()) return true;
+    return output.findChildFiles(juce::File::findFiles, false).isEmpty();
+}
+void waitMasterTempsGone(const juce::File& output, const char* why) {
+    bool gone = false;
+    for (unsigned n = 0; n < 2000 && !gone; ++n) {
+        gone = output.findChildFiles(juce::File::findFiles, false, "*_temp*").isEmpty()
+            && output.findChildFiles(juce::File::findFiles, false, "*aion-backup*").isEmpty();
+        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(gone, why);
+}
 constexpr int reaperStaleFrames = 4410;
 void loadReaperStaleFixture(ReaperProcessorFixture& fixture) {
     const juce::File input = fixture.root.getChildFile("stale-input.wav");
@@ -1003,6 +1142,777 @@ void reaperPerformanceChooserTests(int block) {
             && pending.empty(), "chooser refuses a recording loop before the picker");
     }
 }
+void reaperMasterFormatterTests() {
+    aion::reaper::MasterPerformanceProject project;
+    project.bpm = 90;
+    project.sampleRate = 44100;
+    project.tracks.push_back({"Master", 44100, "master-performance.wav"});
+    project.tracks.push_back({"Input 0 DRY", 44100, "master-performance.input0-dry.wav"});
+    project.tracks.push_back({"Loop \"2\" \\ X", 22050, "master-performance.loop2-dry.wav"});
+    project.tracks.push_back({"line\nbreak", 8820, "master-performance.sampler0-wet.wav"});
+    std::string text, error;
+    loadCheck(aion::reaper::buildMasterPerformanceProject(project, text, error),
+        "master performance RPP formatting");
+    std::vector<ExpectedMasterTrack> expected{
+        {"\"Master\"", "1", "\"master-performance.wav\""},
+        {"\"Input 0 DRY\"", "1", "\"master-performance.input0-dry.wav\""},
+        {"'Loop \"2\" \\ X'", "0.5", "\"master-performance.loop2-dry.wav\""},
+        {"\"line\\nbreak\"", "0.2", "\"master-performance.sampler0-wet.wav\""}};
+    loadCheck(text == expectedMasterProjectText("90", "44100", expected),
+        "master performance RPP exact text and order");
+    std::string refused;
+    aion::reaper::MasterPerformanceProject empty;
+    empty.sampleRate = 44100;
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(empty, refused, error)
+        && error.find("no audio") != std::string::npos,
+        "master formatter refuses an empty track set");
+    auto noAudio = project;
+    noAudio.tracks[0].lengthFrames = 0;
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(noAudio, refused, error)
+        && error.find("no audio") != std::string::npos,
+        "master formatter refuses an empty track");
+    auto unsafe = project;
+    unsafe.tracks[0].mediaFilename = "bad/name.wav";
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(unsafe, refused, error),
+        "master formatter refuses unsafe media names");
+    auto duplicate = project;
+    duplicate.tracks[1].mediaFilename = duplicate.tracks[0].mediaFilename;
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(duplicate, refused, error)
+        && error.find("duplicated") != std::string::npos,
+        "master formatter refuses duplicate media names");
+    auto allQuotes = project;
+    allQuotes.tracks[0].trackName = "A \" ' ` B";
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(allQuotes, refused, error)
+        && error.find("quote") != std::string::npos,
+        "master formatter refuses an unrepresentable name");
+    auto badTempo = project;
+    badTempo.bpm = std::nan("");
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(badTempo, refused, error)
+        && error.find("tempo") != std::string::npos,
+        "master formatter refuses invalid tempo");
+    auto badRate = project;
+    badRate.sampleRate = 0;
+    loadCheck(!aion::reaper::buildMasterPerformanceProject(badRate, refused, error)
+        && error.find("sample rate") != std::string::npos,
+        "master formatter refuses invalid sample rate");
+}
+
+void reaperMasterExportTests(int block) {
+    ReaperProcessorFixture fixture(48000, block);
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+        {"value", 1.0}}))["ok"], "master export input monitor");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+        {"value", 1.0}}))["ok"], "master export master gain");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+        {"value", 0.0}}))["ok"], "master export sync off");
+    fixture.tempo(90, "master export tempo");
+    const auto loopFile = fixture.root.getChildFile("master-loop-48000.wav");
+    std::vector<std::int16_t> samples;
+    for (int i = 0; i < 480; ++i) {
+        samples.push_back(static_cast<std::int16_t>((i * 41) % 12000 - 6000));
+        samples.push_back(static_cast<std::int16_t>(-((i * 29) % 10000) + 5000));
+    }
+    writeFile(loopFile, reaperWav(2, 48000, samples));
+    fixture.load(2, loopFile, "master export loop fixture load");
+    loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 2},
+        {"action", "play"}}))["ok"], "master export loop play");
+    fixture.waitFor([](const juce::var& s) {
+        return s["tracks"][2]["state"].toString() == "playing";
+    }, "master export loop playing");
+    fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+    const auto saved = recordMasterTake(fixture, true, {}, block * 12, 0.2f, -0.15f,
+        "master export basic local take");
+    const auto source = masterTakeSource(saved);
+    loadCheck(source.stems.size() == 4, "master export local take has input and loop2 stems");
+    auto* stemEntries = saved["masterRecordStems"].getArray();
+    loadCheck(stemEntries && stemEntries->size() == 4
+        && (*stemEntries)[0]["tap"].toString() == "dry"
+        && (*stemEntries)[0]["path"].toString()
+            == source.master.getParentDirectory().getChildFile("master.input0-dry.wav").getFullPathName()
+        && (*stemEntries)[1]["tap"].toString() == "wet"
+        && (*stemEntries)[1]["path"].toString()
+            == source.master.getParentDirectory().getChildFile("master.input0-wet.wav").getFullPathName()
+        && static_cast<int>((*stemEntries)[2]["trackId"]) == 2
+        && (*stemEntries)[2]["tap"].toString() == "dry"
+        && static_cast<int>((*stemEntries)[3]["trackId"]) == 2
+        && (*stemEntries)[3]["tap"].toString() == "wet",
+        "master export stems retain stable order and identities");
+    const auto sourceMasterBytes = reaperFileBytes(source.master);
+    const auto sourceStemBytes = [&] {
+        std::vector<std::vector<std::uint8_t>> bytes;
+        for (const auto& stem : source.stems) bytes.push_back(reaperFileBytes(stem));
+        return bytes;
+    }();
+    const auto before = fixture.snapshot();
+    const auto rate = 48000.0;
+    const auto length = masterSecondsText(source.frames, rate);
+    const auto output = fixture.root.getChildFile("master-basic-out");
+    loadCheck(output.createDirectory().wasOk(), "master export output directory");
+    const auto reply = exportMasterTake(fixture, output);
+    loadCheck(reply["ok"] && reply["queued"], "master export queued");
+    const auto state = fixture.waitExport(reply, "master export completion");
+    if (state["reaperExportState"].toString() != "saved")
+        std::cerr << "master export state='" << state["reaperExportState"].toString().toRawUTF8()
+                  << "' status='" << state["reaperExportStatus"].toString().toRawUTF8() << "'\n";
+    loadCheck(state["reaperExportState"].toString() == "saved", "master export saved");
+    loadCheck(state["reaperExportStatus"].toString()
+        == "REAPER master performance project saved: master-performance.rpp",
+        "master export saved status");
+    const auto project = output.getChildFile("master-performance.rpp");
+    std::vector<juce::File> sources{source.master, source.stems[0], source.stems[1],
+        source.stems[2], source.stems[3]};
+    std::vector<std::string> mediaNames{"master-performance.wav",
+        "master-performance.input0-dry.wav", "master-performance.input0-wet.wav",
+        "master-performance.loop2-dry.wav", "master-performance.loop2-wet.wav"};
+    std::vector<ExpectedMasterTrack> expectedTracks{
+        {"\"Master\"", length, "\"master-performance.wav\""},
+        {"\"Input 0 DRY\"", length, "\"master-performance.input0-dry.wav\""},
+        {"\"Input 0 WET\"", length, "\"master-performance.input0-wet.wav\""},
+        {"\"Loop 2 DRY\"", length, "\"master-performance.loop2-dry.wav\""},
+        {"\"Loop 2 WET\"", length, "\"master-performance.loop2-wet.wav\""}};
+    loadCheck(reaperText(project) == expectedMasterProjectText("90", "48000", expectedTracks),
+        "master export exact project text and sample-0 alignment");
+    loadCheck(static_cast<int>(state["reaperExportMediaPaths"].size()) == 5,
+        "master export reports all media paths");
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const auto target = output.getChildFile(mediaNames[i]);
+        loadCheck(target.existsAsFile(), "master export media exists");
+        loadCheck(state["reaperExportMediaPaths"][static_cast<int>(i)].toString()
+            == target.getFullPathName(), "master export media path order");
+        loadCheck(reaperFileBytes(target) == reaperFileBytes(sources[i]),
+            "master export media is the exact saved float32 stereo PCM");
+        checkMasterTakeWav(target, source.frames, rate, "master export media layout");
+        loadCheck(sources[i].existsAsFile()
+            && reaperFileBytes(sources[i]) == (i == 0 ? sourceMasterBytes : sourceStemBytes[i - 1]),
+            "master export leaves saved take and stems untouched");
+    }
+    loadCheck(source.master.getParentDirectory().getNumberOfChildFiles(juce::File::findFiles)
+        == 5, "master export writes nothing beside the saved take");
+    const auto after = fixture.snapshot();
+    loadCheck(after["masterRecordStatus"] == before["masterRecordStatus"]
+        && after["masterRecordPath"] == before["masterRecordPath"]
+        && after["masterRecordFrames"] == before["masterRecordFrames"],
+        "master export leaves recording metadata unchanged");
+    if (auto* afterStems = after["masterRecordStems"].getArray()) {
+        auto* beforeStems = before["masterRecordStems"].getArray();
+        loadCheck(beforeStems && afterStems->size() == beforeStems->size(),
+            "master export preserves stem metadata count");
+        for (int i = 0; i < afterStems->size(); ++i)
+            loadCheck((*afterStems)[i]["path"] == (*beforeStems)[i]["path"],
+                "master export preserves stem metadata paths");
+    }
+
+    // Explicit .rpp path uses its base for all relative media names.
+    const auto customDir = fixture.root.getChildFile("master-custom-out");
+    loadCheck(customDir.createDirectory().wasOk(), "master custom output directory");
+    const auto customProject = customDir.getChildFile("Custom Set.rpp");
+    const auto customReply = exportMasterTake(fixture, customProject);
+    loadCheck(customReply["ok"] && customReply["queued"], "master custom export queued");
+    const auto customState = fixture.waitExport(customReply, "master custom export completion");
+    loadCheck(customState["reaperExportState"].toString() == "saved"
+        && customState["reaperExportStatus"].toString()
+            == "REAPER master performance project saved: Custom Set.rpp",
+        "master custom export saved");
+    std::vector<std::string> customNames{"Custom Set.wav", "Custom Set.input0-dry.wav",
+        "Custom Set.input0-wet.wav", "Custom Set.loop2-dry.wav", "Custom Set.loop2-wet.wav"};
+    std::vector<ExpectedMasterTrack> customTracks{
+        {"\"Master\"", length, "\"Custom Set.wav\""},
+        {"\"Input 0 DRY\"", length, "\"Custom Set.input0-dry.wav\""},
+        {"\"Input 0 WET\"", length, "\"Custom Set.input0-wet.wav\""},
+        {"\"Loop 2 DRY\"", length, "\"Custom Set.loop2-dry.wav\""},
+        {"\"Loop 2 WET\"", length, "\"Custom Set.loop2-wet.wav\""}};
+    loadCheck(reaperText(customProject) == expectedMasterProjectText("90", "48000", customTracks),
+        "master custom project text");
+    for (std::size_t i = 0; i < customNames.size(); ++i) {
+        const auto target = customDir.getChildFile(customNames[i]);
+        loadCheck(target.existsAsFile() && reaperFileBytes(target) == reaperFileBytes(sources[i]),
+            "master custom media exact bytes");
+    }
+
+    // Existing destinations are refused atomically without overwrite.
+    const auto mediaConflict = fixture.root.getChildFile("master-media-conflict");
+    loadCheck(mediaConflict.createDirectory().wasOk(), "master media conflict directory");
+    const auto conflictWet = mediaConflict.getChildFile("master-performance.input0-wet.wav");
+    loadCheck(conflictWet.replaceWithText("keep-master-wet"), "master media conflict fixture");
+    auto refused = exportMasterTake(fixture, mediaConflict);
+    loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("already exists"),
+        "master media conflict refused");
+    loadCheck(conflictWet.loadFileAsString() == "keep-master-wet"
+        && !mediaConflict.getChildFile("master-performance.rpp").existsAsFile()
+        && !mediaConflict.getChildFile("master-performance.wav").existsAsFile()
+        && !mediaConflict.getChildFile("master-performance.input0-dry.wav").existsAsFile(),
+        "master media conflict preserves existing file and writes nothing else");
+    loadCheck(!static_cast<bool>(fixture.snapshot()["reaperExportBusy"]),
+        "master conflict leaves exporter idle");
+    const auto projectConflict = fixture.root.getChildFile("master-project-conflict");
+    loadCheck(projectConflict.createDirectory().wasOk(), "master project conflict directory");
+    const auto conflictProject = projectConflict.getChildFile("master-performance.rpp");
+    loadCheck(conflictProject.replaceWithText("keep-master-project"), "master project conflict fixture");
+    refused = exportMasterTake(fixture, projectConflict);
+    loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("already exists")
+        && conflictProject.loadFileAsString() == "keep-master-project"
+        && projectConflict.getNumberOfChildFiles(juce::File::findFiles) == 1,
+        "master project conflict refused atomically");
+
+    // Explicit overwrite replaces the complete existing set transactionally.
+    const auto overwriteDir = fixture.root.getChildFile("master-overwrite");
+    loadCheck(overwriteDir.createDirectory().wasOk(), "master overwrite directory");
+    std::vector<juce::File> overwriteTargets{overwriteDir.getChildFile("master-performance.rpp")};
+    for (const auto& name : mediaNames)
+        overwriteTargets.push_back(overwriteDir.getChildFile(name));
+    for (const auto& target : overwriteTargets)
+        loadCheck(target.replaceWithText("old-master-marker"), "master overwrite marker fixture");
+    const auto overwriteReply = exportMasterTake(fixture, overwriteDir, true);
+    loadCheck(overwriteReply["ok"] && overwriteReply["queued"], "master overwrite queued");
+    const auto overwriteState = fixture.waitExport(overwriteReply, "master overwrite completion");
+    loadCheck(overwriteState["reaperExportState"].toString() == "saved",
+        "master overwrite saved");
+    loadCheck(reaperText(overwriteTargets[0])
+        == expectedMasterProjectText("90", "48000", expectedTracks),
+        "master overwrite publishes exact project");
+    for (std::size_t i = 0; i < sources.size(); ++i)
+        loadCheck(reaperFileBytes(overwriteTargets[i + 1]) == reaperFileBytes(sources[i]),
+            "master overwrite publishes exact media");
+    waitMasterTempsGone(overwriteDir, "master overwrite cleans temporary and backup files");
+    loadCheck(overwriteDir.getNumberOfChildFiles(juce::File::findFiles) == 6,
+        "master overwrite leaves only project and media files");
+}
+
+void reaperMasterFailureTests(int block) {
+    ReaperProcessorFixture fixture(48000, block);
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+        {"value", 1.0}}))["ok"], "master failure input monitor");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+        {"value", 1.0}}))["ok"], "master failure master gain");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+        {"value", 0.0}}))["ok"], "master failure sync off");
+    fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+    const auto saved = recordMasterTake(fixture, true, {}, block * 4, 0.25f, -0.2f,
+        "master failure local take");
+    const auto source = masterTakeSource(saved);
+    loadCheck(source.stems.size() == 2, "master failure take has input stems");
+    const std::vector<std::string> mediaNames{"master-performance.wav",
+        "master-performance.input0-dry.wav", "master-performance.input0-wet.wav"};
+    const auto runFailure = [&](const char* label, AionProcessor::ReaperExportInjectedFailure failure,
+            const char* expected, bool overwrite,
+            const std::function<void(const juce::File&)>& verify) {
+        const auto output = fixture.root.getChildFile(juce::String("master-fail-") + label);
+        loadCheck(output.createDirectory().wasOk(), "master failure output directory");
+        std::vector<juce::File> markers;
+        if (overwrite) {
+            markers.push_back(output.getChildFile("master-performance.rpp"));
+            for (const auto& name : mediaNames) markers.push_back(output.getChildFile(name));
+            for (const auto& marker : markers)
+                loadCheck(marker.replaceWithText("previous-master-set"), "master failure marker");
+        }
+        fixture.processor->injectReaperExportFailureForTest(failure);
+        const auto reply = exportMasterTake(fixture, output, overwrite);
+        loadCheck(reply["ok"] && reply["queued"], "master failure export queued");
+        const auto state = fixture.waitExport(reply, "master failure completion");
+        loadCheck(state["reaperExportState"].toString() == "failed",
+            (juce::String("master injected failure refused: ") + label).toRawUTF8());
+        const auto status = state["reaperExportStatus"].toString();
+        loadCheck(status.containsIgnoreCase(expected),
+            (juce::String("master failure status names ") + label + ": " + status).toRawUTF8());
+        loadCheck(!static_cast<bool>(state["reaperExportBusy"]),
+            "master injected failure returns exporter to idle");
+        waitMasterTempsGone(output, "master failure temporary cleanup");
+        verify(output);
+    };
+    runFailure("media-write", AionProcessor::ReaperExportInjectedFailure::mediaWrite,
+        "could not write the media file", false, [](const juce::File& output) {
+            loadCheck(noMasterFiles(output), "master media write failure leaves no final files");
+        });
+    runFailure("media-write-later", AionProcessor::ReaperExportInjectedFailure::mediaWriteLater,
+        "could not write the media file", false, [](const juce::File& output) {
+            loadCheck(noMasterFiles(output),
+                "master later media write failure cleans the earlier temporary");
+        });
+    runFailure("project-write", AionProcessor::ReaperExportInjectedFailure::projectWrite,
+        "could not write the project file", false, [](const juce::File& output) {
+            loadCheck(noMasterFiles(output), "master project write failure leaves no final files");
+        });
+    runFailure("destination-appears",
+        AionProcessor::ReaperExportInjectedFailure::destinationAppears,
+        "destination appeared during export", false, [](const juce::File& output) {
+            const auto competing = output.getChildFile("master-performance.wav");
+            loadCheck(reaperText(competing) == "competing export destination",
+                "master competing media is not overwritten");
+            loadCheck(!output.getChildFile("master-performance.rpp").existsAsFile()
+                && !output.getChildFile("master-performance.input0-dry.wav").existsAsFile()
+                && !output.getChildFile("master-performance.input0-wet.wav").existsAsFile(),
+                "master destination race publishes no project or other media");
+            loadCheck(competing.deleteFile(), "master destination race fixture cleanup");
+        });
+    runFailure("project-publish",
+        AionProcessor::ReaperExportInjectedFailure::projectPublish,
+        "could not publish the project file", false, [](const juce::File& output) {
+            loadCheck(noMasterFiles(output),
+                "failed master project publish removes every published media file");
+        });
+    runFailure("media-cleanup", AionProcessor::ReaperExportInjectedFailure::mediaCleanup,
+        "could not publish the project file", false, [](const juce::File& output) {
+            const auto first = output.getChildFile("master-performance.wav");
+            loadCheck(!output.getChildFile("master-performance.rpp").existsAsFile(),
+                "master cleanup failure publishes no project");
+#if JUCE_WINDOWS
+            loadCheck(first.existsAsFile(), "read-only master media survives cleanup failure");
+            first.setReadOnly(false);
+            loadCheck(first.deleteFile(), "master cleanup failure fixture cleanup");
+#else
+            loadCheck(!first.existsAsFile(), "POSIX master cleanup removes the media");
+#endif
+            loadCheck(!output.getChildFile("master-performance.input0-dry.wav").existsAsFile()
+                && !output.getChildFile("master-performance.input0-wet.wav").existsAsFile(),
+                "master cleanup failure removes later media");
+        });
+    runFailure("overwrite-rollback",
+        AionProcessor::ReaperExportInjectedFailure::projectPublish,
+        "could not publish the project file", true, [&](const juce::File& output) {
+            const auto project = output.getChildFile("master-performance.rpp");
+            loadCheck(project.existsAsFile() && project.loadFileAsString() == "previous-master-set",
+                "master overwrite failure restores previous project");
+            for (const auto& name : mediaNames) {
+                const auto media = output.getChildFile(name);
+                loadCheck(media.existsAsFile() && media.loadFileAsString() == "previous-master-set",
+                    "master overwrite failure restores every previous media file");
+            }
+            loadCheck(output.getNumberOfChildFiles(juce::File::findFiles) == 4,
+                "master overwrite rollback leaves only the restored previous set");
+        });
+    loadCheck(reaperFileBytes(source.master).size() == 56u + 8u * source.frames,
+        "master failure tests leave saved take intact");
+}
+
+void reaperMasterActiveWriteCancelTests(int block) {
+    ReaperProcessorFixture fixture(48000, block);
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+        {"value", 1.0}}))["ok"], "master active cancel input monitor");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+        {"value", 1.0}}))["ok"], "master active cancel master gain");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+        {"value", 0.0}}))["ok"], "master active cancel sync off");
+    fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+    const auto saved = recordMasterTake(fixture, true, {}, block * 4, 0.25f, -0.2f,
+        "master active cancel local take");
+    const auto source = masterTakeSource(saved);
+    loadCheck(source.stems.size() == 2, "master active cancel take has input stems");
+    const auto originalMasterBytes = reaperFileBytes(source.master);
+    const std::vector<std::string> mediaNames{"master-performance.wav",
+        "master-performance.input0-dry.wav", "master-performance.input0-wet.wav"};
+    const auto runCancel = [&](const char* label, bool overwrite, bool editorClose) {
+        const auto output = fixture.root.getChildFile(juce::String("master-active-cancel-") + label);
+        loadCheck(output.createDirectory().wasOk(), "master active cancel output directory");
+        std::vector<juce::File> markers;
+        if (overwrite) {
+            markers.push_back(output.getChildFile("master-performance.rpp"));
+            for (const auto& name : mediaNames) markers.push_back(output.getChildFile(name));
+            for (const auto& marker : markers)
+                loadCheck(marker.replaceWithText("previous-master-set"),
+                    "master active cancel marker");
+        }
+        fixture.processor->pauseReaperMasterExportWriteForTest(true);
+        const auto reply = exportMasterTake(fixture, output, overwrite);
+        loadCheck(reply["ok"] && reply["queued"], "master active cancel export queued");
+        const auto paused = fixture.waitFor([&](const juce::var&) {
+            return fixture.processor->reaperMasterExportWritePausedForTest();
+        }, "master active cancel writer paused");
+        loadCheck(paused["reaperExportState"].toString() == "writing"
+            && static_cast<bool>(paused["reaperExportBusy"]),
+            "master active cancel pauses while writing");
+        if (overwrite) {
+            loadCheck(!output.findChildFiles(juce::File::findFiles, false,
+                "*aion-backup*").isEmpty(),
+                "master overwrite cancel pauses after staging backups");
+            for (const auto& marker : markers)
+                loadCheck(!marker.existsAsFile(),
+                    "master overwrite cancel paused with originals backed up");
+        } else {
+            loadCheck(!output.findChildFiles(juce::File::findFiles, false, "*_temp*")
+                .isEmpty(), "master plain cancel pauses with temporaries");
+            loadCheck(!output.getChildFile("master-performance.rpp").existsAsFile()
+                && !output.getChildFile("master-performance.wav").existsAsFile()
+                && !output.getChildFile("master-performance.input0-dry.wav").existsAsFile()
+                && !output.getChildFile("master-performance.input0-wet.wav").existsAsFile(),
+                "master plain cancel pauses with no final files");
+        }
+        if (editorClose) {
+            fixture.processor->cancelReaperExportChooser();
+        } else {
+            loadCheck(fixture.send(object({{"operation", "cancelExport"}}))["ok"],
+                "master active cancel operation accepted");
+        }
+        fixture.processor->pauseReaperMasterExportWriteForTest(false);
+        const auto state = fixture.waitExport(reply, "master active cancel completion");
+        loadCheck(state["reaperExportState"].toString() == "cancelled"
+            && !static_cast<bool>(state["reaperExportBusy"]),
+            "master active cancel settles cancelled");
+        loadCheck(state["reaperExportStatus"].toString() == "REAPER export cancelled",
+            "master active cancel status");
+        waitMasterTempsGone(output, "master active cancel temporary and backup cleanup");
+        if (overwrite) {
+            for (const auto& marker : markers)
+                loadCheck(marker.existsAsFile()
+                    && marker.loadFileAsString() == "previous-master-set",
+                    "master overwrite cancel restores every previous file");
+            loadCheck(output.findChildFiles(juce::File::findFiles, false).size() == 4,
+                "master overwrite cancel leaves only the restored previous set");
+        } else {
+            loadCheck(noMasterFiles(output), "master plain cancel leaves no project or media");
+        }
+    };
+    runCancel("plain-command", false, false);
+    runCancel("plain-editor", false, true);
+    runCancel("overwrite-command", true, false);
+    runCancel("overwrite-editor", true, true);
+    loadCheck(reaperFileBytes(source.master) == originalMasterBytes,
+        "master active cancel leaves saved take intact");
+}
+
+void reaperMasterChooserTests(int block) {
+    struct Pending {juce::String suggested;std::function<void(juce::File)> done;};
+    ReaperProcessorFixture fixture(48000, block);
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+        {"value", 1.0}}))["ok"], "master chooser input monitor");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+        {"value", 1.0}}))["ok"], "master chooser master gain");
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+        {"value", 0.0}}))["ok"], "master chooser sync off");
+    fixture.tempo(120, "master chooser tempo");
+    fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+    const auto saved = recordMasterTake(fixture, true, {}, block * 4, 0.2f, -0.1f,
+        "master chooser local take");
+    const auto source = masterTakeSource(saved);
+    std::vector<Pending> pending;
+    fixture.processor->setReaperExportDestinationForTest(
+        [&pending](const juce::String& suggested, std::function<void(juce::File)> done) {
+            pending.push_back({suggested, std::move(done)});
+        });
+    const auto length = masterSecondsText(source.frames, 48000.0);
+    const auto checkChooserSet = [&](const juce::File& output, const juce::String& base,
+            const std::vector<juce::String>& expectedPaths) {
+        const auto project = output.getChildFile(base + ".rpp");
+        loadCheck(project.existsAsFile(), "master chooser project exists");
+        std::vector<juce::File> expectedSources{source.master, source.stems[0], source.stems[1]};
+        std::vector<ExpectedMasterTrack> expectedTracks{
+            {"\"Master\"", length, "\"" + (base + ".wav").toStdString() + "\""},
+            {"\"Input 0 DRY\"", length, "\"" + (base + ".input0-dry.wav").toStdString() + "\""},
+            {"\"Input 0 WET\"", length, "\"" + (base + ".input0-wet.wav").toStdString() + "\""}};
+        loadCheck(reaperText(project) == expectedMasterProjectText("120", "48000", expectedTracks),
+            "master chooser exact project text");
+        loadCheck(expectedPaths.size() == expectedSources.size(),
+            "master chooser media path count");
+        for (std::size_t i = 0; i < expectedSources.size(); ++i) {
+            const auto target = juce::File(expectedPaths[i]);
+            loadCheck(target.existsAsFile()
+                && reaperFileBytes(target) == reaperFileBytes(expectedSources[i]),
+                "master chooser media equals saved take/stem PCM");
+            checkMasterTakeWav(target, source.frames, 48000.0, "master chooser media layout");
+        }
+    };
+    // Success through the native chooser seam and exact path-taking admission.
+    const auto choice = fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}));
+    loadCheck(choice["ok"] && static_cast<bool>(choice["choosing"]),
+        "master chooser action accepted");
+    loadCheck(pending.size() == 1 && pending.front().suggested == "master-performance.rpp",
+        "master chooser suggests master-performance.rpp");
+    auto choosing = fixture.snapshot();
+    loadCheck(choosing["reaperExportState"].toString() == "choosing"
+        && static_cast<bool>(choosing["reaperExportBusy"])
+        && choosing["reaperExportStatus"].toString() == "Choose a REAPER project destination",
+        "master chooser publishes live state");
+    const auto output = fixture.root.getChildFile("master-chooser-out");
+    loadCheck(output.createDirectory().wasOk(), "master chooser output directory");
+    const auto chosenProject = output.getChildFile("chosen.rpp");
+    pending.front().done(chosenProject);
+    pending.clear();
+    const auto chosenSaved = fixture.waitFor([](const juce::var& s) {
+        return s["reaperExportState"].toString() == "saved"
+            && !static_cast<bool>(s["reaperExportBusy"]);
+    }, "master chooser export saved");
+    loadCheck(chosenSaved["reaperExportStatus"].toString()
+        == "REAPER master performance project saved: chosen.rpp",
+        "master chooser saved status");
+    checkChooserSet(output, "chosen", {output.getChildFile("chosen.wav").getFullPathName(),
+        output.getChildFile("chosen.input0-dry.wav").getFullPathName(),
+        output.getChildFile("chosen.input0-wet.wav").getFullPathName()});
+
+    // User cancellation writes nothing and preserves the saved take.
+    const auto cancelChoice = fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}));
+    loadCheck(cancelChoice["ok"] && pending.size() == 1, "master chooser cancel admitted");
+    pending.front().done(juce::File{});
+    pending.clear();
+    const auto cancelled = fixture.waitFor([](const juce::var& s) {
+        return s["reaperExportState"].toString() == "cancelled"
+            && !static_cast<bool>(s["reaperExportBusy"]);
+    }, "master chooser user cancellation");
+    loadCheck(cancelled["reaperExportStatus"].toString() == "REAPER export cancelled",
+        "master chooser cancel status");
+    loadCheck(!output.getChildFile("master-performance.rpp").existsAsFile()
+        && source.master.existsAsFile(), "master chooser cancel writes nothing");
+
+    // Editor close retires the chooser; a late callback cannot publish anything.
+    loadCheck(fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}))["ok"] && pending.size() == 1, "master chooser editor-close picker");
+    fixture.processor->cancelReaperExportChooser();
+    const auto closed = fixture.snapshot();
+    loadCheck(closed["reaperExportState"].toString() == "cancelled"
+        && !static_cast<bool>(closed["reaperExportBusy"]), "master chooser editor close cancels");
+    const auto staleDirectory = fixture.root.getChildFile("master-stale-editor");
+    loadCheck(staleDirectory.createDirectory().wasOk(), "master stale editor directory");
+    pending.front().done(staleDirectory.getChildFile("stale.rpp"));
+    pending.clear();
+    fixture.pump();
+    loadCheck(fixture.snapshot()["reaperExportState"].toString() == "cancelled"
+        && noMasterFiles(staleDirectory), "master stale editor callback writes nothing");
+
+    // Replacement while a chooser is pending: the retired callback cannot
+    // finish the new picker, and the new picker still saves normally.
+    const auto replaceDirectory = fixture.root.getChildFile("master-replace");
+    loadCheck(replaceDirectory.createDirectory().wasOk(), "master replace directory");
+    loadCheck(fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}))["ok"] && pending.size() == 1, "master chooser replacement old picker");
+    loadCheck(fixture.send(object({{"operation", "cancelExport"}}))["ok"],
+        "master chooser replacement cancel");
+    fixture.waitFor([](const juce::var& s) {
+        return s["reaperExportState"].toString() == "cancelled";
+    }, "master chooser replacement old cancelled");
+    loadCheck(fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}))["ok"] && pending.size() == 2,
+        "master chooser replacement new picker");
+    auto obsolete = std::move(pending.front());
+    pending.erase(pending.begin());
+    const auto obsoleteTarget = replaceDirectory.getChildFile("obsolete.rpp");
+    obsolete.done(obsoleteTarget);
+    const auto stillChoosing = fixture.pump();
+    loadCheck(stillChoosing["reaperExportState"].toString() == "choosing"
+        && static_cast<bool>(stillChoosing["reaperExportBusy"])
+        && noMasterFiles(replaceDirectory), "master obsolete callback cannot finish replacement");
+    pending.front().done(replaceDirectory.getChildFile("current.rpp"));
+    pending.clear();
+    const auto replacementSaved = fixture.waitFor([](const juce::var& s) {
+        return s["reaperExportState"].toString() == "saved"
+            && !static_cast<bool>(s["reaperExportBusy"]);
+    }, "master chooser replacement saved");
+    loadCheck(replacementSaved["reaperExportStatus"].toString()
+        == "REAPER master performance project saved: current.rpp",
+        "master replacement saved status");
+    checkChooserSet(replaceDirectory, "current", {
+        replaceDirectory.getChildFile("current.wav").getFullPathName(),
+        replaceDirectory.getChildFile("current.input0-dry.wav").getFullPathName(),
+        replaceDirectory.getChildFile("current.input0-wet.wav").getFullPathName()});
+
+    // A generation change while the picker is open turns the late completion
+    // into a clean failed outcome without touching the destination.
+    loadCheck(fixture.send(object({{"operation", "reaperExportMaster"},
+        {"choose", true}}))["ok"] && pending.size() == 1, "master stale-generation picker");
+    fixture.processor->prepareToPlay(48000, block);
+    fixture.waitFor([](const juce::var& s) { return static_cast<bool>(s["audioReady"]); },
+        "master stale-generation reprepare");
+    const auto staleGenerationDirectory = fixture.root.getChildFile("master-stale-generation");
+    loadCheck(staleGenerationDirectory.createDirectory().wasOk(),
+        "master stale generation directory");
+    pending.front().done(staleGenerationDirectory.getChildFile("late.rpp"));
+    pending.clear();
+    const auto staleFailed = fixture.waitFor([](const juce::var& s) {
+        return s["reaperExportState"].toString() == "failed"
+            && !static_cast<bool>(s["reaperExportBusy"]);
+    }, "master stale generation completion rejected");
+    loadCheck(staleFailed["reaperExportStatus"].toString().containsIgnoreCase(
+        "Audio generation changed"), "master stale generation status");
+    loadCheck(noMasterFiles(staleGenerationDirectory),
+        "master stale generation writes no project or media");
+}
+
+void reaperMasterCategoryAndSourceTests(int block) {
+    // All existing stem categories: input 0, loop, drone and sampler pairs are
+    // exported in stable order with exact saved PCM and shared frame range.
+    {
+        ReaperProcessorFixture fixture(8000, block);
+        fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+            {"value", 0.0}}))["ok"], "master category sync off");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+            {"value", 1.0}}))["ok"], "master category master gain");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+            {"value", 1.0}}))["ok"], "master category input monitor");
+        fixture.tempo(60, "master category tempo");
+        for (unsigned n = 0; n < 8; ++n) fixture.pump();
+        const auto loopFile = fixture.root.getChildFile("category-loop.wav");
+        std::vector<std::int16_t> loopSamples;
+        for (int i = 0; i < 160; ++i) {
+            loopSamples.push_back(static_cast<std::int16_t>((i * 17) % 10000 - 5000));
+            loopSamples.push_back(static_cast<std::int16_t>(-((i * 13) % 8000) + 4000));
+        }
+        writeFile(loopFile, reaperWav(2, 8000, loopSamples));
+        fixture.load(1, loopFile, "master category loop load");
+        loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 1},
+            {"action", "play"}}))["ok"], "master category loop play");
+        fixture.waitFor([](const juce::var& s) {
+            return s["tracks"][1]["state"].toString() == "playing";
+        }, "master category loop playing");
+        const auto clipFile = fixture.root.getChildFile("category-clip.wav");
+        std::vector<float> clipLeft(64), clipRight(64);
+        for (int i = 0; i < 64; ++i) {
+            clipLeft[static_cast<std::size_t>(i)] = 0.2f + 0.1f * std::sin(static_cast<float>(i) * 0.3f);
+            clipRight[static_cast<std::size_t>(i)] = -0.15f + 0.05f * std::cos(static_cast<float>(i) * 0.2f);
+        }
+        const auto clipBytes = aion::encodeWav(clipLeft, clipRight, 8000.0, 2,
+            aion::WavEncoding::float32);
+        writeFile(clipFile, clipBytes);
+        loadCheck(fixture.send(object({{"operation", "sampler"}, {"action", "load"},
+            {"id", 0}, {"path", clipFile.getFullPathName()}}))["ok"], "master category sampler load");
+        for (unsigned n = 0; n < 16; ++n) fixture.pump();
+        loadCheck(fixture.send(object({{"operation", "sampler"}, {"action", "play"},
+            {"id", 0}}))["ok"], "master category sampler play");
+        loadCheck(fixture.send(object({{"operation", "drone"}, {"action", "param"},
+            {"id", 0}, {"key", "release"}, {"value", 0.01}}))["ok"],
+            "master category drone release");
+        loadCheck(fixture.send(object({{"operation", "drone"}, {"action", "play"},
+            {"id", 0}}))["ok"], "master category drone play");
+        fixture.waitFor([](const juce::var& s) {
+            const auto drones = s["drones"];
+            return drones.isArray() && drones.size() > 0
+                && drones[0]["state"].toString() == "playing";
+        }, "master category drone playing");
+        for (unsigned n = 0; n < 8; ++n) fixture.pump();
+        const auto saved = recordMasterTake(fixture, true, {}, block * 4, 0.05f, -0.04f,
+            "master category local take");
+        const auto source = masterTakeSource(saved);
+        loadCheck(source.stems.size() == 8, "master category take has all eight stems");
+        auto* entries = saved["masterRecordStems"].getArray();
+        loadCheck(entries && entries->size() == 8
+            && static_cast<int>((*entries)[2]["trackId"]) == 1
+            && static_cast<int>((*entries)[4]["droneId"]) == 0
+            && static_cast<int>((*entries)[6]["samplerId"]) == 0,
+            "master category stems keep stable input/loop/drone/sampler order");
+        const auto output = fixture.root.getChildFile("master-category-out");
+        loadCheck(output.createDirectory().wasOk(), "master category output directory");
+        const auto reply = exportMasterTake(fixture, output);
+        loadCheck(reply["ok"] && reply["queued"], "master category export queued");
+        const auto state = fixture.waitExport(reply, "master category export completion");
+        loadCheck(state["reaperExportState"].toString() == "saved",
+            "master category export saved");
+        const auto length = masterSecondsText(source.frames, 8000.0);
+        std::vector<std::string> names{"master-performance.wav",
+            "master-performance.input0-dry.wav", "master-performance.input0-wet.wav",
+            "master-performance.loop1-dry.wav", "master-performance.loop1-wet.wav",
+            "master-performance.drone0-dry.wav", "master-performance.drone0-wet.wav",
+            "master-performance.sampler0-dry.wav", "master-performance.sampler0-wet.wav"};
+        std::vector<std::string> trackNames{"Master", "Input 0 DRY", "Input 0 WET",
+            "Loop 1 DRY", "Loop 1 WET", "Drone 0 DRY", "Drone 0 WET",
+            "Sampler 0 DRY", "Sampler 0 WET"};
+        std::vector<juce::File> sources{source.master};
+        for (const auto& stem : source.stems) sources.push_back(stem);
+        std::vector<ExpectedMasterTrack> expectedTracks;
+        for (std::size_t i = 0; i < names.size(); ++i)
+            expectedTracks.push_back({"\"" + trackNames[i] + "\"", length,
+                "\"" + names[i] + "\""});
+        loadCheck(reaperText(output.getChildFile("master-performance.rpp"))
+            == expectedMasterProjectText("60", "8000", expectedTracks),
+            "master category exact project tracks and names");
+        loadCheck(static_cast<int>(state["reaperExportMediaPaths"].size()) == 9,
+            "master category reports nine media paths");
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            const auto target = output.getChildFile(names[i]);
+            loadCheck(state["reaperExportMediaPaths"][static_cast<int>(i)].toString()
+                == target.getFullPathName(), "master category media path order");
+            loadCheck(reaperFileBytes(target) == reaperFileBytes(sources[i]),
+                "master category media exact saved PCM");
+            checkMasterTakeWav(target, source.frames, 8000.0,
+                "master category media stereo frame layout");
+        }
+    }
+    // Direct completed RECORD MASTER destination is also accepted as the source.
+    {
+        ReaperProcessorFixture fixture(48000, block);
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+            {"value", 1.0}}))["ok"], "master direct input monitor");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "masterGain"},
+            {"value", 1.0}}))["ok"], "master direct master gain");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+            {"value", 0.0}}))["ok"], "master direct sync off");
+        fixture.tempo(75, "master direct tempo");
+        const auto directDirectory = fixture.root.getChildFile("master-direct");
+        loadCheck(directDirectory.createDirectory().wasOk(), "master direct directory");
+        const auto directTarget = directDirectory.getChildFile("Set-master.wav");
+        const auto saved = recordMasterTake(fixture, false, directTarget, block * 4,
+            0.3f, -0.2f, "master direct take");
+        const auto source = masterTakeSource(saved);
+        loadCheck(source.master == directTarget && source.stems.size() == 2
+            && !static_cast<bool>(fixture.snapshot()["masterRecordLocal"]),
+            "direct completed master take is the export source");
+        const auto output = fixture.root.getChildFile("master-direct-out");
+        loadCheck(output.createDirectory().wasOk(), "master direct output directory");
+        const auto reply = exportMasterTake(fixture, output);
+        loadCheck(reply["ok"] && reply["queued"], "master direct export queued");
+        const auto state = fixture.waitExport(reply, "master direct export completion");
+        loadCheck(state["reaperExportState"].toString() == "saved",
+            "master direct export saved");
+        std::vector<juce::File> sources{source.master, source.stems[0], source.stems[1]};
+        std::vector<std::string> names{"master-performance.wav",
+            "master-performance.input0-dry.wav", "master-performance.input0-wet.wav"};
+        for (std::size_t i = 0; i < sources.size(); ++i)
+            loadCheck(reaperFileBytes(output.getChildFile(names[i]))
+                == reaperFileBytes(sources[i]), "master direct media exact PCM");
+    }
+    // Missing take, active recording, corrupt saved source and overlapping
+    // source/destination are all refused before any project/media publication.
+    {
+        ReaperProcessorFixture fixture(48000, block);
+        const auto output = fixture.root.getChildFile("master-no-take");
+        loadCheck(output.createDirectory().wasOk(), "master no take directory");
+        auto refused = exportMasterTake(fixture, output);
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase(
+            "no completed saved RECORD MASTER take"), "master export refuses missing take");
+        loadCheck(noMasterFiles(output), "master missing take leaves no files");
+        fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+        const auto start = fixture.send(object({{"operation", "masterRecord"},
+            {"action", "start"}, {"local", true}}));
+        loadCheck(start["ok"], "master active recording start");
+        waitMasterState(fixture, "recording", "master active recording started", true);
+        refused = exportMasterTake(fixture, output);
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase(
+            "RECORD MASTER take or save is in progress"),
+            "master export refuses active recording");
+        loadCheck(fixture.send(object({{"operation", "masterRecord"},
+            {"action", "cancel"}}))["ok"], "master active recording cancel");
+        waitMasterState(fixture, "cancelled", "master active recording cancelled", true);
+    }
+    {
+        ReaperProcessorFixture fixture(48000, block);
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "inputMonitor"},
+            {"value", 1.0}}))["ok"], "master corrupt input monitor");
+        fixture.processor->setMasterRecordLocalStorageForTest(fixture.root.getChildFile("takes"));
+        const auto saved = recordMasterTake(fixture, true, {}, block * 4, 0.2f, -0.1f,
+            "master corrupt source take");
+        const auto source = masterTakeSource(saved);
+        loadCheck(source.stems.size() == 2, "master corrupt source stems");
+        const auto output = fixture.root.getChildFile("master-overlap");
+        loadCheck(source.master.replaceWithText("truncated-master-source"),
+            "master corrupt source fixture");
+        auto refused = exportMasterTake(fixture, output);
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase(
+            "saved RECORD MASTER master is unavailable"), "master export refuses corrupt source");
+        loadCheck(noMasterFiles(output), "master corrupt source writes no files");
+        // Restore the source bytes and prove overlap refusal as well.
+        const auto restored = [&] {
+            aion::WavData decoded;
+            std::vector<float> left(static_cast<std::size_t>(source.frames), 0.2f);
+            std::vector<float> right(static_cast<std::size_t>(source.frames), -0.1f);
+            return aion::encodeWav(left, right, 48000.0, 2, aion::WavEncoding::float32);
+        }();
+        writeFile(source.master, restored);
+        const auto overlapProject = source.master.getParentDirectory().getChildFile("master.rpp");
+        refused = exportMasterTake(fixture, overlapProject);
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("overlaps"),
+            "master export refuses destination overlapping saved take media");
+        loadCheck(!overlapProject.existsAsFile()
+            && source.master.existsAsFile(), "master overlap refusal preserves saved take");
+    }
+}
 } // namespace
 
 int reaperExportProcessorTests(int block) {
@@ -1465,6 +2375,12 @@ int reaperExportProcessorTests(int block) {
     reaperPerformanceChooserTests(block);
     reaperPerformanceFailureTests(block);
     reaperPerformanceStaleTests(block);
+    reaperMasterFormatterTests();
+    reaperMasterExportTests(block);
+    reaperMasterFailureTests(block);
+    reaperMasterActiveWriteCancelTests(block);
+    reaperMasterChooserTests(block);
+    reaperMasterCategoryAndSourceTests(block);
 
     std::cout << "PASS REAPER export " << block
               << ": single-loop exact project text at 60/240 BPM and 44.1/48 kHz, "
@@ -1477,7 +2393,11 @@ int reaperExportProcessorTests(int block) {
               << "relative media and exact bytes, per-track volume/pan/mute/solo mixer "
               << "state with stale mixer completion refusal, empty-slot skipping, stale "
               << "set/name completion refusal with temporary cleanup, native performance "
-              << ".rpp chooser success/cancel/replacement/failure with exact media, and "
-              << "unchanged session identity\n";
+              << ".rpp chooser success/cancel/replacement/failure with exact media, "
+              << "completed master-take/stem .rpp exact text/stereo float32 media/order, "
+              << "overwrite conflict/rollback and injected failure cleanup, master active-"
+              << "write cancellation/editor-close plain+overwrite rollback, master chooser "
+              << "cancel/editor-close/stale replacement and stale generation, input/loop/"
+              << "drone/sampler stems and direct-take source, and unchanged session identity\n";
     return 0;
 }

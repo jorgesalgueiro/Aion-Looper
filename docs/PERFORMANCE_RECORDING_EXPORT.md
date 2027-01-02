@@ -907,3 +907,49 @@ and physical-device checks are not established by software regressions.
   UI regressions cover the no-picker request shape, save-busy/export control
   state and bounded detail. Heavy Windows/Linux 64/128 builds, real desktop UI
   smoke and independent review are pending main coordinator integration.
+
+## REAPER completed master-take and stem export — candidate 2 January 2027
+
+- Added the shared native/CLI `reaperExportMaster` / `reaper export-master`
+  operation for the latest completed saved RECORD MASTER take (direct completed
+  output or the recoverable local take) and its saved EXP INPUT / EXP ALL stem
+  set. It reuses the exact finalized stereo float32 WAV PCM bit-for-bit from the
+  saved take/stem files and validates each canonical RIFF/WAVE header, stereo
+  layout, sample rate, fact/data frame count and exact file size before writing.
+  It does not re-render session audio, resample, normalize/master, synthesize
+  missing stems or alter existing DSP/state/schema/UI paths.
+- Writes a deterministic `.rpp` plus relative media beside it. The directory form
+  uses `master-performance.rpp`; explicit `.rpp` paths use their base for
+  `<base>.wav` (performed master) and the existing saved-stem names
+  `<base>.input0-dry/wet.wav`, `<base>.loop<id>-dry/wet.wav`,
+  `<base>.drone<id>-dry/wet.wav` and `<base>.sampler<id>-dry/wet.wav` in stable
+  snapshot order. Each track/item references its relative media file with
+  `POSITION 0`, `SOFFS 0`, `LOOP 0` and the take's exact `LENGTH`; project
+  `SAMPLERATE` is the saved take capture rate and `TEMPO` is the current session
+  tempo. Tests at 64/128 verify exact RPP structure/text, relative paths, exact
+  decoded frame counts, sample rate, stereo channel layout, exact byte identity
+  with saved take/stem PCM and sample-0 alignment for master, input, loop, drone
+  and sampler stems.
+- Transactional off-audio message-worker export: destination admittances refuse
+  missing/active/invalid takes, overlapping source/destination paths, project or
+  media conflicts without `--overwrite`, and other in-flight master/export/load/
+  project transactions. Bounded 64 KiB chunk copies write temp siblings with
+  flush/size checks, then publish media before the project; explicit overwrite
+  stages backups and rolls the complete set back on failure. Injected media/
+  project write, destination race and project publish failures roll back
+  publication and remove temporaries (restoring previous overwritten files).
+  Cleanup after a published failure is best-effort: it reports an explicit
+  recovery error and may leave surviving published media files where removal is
+  blocked (for example read-only media on Windows), while the project file is
+  not published and later media are still removed. Cancellation, stale/replaced
+  chooser callbacks, stale generation and editor close retire the chooser or
+  cancel the writing master copy, rolling back staged destinations and removing
+  temporaries (including an overwrite cancelled after backups were staged,
+  which restores the previous set); the existing loop REAPER paths are unchanged.
+  The audio callback is untouched: zero allocation/free, locks or disk work.
+- Honest limits: the saved "master" is the performed unmastered mix (no
+  normalization, limiting, loudness target or `.trk` replay); hosted instrument
+  tracks still have no separate stem identity; live REAPER host integration,
+  MIDI clock, DAW project loading/playback and external validation are not
+  implied. This candidate awaits deterministic Windows/Linux 64/128 validation
+  and independent audio/state/concurrency audit.

@@ -192,6 +192,82 @@ inline bool buildProject(const SingleLoopProject& project, std::string& text, st
     text += ">\n";
     return true;
 }
+// Completed master-take formatter. Every supplied track is a linear stereo
+// recording sharing one exact frame range: the performed master mix and its
+// aligned EXP INPUT / EXP ALL stems. Each item starts at sample 0 (POSITION 0,
+// SOFFS 0, LOOP 0) with the exact media length. Media paths are relative file
+// names beside the .rpp. All tracks are validated before text is emitted.
+struct MasterPerformanceTrack {
+    std::string trackName;
+    std::uint64_t lengthFrames = 0;
+    std::string mediaFilename;
+};
+struct MasterPerformanceProject {
+    double bpm = 120.0;
+    double sampleRate = 48000.0;
+    std::vector<MasterPerformanceTrack> tracks;
+};
+inline bool buildMasterPerformanceProject(const MasterPerformanceProject& project,
+                                          std::string& text, std::string& error) {
+    if (!finitePositive(project.bpm)) { error = "session tempo is unavailable"; return false; }
+    if (!finitePositive(project.sampleRate)) { error = "take sample rate is unavailable"; return false; }
+    if (project.tracks.empty()) { error = "saved RECORD MASTER take has no audio"; return false; }
+    struct Formatted { std::string name, file, length; };
+    std::vector<Formatted> formatted;
+    formatted.reserve(project.tracks.size());
+    std::vector<std::string> rawFiles;
+    rawFiles.reserve(project.tracks.size());
+    for (std::size_t index = 0; index < project.tracks.size(); ++index) {
+        const auto& track = project.tracks[index];
+        if (!track.lengthFrames) {
+            error = "master take track " + std::to_string(index + 1) + " has no audio";
+            return false;
+        }
+        if (!safeMediaFilename(track.mediaFilename)) {
+            error = "master take track " + std::to_string(index + 1)
+                + " media filename is not a safe relative file name";
+            return false;
+        }
+        for (const auto& earlier : rawFiles) {
+            if (earlier == track.mediaFilename) {
+                error = "master take track " + std::to_string(index + 1)
+                    + " media filename is duplicated";
+                return false;
+            }
+        }
+        Formatted entry;
+        if (!quoteToken(track.trackName, entry.name, error)) return false;
+        if (!quoteToken(track.mediaFilename, entry.file, error)) return false;
+        entry.length = secondsText(track.lengthFrames, project.sampleRate);
+        if (entry.length.empty()) {
+            error = "master take track " + std::to_string(index + 1) + " timing is invalid";
+            return false;
+        }
+        rawFiles.push_back(track.mediaFilename);
+        formatted.push_back(std::move(entry));
+    }
+    text.clear();
+    text += "<REAPER_PROJECT 0.1 \"7.0\" 0\n";
+    text += "  TEMPO " + decimalText(project.bpm, 6) + " 4 4 0\n";
+    text += "  SAMPLERATE " + decimalText(project.sampleRate, 3) + " 0 0\n";
+    for (const auto& track : formatted) {
+        text += "  <TRACK\n";
+        text += "    NAME " + track.name + "\n";
+        text += "    <ITEM\n";
+        text += "      POSITION 0\n";
+        text += "      LENGTH " + track.length + "\n";
+        text += "      LOOP 0\n";
+        text += "      NAME " + track.name + "\n";
+        text += "      SOFFS 0\n";
+        text += "      <SOURCE WAVE\n";
+        text += "        FILE " + track.file + "\n";
+        text += "      >\n";
+        text += "    >\n";
+        text += "  >\n";
+    }
+    text += ">\n";
+    return true;
+}
 // Complete-performance formatter. It emits one TRACK/ITEM per supplied loop in
 // vector order (the processor supplies slot order) with media paths relative to
 // the .rpp file. Every track is validated before the first byte is emitted, so a

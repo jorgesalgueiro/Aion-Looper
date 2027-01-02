@@ -467,6 +467,54 @@ newline handling as the single-loop form. Inspect `status` for
 `reaperExportState`/`reaperExportStatus` and `media` for the media path list if
 the CLI reports an unconfirmed outcome.
 
+### REAPER completed master-take and stem export
+
+```sh
+python tools/aion.py reaper export-master --output "C:/Exports"
+python tools/aion.py reaper export-master --output "C:/Exports/Set.rpp"
+python tools/aion.py reaper export-master --output "C:/Exports/Set.rpp" --overwrite
+```
+
+This is the offline REAPER project export for the latest completed saved
+`RECORD MASTER` take, not a render of the current session. It reuses the exact
+finalized saved take and stem WAV PCM (no DSP, re-render, resampling, mastering
+or normalization): the performed unmastered master mix plus the complete aligned
+EXP INPUT and EXP ALL stem set that were saved with that take (InputId 0 DRY/WET,
+loop track DRY/WET pairs, drone DRY/WET pairs and sampler DRY/WET pairs in their
+stable snapshot order). All media are the existing canonical format-3 stereo
+32-bit IEEE float WAVs with the take's exact frame count and capture sample rate,
+copied through bounded message-worker temporaries; the take and stems on disk
+are never modified. It does not synthesize missing stems, add hosted instrument
+tracks, apply mastering, write `.trk` replay data or create a live REAPER host or
+MIDI-clock integration. External REAPER/DAW loading and playback validation are
+separate host work and are not implied by this command.
+
+The directory form writes `master-performance.rpp`; an explicit `.rpp` path names
+the project and all media stay beside it with that project base. Media names are
+derived deterministically: `<base>.wav` for the performed master and the existing
+saved-stem naming `<base>.input0-dry.wav`, `<base>.input0-wet.wav`,
+`<base>.loop<id>-dry.wav`, `<base>.loop<id>-wet.wav`,
+`<base>.drone<id>-dry.wav`, `<base>.drone<id>-wet.wav`,
+`<base>.sampler<id>-dry.wav`, `<base>.sampler<id>-wet.wav`. The deterministic
+`.rpp` has one track/item per file in stable order (Master, Input 0 DRY/WET, loop
+pairs, drone pairs, sampler pairs), each with relative `FILE` path, `POSITION 0`,
+`SOFFS 0`, `LOOP 0` and `LENGTH` equal to the take's exact frame duration, with
+the project `SAMPLERATE` set to the saved take capture rate and `TEMPO` from the
+current session. Existing project or media destinations are refused unless
+`--overwrite` explicitly authorizes replacing the complete set; overwrite stages
+backups and rolls back on failure. Missing, in-progress or invalid saved take
+files are refused; canceled/stale choosers, editor close and injected
+write/publish failures roll back publication and remove temporaries, while
+cancelling an active write (including an overwrite after backups are staged)
+restores any previous set. Cleanup after publication is best-effort: a cleanup
+failure returns an explicit recovery error for manual cleanup and may leave
+surviving published media files (for example read-only media on Windows), while
+the project file is not published and later media are still removed. Inspect
+`status` output (`reaperExportState`,
+`reaperExportStatus`, `project`, and the `media` list) if the CLI reports an
+unconfirmed outcome. This export does not change visible UI, saved-state schemas
+or existing loop/single-loop REAPER exports.
+
 ### RECORD MASTER (first delivery)
 
 ```sh

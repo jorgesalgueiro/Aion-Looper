@@ -182,6 +182,80 @@ class ReaperExportCliTests(unittest.TestCase):
                 API.main(['reaper', 'export-performance', '--output', 'relative'])
             invoke.assert_not_called()
 
+    def test_master_request_and_saved_terminal(self):
+        output = self.output
+        project = str(output / 'master-performance.rpp')
+        media = [str(output / 'master-performance.wav'),
+                 str(output / 'master-performance.input0-dry.wav'),
+                 str(output / 'master-performance.input0-wet.wav')]
+        result, requests = self.run_main(
+            ['reaper', 'export-master', '--output', str(output)],
+            [
+                {'ok': True, 'generation': 9},
+                {'ok': True, 'queued': True, 'requestId': 6},
+                {'ok': True, 'generation': 9, 'reaperExportRequest': 6,
+                 'reaperExportBusy': False, 'reaperExportState': 'saved',
+                 'reaperExportStatus': 'REAPER master performance project saved: master-performance.rpp',
+                 'reaperExportProjectPath': project,
+                 'reaperExportMediaPaths': media},
+            ])
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['exported'])
+        self.assertFalse(result['queued'])
+        self.assertEqual(result['project'], project)
+        self.assertEqual(result['media'], media)
+        self.assertEqual(requests[0], {'operation': 'snapshot'})
+        self.assertEqual(requests[1]['operation'], 'reaperExportMaster')
+        self.assertNotIn('track', requests[1])
+        self.assertEqual(requests[1]['output'], str(output))
+        self.assertEqual(requests[1]['overwrite'], False)
+        self.assertEqual(requests[1]['generation'], 9)
+        self.assertGreater(requests[1]['expiresAt'], 0)
+        self.assertEqual(requests[2], {'operation': 'snapshot'})
+
+    def test_master_explicit_rpp_and_overwrite(self):
+        output = self.output / 'Custom Stems.rpp'
+        result, requests = self.run_main(
+            ['reaper', 'export-master', '--output', str(output), '--overwrite'],
+            [
+                {'ok': True, 'generation': 12},
+                {'ok': True, 'queued': True, 'requestId': 7},
+                {'ok': True, 'generation': 12, 'reaperExportRequest': 7,
+                 'reaperExportBusy': False, 'reaperExportState': 'saved',
+                 'reaperExportStatus': 'saved',
+                 'reaperExportProjectPath': str(output),
+                 'reaperExportMediaPaths': [str(self.output / 'Custom Stems.wav')]},
+            ])
+        self.assertTrue(result['exported'])
+        self.assertEqual(requests[1]['operation'], 'reaperExportMaster')
+        self.assertEqual(requests[1]['output'], str(output))
+        self.assertEqual(requests[1]['overwrite'], True)
+        self.assertEqual(requests[1]['generation'], 12)
+
+    def test_master_failed_terminal_is_not_exported(self):
+        result, requests = self.run_main(
+            ['reaper', 'export-master', '--output', str(self.output)],
+            [
+                {'ok': True, 'generation': 4},
+                {'ok': True, 'queued': True, 'requestId': 3},
+                {'ok': True, 'generation': 4, 'reaperExportRequest': 3,
+                 'reaperExportBusy': False, 'reaperExportState': 'failed',
+                 'reaperExportStatus': 'REAPER export refused: no completed saved RECORD MASTER take is available'},
+            ])
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['exported'])
+        self.assertIn('no completed saved RECORD MASTER', result['error'])
+        self.assertEqual(requests[1]['operation'], 'reaperExportMaster')
+
+    def test_master_relative_output_is_rejected_before_any_request(self):
+        with mock.patch.object(API, 'default_root', return_value=Path('C:/fixture-root')), \
+             mock.patch.object(API, 'instances',
+                               return_value=[(Path('C:/endpoint'), {'instance': 'x'})]), \
+             mock.patch.object(API, 'invoke') as invoke:
+            with self.assertRaises(ValueError):
+                API.main(['reaper', 'export-master', '--output', 'relative'])
+            invoke.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

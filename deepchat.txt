@@ -1,9 +1,9 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Standalone REAPER project export for a completed performance
-ACTIVE ASSIGNMENT: Add a bounded, offline REAPER .RPP project export from the existing standalone session/master performance data: write aligned stereo WAV media for the performed master mix and the saved EXP INPUT/MASTER/ALL stem set, emit a deterministic .RPP that references those exact files at sample 0, and expose it through the existing shared native/CLI export command layer. Reuse existing decoded/saved take and stem PCM, stable IDs and transactional export patterns; do not change DSP, state schemas, visible UI or add live DAW/CLAP integration.
+FEATURE IDENTITY: REAPER completed master-take overwrite can silently leave staged .aion-backup-* files when a replaced destination is read-only on Windows
+ACTIVE ASSIGNMENT: Fix master-take overwrite final backup cleanup so read-only staged backups are removed or a remaining cleanup failure is reported explicitly instead of an unqualified saved outcome, with focused 64/128 Windows and POSIX tests.
 ACCEPTANCE CHECKLIST:
-- Deterministic 64/128 tests verify exported .RPP structure, media URLs/paths, exact frame counts, sample rate, channel layout and sample-0 item alignment for master and stems.
-- Export is transactional off-audio: bounded temp-file write/flush/replace, explicit overwrite conflict handling, cancellation/stale-picker/editor-close cleanup and no partial project/media publication on failure.
-- Zero callback allocation/free/locks or audio-thread disk work; existing master recording, stem, loop/sampler/drone and project-open behavior remain unchanged.
-- CLI and docs cover the new export operation and honestly state that live REAPER host integration, MIDI clock and external DAW validation are not implied.
-- Focused Windows/Linux 64/128 checks pass and a fresh independent audio/state/concurrency audit approves before guarded commit and push of only the task files.
+- Replacing read-only pre-existing project/media destinations publishes the exact complete set and leaves no temp or .aion-backup files on Windows
+- POSIX overwrite success remains clean with exact project/media bytes and no leftover backups
+- If backup deletion still fails after publication the outcome reports an explicit cleanup recovery status while the published project and media remain complete and exact
+- Retain 64/128 plain and overwrite success, conflict, injected failure and cleanup, active-write cancel and editor-close rollback, source validation and zero-callback-allocation checks
+- Independent fresh audio, state and concurrency review followed by guarded commit and push only after deterministic checks pass

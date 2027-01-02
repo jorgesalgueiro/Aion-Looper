@@ -1138,7 +1138,7 @@ def main(argv=None):
     export.add_argument('--format', choices=('pcm16', 'float32'), default='pcm16',
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     reaper = commands.add_parser('reaper',
-        help='Export committed stopped loops as a minimal REAPER .rpp plus relative WAV media')
+        help='Export committed stopped loops or the completed RECORD MASTER take and its stems as a REAPER .rpp plus relative WAV media')
     reaper_commands = reaper.add_subparsers(dest='reaper_action', required=True)
     reaper_export = reaper_commands.add_parser('export', help='Write one .rpp and one media WAV')
     reaper_export.add_argument('track', type=track)
@@ -1148,6 +1148,12 @@ def main(argv=None):
         help='Write one .rpp with every committed stopped loop and its own media WAV')
     reaper_export_performance.add_argument('--output', required=True,
         help='Absolute existing directory, or an explicit absolute .rpp path')
+    reaper_export_master = reaper_commands.add_parser('export-master',
+        help='Write one .rpp plus aligned float32 stereo WAV media for the completed RECORD MASTER take and its EXP INPUT/ALL stems')
+    reaper_export_master.add_argument('--output', required=True,
+        help='Absolute existing directory, or an explicit absolute .rpp path')
+    reaper_export_master.add_argument('--overwrite', action='store_true',
+        help='Allow transactional replacement of an existing project and its derived media files')
     master = commands.add_parser('master', help='Explicit performed-master and input 0/loop/drone/sampler DRY/WET stem recording (unmastered float32 WAVs)')
     master_commands = master.add_subparsers(dest='master_action', required=True)
     master_record = master_commands.add_parser('record', help='Start recording the performed input+loop+drone+sampler mix plus input 0, loop, drone and sampler DRY/WET stems')
@@ -1942,6 +1948,11 @@ def main(argv=None):
             request = {'operation': 'reaperExport', 'track': args.track,
                        'output': str(path), 'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
+        elif args.reaper_action == 'export-master':
+            request = {'operation': 'reaperExportMaster',
+                       'output': str(path), 'generation': status['generation'],
+                       'overwrite': bool(args.overwrite),
+                       'expiresAt': int(time.time() * 1000) + 4000}
         else:
             request = {'operation': 'reaperExportPerformance',
                        'output': str(path), 'generation': status['generation'],
@@ -2266,10 +2277,11 @@ def main(argv=None):
                     error='Master recording did not become observable; inspect status before retrying')
     if args.command == 'reaper' and reply.get('ok') and reply.get('queued'):
         wanted = reply.get('requestId')
-        performance = args.reaper_action == 'export-performance'
-        # A complete performance encodes and publishes every loop sequentially;
-        # budget for a full twenty-loop session instead of the single-loop window.
-        deadline = time.monotonic() + (300 if performance else 30)
+        multi_media = args.reaper_action in ('export-performance', 'export-master')
+        # A complete performance encodes and publishes every loop sequentially,
+        # and a completed master take copies every aligned stem; budget for the
+        # full multi-file set instead of the single-loop window.
+        deadline = time.monotonic() + (300 if multi_media else 30)
         while time.monotonic() < deadline:
             observed = invoke(endpoint, {'operation': 'snapshot'})
             if not observed.get('ok'):
@@ -2283,7 +2295,7 @@ def main(argv=None):
             if observed.get('reaperExportRequest') == wanted and not observed.get('reaperExportBusy'):
                 state = str(observed.get('reaperExportState', ''))
                 if state == 'saved':
-                    media = (observed.get('reaperExportMediaPaths') or []) if performance \
+                    media = (observed.get('reaperExportMediaPaths') or []) if multi_media \
                         else observed.get('reaperExportMediaPath', '')
                     return dict(reply, queued=False, exported=True, state=state,
                                 status=observed.get('reaperExportStatus', ''),

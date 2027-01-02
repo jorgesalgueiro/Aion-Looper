@@ -1793,6 +1793,66 @@ bool activeSamplerForMasterStem(bool playing,bool hasCommittedClip){
     // excluded; an armed start is the native sampler's immediate play intent.
     return playing&&hasCommittedClip;
 }
+std::uint32_t reaperReadLe32(const std::uint8_t* bytes){
+    return static_cast<std::uint32_t>(bytes[0])
+        |(static_cast<std::uint32_t>(bytes[1])<<8)
+        |(static_cast<std::uint32_t>(bytes[2])<<16)
+        |(static_cast<std::uint32_t>(bytes[3])<<24);
+}
+bool reaperTagEquals(const std::uint8_t* bytes,const char* tag){
+    return bytes[0]==static_cast<std::uint8_t>(tag[0])
+        &&bytes[1]==static_cast<std::uint8_t>(tag[1])
+        &&bytes[2]==static_cast<std::uint8_t>(tag[2])
+        &&bytes[3]==static_cast<std::uint8_t>(tag[3]);
+}
+// Validate the canonical format-3 stereo float32 WAV emitted by the master
+// recorder before it is reused as a REAPER media file. This reads the fixed
+// header only; the bounded worker copies the saved PCM unchanged afterwards.
+bool validateReaperMasterSource(const juce::File& file,double expectedRate,
+        std::uint64_t expectedFrames,juce::String& reason){
+    if(file==juce::File{}||!file.existsAsFile()){reason="file is missing";return false;}
+    if(!(expectedRate>0)||!std::isfinite(expectedRate)
+        ||expectedRate>static_cast<double>(std::numeric_limits<std::uint32_t>::max())){
+        reason="captured sample rate is invalid";return false;
+    }
+    const auto rate=static_cast<std::uint32_t>(expectedRate);
+    if(static_cast<double>(rate)!=expectedRate){reason="captured sample rate is invalid";return false;}
+    if(!expectedFrames||expectedFrames>aion::wavFloat32MaxFrames){
+        reason="captured frame count is invalid";return false;
+    }
+    const auto dataBytes=expectedFrames*8u;
+    if(dataBytes>std::numeric_limits<std::uint32_t>::max()
+        ||static_cast<std::uint64_t>(rate)*8u>std::numeric_limits<std::uint32_t>::max()){
+        reason="captured WAV header is unrepresentable";return false;
+    }
+    const std::uint64_t expectedSize=56u+dataBytes;
+    const auto size=file.getSize();
+    if(size<0||static_cast<std::uint64_t>(size)!=expectedSize){
+        reason="file size does not match the saved frame count";return false;
+    }
+    std::uint8_t header[56]{};
+    {
+        juce::FileInputStream input(file);
+        if(!input.openedOk()){reason="file cannot be opened";return false;}
+        if(input.read(header,sizeof header)!=static_cast<int>(sizeof header)){
+            reason="file header is truncated";return false;
+        }
+    }
+    const auto riffSize=48u+static_cast<std::uint32_t>(dataBytes);
+    if(!reaperTagEquals(header,"RIFF")||reaperReadLe32(header+4)!=riffSize
+        ||!reaperTagEquals(header+8,"WAVE")
+        ||!reaperTagEquals(header+12,"fmt ")||reaperReadLe32(header+16)!=16u
+        ||header[20]!=3||header[21]!=0||header[22]!=2||header[23]!=0
+        ||reaperReadLe32(header+24)!=rate||reaperReadLe32(header+28)!=rate*8u
+        ||header[32]!=8||header[33]!=0||header[34]!=32||header[35]!=0
+        ||!reaperTagEquals(header+36,"fact")||reaperReadLe32(header+40)!=4u
+        ||reaperReadLe32(header+44)!=static_cast<std::uint32_t>(expectedFrames)
+        ||!reaperTagEquals(header+48,"data")
+        ||reaperReadLe32(header+52)!=static_cast<std::uint32_t>(dataBytes)){
+        reason="file is not the expected canonical stereo float32 WAV";return false;
+    }
+    return true;
+}
 } // namespace
 const char* AionProcessor::hostedInstrumentRecaptureStateName(HostedInstrumentRecaptureState state) noexcept {
     switch(state){
@@ -2380,9 +2440,13 @@ AionProcessor::~AionProcessor(){
     masterRecordChooser.reset();masterRecordLifetime.reset();
     if(droneExportCancel)droneExportCancel->store(true,std::memory_order_release);
     droneExportWriter.removeAllJobs(true,-1);droneExportCancel.reset();droneExportJob.reset();
-    midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
+    midiDeviceChanges.reset();stopTimer();exportLifetime.reset();
+    if(reaperExportMode==ReaperExportMode::masterPerformance&&reaperExportWrite)
+        reaperExportWrite->cancel.store(true,std::memory_order_release);
+    exportWriter.removeAllJobs(true,-1);exportChooser.reset();
     cancelReaperExportChooser();
     reaperExportChooser.reset();reaperExportLifetime.reset();reaperExportChooserOpen=false;
+    clearReaperMasterState();
     cancelLoadChooser();
     loadWorkerCancel.store(true,std::memory_order_release);
     joinLoadWorker();
@@ -2642,14 +2706,21 @@ void AionProcessor::cancelExport(){
 }
 void AionProcessor::cancelReaperExportChooser(){
     // Only an unchosen destination is cancellable here. A preparing/writing
-    // performance owns pinned immutable media and must finish or fail as a unit.
-    if(!reaperExportChooserOpen)return;
-    ++reaperExportChooserToken;
-    reaperExportChooserOpen=false;
-    reaperExportChooser.reset();
-    reaperExportBusy=false;
-    reaperExportState="cancelled";
-    reaperExportStatus="REAPER export cancelled";
+    // loop performance owns pinned immutable media and must finish or fail as a
+    // unit. A writing master/stem copy is cancellable between bounded chunks;
+    // its worker rolls back staged destinations and removes temporaries.
+    if(reaperExportChooserOpen){
+        ++reaperExportChooserToken;
+        reaperExportChooserOpen=false;
+        reaperExportChooser.reset();
+        reaperExportBusy=false;
+        reaperExportState="cancelled";
+        reaperExportStatus="REAPER export cancelled";
+        return;
+    }
+    if(reaperExportMode==ReaperExportMode::masterPerformance&&reaperExportBusy
+        &&reaperExportState=="writing"&&reaperExportWrite)
+        reaperExportWrite->cancel.store(true,std::memory_order_release);
 }
 void AionProcessor::cancelMasterRecordChooser(){
     if(masterRecordState!=MasterRecordState::choosing)return;
@@ -4007,6 +4078,8 @@ bool AionProcessor::beginReaperPerformanceChooser(const juce::var& generation,
         return false;
     const auto token=++reaperExportChooserToken;
     reaperExportChooserGeneration=selectedGeneration;
+    reaperExportChooserMode=ReaperExportMode::performance;
+    reaperExportChooserOverwrite=false;
     reaperExportChooserOpen=true;
     reaperExportBusy=true;
     reaperExportState="choosing";
@@ -4040,7 +4113,9 @@ bool AionProcessor::launchReaperPerformanceChooser(std::uint64_t token,
             return true;
         }
         reaperExportChooser=std::make_unique<juce::FileChooser>(
-            "Export REAPER performance project",
+            reaperExportChooserMode==ReaperExportMode::masterPerformance
+                ?"Export REAPER master performance project and stems"
+                :"Export REAPER performance project",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                 .getChildFile(suggestedName),
             "*.rpp");
@@ -4078,7 +4153,11 @@ void AionProcessor::completeReaperPerformanceChooser(std::uint64_t token,
     juce::String error;
     auto* data=new juce::DynamicObject();
     juce::var result(data); // Owns the temporary receipt; never published.
-    if(!admitReaperPerformanceExport(destination,reaperExportChooserGeneration,error,*data)){
+    const bool admitted=reaperExportChooserMode==ReaperExportMode::masterPerformance
+        ?admitReaperMasterExport(destination,reaperExportChooserGeneration,
+            reaperExportChooserOverwrite,error,*data)
+        :admitReaperPerformanceExport(destination,reaperExportChooserGeneration,error,*data);
+    if(!admitted){
         reaperExportState="failed";
         reaperExportStatus=error.isNotEmpty()?error:juce::String("REAPER export failed");
         reaperExportBusy=false;
@@ -4153,6 +4232,7 @@ bool AionProcessor::admitReaperPerformanceExport(const juce::File& requested,
     }
     reaperExportMode=ReaperExportMode::performance;
     clearReaperPerformanceState();
+    clearReaperMasterState();
     reaperPerformanceProjectText=std::move(text);
     reaperExportBpm=bpm;reaperExportRate=rate;
     reaperExportGeneration=generation;
@@ -4267,9 +4347,595 @@ void AionProcessor::serviceLoadNaming(){
     reconcileLoopNamesLocked();
     serviceLoadNameLocked();
 }
+bool AionProcessor::collectReaperMasterTake(std::vector<ReaperMasterSourceOutput>& outputs,
+        double& rate,std::uint64_t& frames,juce::String& error){
+    outputs.clear();rate=0;frames=0;
+    const auto append=[&](bool loopStem,bool droneStem,bool samplerStem,bool dryTap,
+            unsigned trackId,const juce::File& target,const juce::String& path){
+        ReaperMasterSourceOutput out;
+        out.source=target!=juce::File{}?target:juce::File(path);
+        out.loopStem=loopStem;out.droneStem=droneStem;out.samplerStem=samplerStem;
+        out.dryTap=dryTap;out.trackId=trackId;
+        outputs.push_back(out);
+    };
+    const bool directTake=masterRecordState==MasterRecordState::saved&&!masterRecordLocalTake
+        &&!masterRecordOutputs.empty()&&masterRecordOutputs[masterOutput].path.isNotEmpty();
+    if(directTake){
+        frames=masterRecordFrames;rate=masterRecordCaptureRate;
+        for(const auto& output:masterRecordOutputs)
+            append(output.loopStem,output.droneStem,output.samplerStem,output.dryTap,
+                output.trackId,output.target,output.path);
+    }else if(masterRecordCompletedLocalTake.valid){
+        const auto& saved=masterRecordCompletedLocalTake;
+        frames=saved.frames;rate=saved.captureRate;
+        for(const auto& output:saved.outputs)
+            append(output.loopStem,output.droneStem,output.samplerStem,output.dryTap,
+                output.trackId,output.target,output.path);
+    }else if(masterRecordState==MasterRecordState::saved&&!masterRecordOutputs.empty()
+        &&masterRecordOutputs[masterOutput].path.isNotEmpty()){
+        frames=masterRecordFrames;rate=masterRecordCaptureRate;
+        for(const auto& output:masterRecordOutputs)
+            append(output.loopStem,output.droneStem,output.samplerStem,output.dryTap,
+                output.trackId,output.target,output.path);
+    }else{
+        error="REAPER export refused: no completed saved RECORD MASTER take is available";
+        return false;
+    }
+    if(frames==0||!(rate>0)||!std::isfinite(rate)){
+        error="REAPER export refused: saved RECORD MASTER take has no valid audio range";
+        return false;
+    }
+    if(outputs.size()<3){
+        error="REAPER export refused: saved RECORD MASTER input stem set is incomplete";
+        return false;
+    }
+    for(std::size_t i=0;i<outputs.size();++i){
+        juce::String reason;
+        if(!validateReaperMasterSource(outputs[i].source,rate,frames,reason)){
+            error=juce::String("REAPER export refused: saved RECORD MASTER ")
+                +(i==0?"master":(outputs[i].loopStem?"loop stem":(outputs[i].droneStem?"drone stem":
+                    (outputs[i].samplerStem?"sampler stem":"input stem"))))
+                +" is unavailable ("+reason+")";
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+bool AionProcessor::reaperMasterPreflight(std::uint32_t generation,double& bpm,double& rate,
+        std::uint64_t& frames,std::vector<ReaperMasterSourceOutput>& outputs,
+        juce::String& error){
+    const auto fail=[&](const char* why){error=why;return false;};
+    if(reaperExportBusy||reaperExportChooserOpen)
+        return fail("A REAPER export is already in progress");
+    if(exportBusy)return fail("A WAV export is already in progress");
+    if(projectSaveAvailable(projectSaveState)||projectInspectAvailable(projectInspectState)
+        ||projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing)
+        return fail("A project transaction is in progress; wait and retry");
+    if(loadBusy||loadWorkerState.load(std::memory_order_acquire)!=0)
+        return fail("A WAV load is in progress; wait and retry");
+    if(masterRecordSaving||masterRecordState==MasterRecordState::choosing
+        ||masterRecordState==MasterRecordState::starting
+        ||masterRecordState==MasterRecordState::recording
+        ||masterRecordState==MasterRecordState::stopping)
+        return fail("REAPER export unavailable: a RECORD MASTER take or save is in progress");
+    if(!generation||generation!=engine.generation())
+        return fail("Audio generation changed");
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        aion::EngineView view{};
+        for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+        if(latest.generation!=engine.generation()||!engine.generation())
+            return fail("REAPER export unavailable: audio snapshot is not ready");
+        bpm=latest.sync.settings.bpm;
+    }
+    if(!std::isfinite(bpm)||bpm<=0)
+        return fail("REAPER export unavailable: session tempo is invalid");
+    if(!collectReaperMasterTake(outputs,rate,frames,error))return false;
+    // Recheck the exact generation after collecting the message-owned take.
+    if(!generation||generation!=engine.generation())
+        return fail("Audio generation changed");
+    error.clear();
+    return true;
+}
+bool AionProcessor::beginReaperMasterChooser(const juce::var& generation,bool overwrite,
+        juce::String& error,juce::DynamicObject& result){
+    if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation())){
+        error="Audio generation changed";return false;
+    }
+    const auto selectedGeneration=static_cast<std::uint32_t>(static_cast<int>(generation));
+    double bpm=0,rate=0;std::uint64_t frames=0;
+    std::vector<ReaperMasterSourceOutput> outputs;
+    if(!reaperMasterPreflight(selectedGeneration,bpm,rate,frames,outputs,error))
+        return false;
+    const auto token=++reaperExportChooserToken;
+    reaperExportChooserGeneration=selectedGeneration;
+    reaperExportChooserMode=ReaperExportMode::masterPerformance;
+    reaperExportChooserOverwrite=overwrite;
+    reaperExportChooserOpen=true;
+    reaperExportBusy=true;
+    reaperExportState="choosing";
+    reaperExportStatus="Choose a REAPER project destination";
+    reaperExportProjectPath={};reaperExportMediaPath={};reaperExportMediaPaths.clear();
+    startTimer(25);
+    if(!launchReaperPerformanceChooser(token,"master-performance.rpp",error)){
+        cancelReaperExportChooser();
+        reaperExportState="failed";reaperExportStatus=error;
+        return false;
+    }
+    if(reaperExportChooserOpen){
+        result.setProperty("choosing",true);
+        result.setProperty("state","choosing");
+        result.setProperty("status",reaperExportStatus);
+    }else{
+        result.setProperty("state",reaperExportState);
+        result.setProperty("status",reaperExportStatus);
+    }
+    return true;
+}
+void AionProcessor::clearReaperMasterState(){
+    for(auto& track:reaperMasterTracks)
+        if(track.temp!=juce::File{})track.temp.deleteFile();
+    reaperMasterTracks.clear();
+    reaperMasterOverwrite=false;
+    reaperMasterProjectText.clear();
+    reaperMasterFailureInjection=0;
+    reaperMasterSampleRate=0;
+    reaperMasterFrames=0;
+}
+bool AionProcessor::admitReaperMasterExport(const juce::File& requested,
+        std::uint32_t generation,bool overwrite,juce::String& error,
+        juce::DynamicObject& result){
+    double bpm=0,rate=0;std::uint64_t frames=0;
+    std::vector<ReaperMasterSourceOutput> outputs;
+    if(!reaperMasterPreflight(generation,bpm,rate,frames,outputs,error))return false;
+    juce::File projectFile;
+    if(requested.isDirectory()){
+        projectFile=requested.getChildFile("master-performance.rpp");
+    }else if(requested.getFileExtension().equalsIgnoreCase(".rpp")
+        &&requested.getParentDirectory().isDirectory()){
+        projectFile=requested;
+    }else{
+        error="REAPER output must be an existing directory or a .rpp path in an existing directory";
+        return false;
+    }
+    if(projectFile.getFileName().isEmpty()
+        ||!juce::File::isAbsolutePath(projectFile.getFullPathName())){
+        error="REAPER output .rpp path has no file name";return false;
+    }
+    const auto base=projectFile.getFileNameWithoutExtension();
+    if(base.isEmpty()){error="REAPER output .rpp path has no file name";return false;}
+    const auto masterMedia=projectFile.getParentDirectory().getChildFile(base+".wav");
+    if(!aion::reaper::safeMediaFilename(masterMedia.getFileName().toStdString())){
+        error="REAPER export could not derive a safe media filename";return false;
+    }
+    if(projectFile==masterMedia){
+        error="REAPER export could not derive distinct project and media paths";return false;
+    }
+    std::vector<ReaperMasterTrack> tracks;
+    std::vector<juce::File> mediaFiles;
+    tracks.reserve(outputs.size());
+    mediaFiles.reserve(outputs.size());
+    aion::reaper::MasterPerformanceProject formatted;
+    formatted.bpm=bpm;formatted.sampleRate=rate;
+    formatted.tracks.reserve(outputs.size());
+    for(std::size_t i=0;i<outputs.size();++i){
+        const auto& output=outputs[i];
+        const bool dry=output.loopStem||output.droneStem||output.samplerStem
+            ?output.dryTap:(i==static_cast<std::size_t>(inputDryOutput));
+        const char* tap=dry?"dry":"wet";
+        juce::File media;
+        juce::String trackName;
+        if(i==0){
+            media=masterMedia;trackName="Master";
+        }else if(output.loopStem){
+            media=masterRecordLoopStemTarget(masterMedia,output.trackId,tap);
+            trackName="Loop "+juce::String(static_cast<int>(output.trackId))+(dry?" DRY":" WET");
+        }else if(output.droneStem){
+            media=masterRecordDroneStemTarget(masterMedia,output.trackId,tap);
+            trackName="Drone "+juce::String(static_cast<int>(output.trackId))+(dry?" DRY":" WET");
+        }else if(output.samplerStem){
+            media=masterRecordSamplerStemTarget(masterMedia,output.trackId,tap);
+            trackName="Sampler "+juce::String(static_cast<int>(output.trackId))+(dry?" DRY":" WET");
+        }else{
+            media=masterRecordStemTarget(masterMedia,tap);
+            trackName="Input "+juce::String(static_cast<int>(aion::primaryInputId))
+                +(dry?" DRY":" WET");
+        }
+        if(media==projectFile||!aion::reaper::safeMediaFilename(media.getFileName().toStdString())){
+            error="REAPER export could not derive a safe distinct media filename";return false;
+        }
+        for(const auto& earlier:mediaFiles){
+            if(earlier==media){
+                error="REAPER export could not derive distinct media file names";return false;
+            }
+        }
+        for(const auto& source:outputs){
+            if(media==source.source){
+                error="REAPER export refused: destination overlaps the saved RECORD MASTER take; choose another destination";
+                return false;
+            }
+        }
+        ReaperMasterTrack track;
+        track.source=output.source;
+        track.media=media;
+        track.temp=media.getSiblingFile(media.getFileName()+"_temp_"+juce::Uuid().toString());
+        track.label=trackName;
+        track.expectedBytes=56u+frames*8u;
+        mediaFiles.push_back(media);
+        formatted.tracks.push_back({trackName.toStdString(),frames,
+            media.getFileName().toStdString()});
+        tracks.push_back(std::move(track));
+    }
+    if(!overwrite){
+        if(projectFile.exists()||projectFile.isDirectory()){
+            error="REAPER export refused: destination already exists";return false;
+        }
+        for(const auto& media:mediaFiles)
+            if(media.exists()||media.isDirectory()){
+                error="REAPER export refused: destination already exists";return false;
+            }
+    }else{
+        if(projectFile.isDirectory()){
+            error="REAPER export refused: destination already exists";return false;
+        }
+        for(const auto& media:mediaFiles)
+            if(media.isDirectory()){
+                error="REAPER export refused: destination already exists";return false;
+            }
+    }
+    std::string text,formatError;
+    if(!aion::reaper::buildMasterPerformanceProject(formatted,text,formatError)){
+        error="REAPER export refused: "+juce::String(formatError);return false;
+    }
+    clearReaperMasterState();
+    reaperExportMode=ReaperExportMode::masterPerformance;
+    reaperMasterTracks=std::move(tracks);
+    reaperMasterOverwrite=overwrite;
+    reaperMasterProjectText=std::move(text);
+    reaperMasterFailureInjection=reaperExportFailureInjection.exchange(0,std::memory_order_acq_rel);
+    reaperMasterSampleRate=rate;reaperMasterFrames=frames;
+    reaperExportProject=projectFile;
+    reaperExportProjectPath=projectFile.getFullPathName();
+    reaperExportMediaPaths.clear();
+    for(const auto& media:mediaFiles)reaperExportMediaPaths.add(media.getFullPathName());
+    reaperExportMediaPath={};
+    reaperExportBpm=bpm;reaperExportRate=rate;
+    reaperExportGeneration=generation;
+    reaperExportTrack=0;reaperExportWaveform=0;
+    reaperExportLengthFrames=frames;reaperExportOffsetFrames=0;
+    reaperExportName={};
+    ++reaperExportRequest;
+    reaperExportState="writing";
+    reaperExportStatus="Writing REAPER master project";
+    reaperExportBusy=true;startTimer(25);
+    auto write=std::make_shared<ReaperExportWriteResult>();
+    struct JobTrack {juce::File source,media,temp;juce::String label;std::uint64_t expectedBytes=0;};
+    std::vector<JobTrack> jobTracks;
+    jobTracks.reserve(reaperMasterTracks.size());
+    for(const auto& track:reaperMasterTracks)
+        jobTracks.push_back({track.source,track.media,track.temp,track.label,track.expectedBytes});
+    const auto projectFileLocal=reaperExportProject;
+    const auto projectTemp=projectFileLocal.getSiblingFile(
+        projectFileLocal.getFileName()+"_temp_"+juce::Uuid().toString());
+    const auto injected=static_cast<ReaperExportInjectedFailure>(reaperMasterFailureInjection);
+    const auto overwriteLocal=reaperMasterOverwrite;
+    const auto rateLocal=reaperMasterSampleRate;
+    const auto framesLocal=reaperMasterFrames;
+    std::string projectText=reaperMasterProjectText;
+    try {
+        exportWriter.addJob([write,jobTracks=std::move(jobTracks),projectFileLocal,projectTemp,
+                injected,projectText=std::move(projectText),overwriteLocal,rateLocal,
+                framesLocal,writePauseForTest=&reaperMasterWritePauseForTest,
+                writeReachedForTest=&reaperMasterWriteReachedForTest]() mutable {
+            const auto fail=[&](const juce::String& why){
+                write->error=why;write->status.store(2,std::memory_order_release);
+            };
+            const auto cancelled=[&]()->bool{
+                return write->cancel.load(std::memory_order_acquire);
+            };
+            const auto cleanupTemps=[&](){
+                for(auto& track:jobTracks)
+                    if(track.temp!=juce::File{})track.temp.deleteFile();
+                if(projectTemp!=juce::File{})projectTemp.deleteFile();
+            };
+            struct PublishTransaction {
+                std::vector<juce::File> targets,backups;
+                std::vector<char> backedUp,published;
+                bool committed=false;
+                bool cleanupPublished(){
+                    bool all=true;
+                    if(published.size()!=targets.size())return true;
+                    for(std::size_t i=targets.size();i-->0;){
+                        if(!published[i])continue;
+                        if(targets[i].existsAsFile()&&!targets[i].deleteFile())all=false;
+                        published[i]=0;
+                    }
+                    return all;
+                }
+                void restoreBackups(){
+                    if(backedUp.size()!=targets.size()||backups.size()!=targets.size())return;
+                    for(std::size_t i=0;i<targets.size();++i)if(backedUp[i]){
+                        if(targets[i].existsAsFile())(void)targets[i].deleteFile();
+                        if(backups[i].moveFileTo(targets[i]))backedUp[i]=0;
+                    }
+                }
+                bool rollback(){
+                    const bool cleaned=cleanupPublished();
+                    restoreBackups();
+                    return cleaned;
+                }
+                ~PublishTransaction(){
+                    if(!committed)(void)rollback();
+                }
+            };
+            try {
+                for(auto& track:jobTracks){
+                    if(cancelled()){cleanupTemps();write->status.store(3,std::memory_order_release);return;}
+                    juce::String reason;
+                    if(!validateReaperMasterSource(track.source,rateLocal,framesLocal,reason)){
+                        cleanupTemps();
+                        return fail("REAPER export failed: saved "+track.label
+                            +" changed during export ("+reason+")");
+                    }
+                }
+                if(!overwriteLocal){
+                    if(projectFileLocal.exists()||projectFileLocal.isDirectory()){
+                        cleanupTemps();
+                        return fail("REAPER export refused: destination appeared during export");
+                    }
+                    for(const auto& track:jobTracks)
+                        if(track.media.exists()||track.media.isDirectory()){
+                            cleanupTemps();
+                            return fail("REAPER export refused: destination appeared during export");
+                        }
+                }else{
+                    if(projectFileLocal.isDirectory()){
+                        cleanupTemps();
+                        return fail("REAPER export refused: destination appeared as a directory");
+                    }
+                    for(const auto& track:jobTracks)
+                        if(track.media.isDirectory()){
+                            cleanupTemps();
+                            return fail("REAPER export refused: destination appeared as a directory");
+                        }
+                }
+                std::vector<char> buffer(65536);
+                for(std::size_t index=0;index<jobTracks.size();++index){
+                    auto& track=jobTracks[index];
+                    if(cancelled()){cleanupTemps();write->status.store(3,std::memory_order_release);return;}
+                    const bool injectedFailure=
+                        (injected==ReaperExportInjectedFailure::mediaWrite&&index==0)
+                        ||(injected==ReaperExportInjectedFailure::mediaWriteLater&&index==1);
+                    if(injectedFailure){
+                        cleanupTemps();
+                        return fail("REAPER export failed: could not write the media file: injected write failure");
+                    }
+                    if(track.temp.exists()){
+                        cleanupTemps();
+                        return fail("REAPER export failed: media temporary path already exists");
+                    }
+                    bool copied=false,cancelledDuringCopy=false;
+                    juce::String ioError;
+                    {
+                        juce::FileInputStream input(track.source);
+                        if(!input.openedOk()){
+                            cleanupTemps();
+                            return fail("REAPER export failed: could not read the saved "+track.label+" WAV file");
+                        }
+                        juce::FileOutputStream output(track.temp);
+                        if(!output.openedOk()){
+                            cleanupTemps();
+                            return fail("REAPER export failed: could not open the media temporary file");
+                        }
+                        std::uint64_t remaining=track.expectedBytes;
+                        copied=true;
+                        while(remaining>0){
+                            if(cancelled()){
+                                copied=false;cancelledDuringCopy=true;break;
+                            }
+                            const auto chunk=static_cast<int>(std::min<std::uint64_t>(
+                                remaining,buffer.size()));
+                            const auto read=input.read(buffer.data(),chunk);
+                            if(read<=0){
+                                copied=false;ioError="saved take changed during export";break;
+                            }
+                            if(!output.write(buffer.data(),static_cast<std::size_t>(read))){
+                                copied=false;ioError="could not write the media file";break;
+                            }
+                            remaining-=static_cast<std::uint64_t>(read);
+                        }
+                        if(copied){
+                            output.flush();
+                            if(output.getStatus().failed()){
+                                copied=false;ioError="could not flush the media file";
+                            }
+                        }
+                    }
+                    if(cancelledDuringCopy){
+                        cleanupTemps();
+                        write->status.store(3,std::memory_order_release);return;
+                    }
+                    if(!copied){
+                        cleanupTemps();
+                        return fail("REAPER export failed: "+ioError);
+                    }
+                    if(track.temp.getSize()!=static_cast<juce::int64>(track.expectedBytes)){
+                        cleanupTemps();
+                        return fail("REAPER export failed: media temporary size mismatch");
+                    }
+                    juce::String reason;
+                    if(!validateReaperMasterSource(track.source,rateLocal,framesLocal,reason)){
+                        cleanupTemps();
+                        return fail("REAPER export failed: saved "+track.label
+                            +" changed during export ("+reason+")");
+                    }
+                }
+                if(cancelled()){cleanupTemps();write->status.store(3,std::memory_order_release);return;}
+                if(injected==ReaperExportInjectedFailure::projectWrite){
+                    cleanupTemps();
+                    return fail("REAPER export failed: could not write the project file: injected write failure");
+                }
+                juce::String writeError;
+                if(!writeReaperFile(projectTemp,projectText.data(),projectText.size(),writeError)){
+                    cleanupTemps();
+                    return fail("REAPER export failed: could not write the project file: "+writeError);
+                }
+                if(injected==ReaperExportInjectedFailure::destinationAppears
+                    &&!overwriteLocal&&!jobTracks.empty())
+                    jobTracks.front().media.replaceWithText("competing export destination");
+                if(cancelled()){cleanupTemps();write->status.store(3,std::memory_order_release);return;}
+                PublishTransaction tx;
+                tx.targets.reserve(jobTracks.size()+1);
+                for(const auto& track:jobTracks)tx.targets.push_back(track.media);
+                tx.targets.push_back(projectFileLocal);
+                const auto mediaCount=jobTracks.size();
+                const auto projectIndex=tx.targets.size()-1;
+                tx.backups.resize(tx.targets.size());
+                tx.backedUp.assign(tx.targets.size(),0);
+                tx.published.assign(tx.targets.size(),0);
+                if(!overwriteLocal){
+                    for(const auto& target:tx.targets)
+                        if(target.exists()||target.isDirectory()){
+                            cleanupTemps();
+                            return fail("REAPER export refused: destination appeared during export");
+                        }
+                }else{
+                    for(const auto& target:tx.targets)
+                        if(target.isDirectory()){
+                            cleanupTemps();
+                            return fail("REAPER export refused: destination appeared as a directory");
+                        }
+                }
+                const auto rollback=[&]()->bool{
+                    const bool cleaned=tx.rollback();
+                    cleanupTemps();
+                    return cleaned;
+                };
+                const auto cleanupMessage=[&](const char* baseText)->juce::String{
+                    const auto cleanedText=juce::String(baseText);
+                    return overwriteLocal
+                        ?cleanedText+" or restore the previous set"
+                        :cleanedText+" or remove the media files";
+                };
+                if(overwriteLocal){
+                    for(std::size_t i=0;i<tx.targets.size();++i){
+                        if(!tx.targets[i].existsAsFile())continue;
+                        tx.backups[i]=tx.targets[i].getSiblingFile(tx.targets[i].getFileName()
+                            +".aion-backup-"+juce::Uuid().toString());
+                        if(!tx.targets[i].moveFileTo(tx.backups[i])){
+                            tx.restoreBackups();cleanupTemps();
+                            return fail("REAPER export failed: could not stage the existing destination for replacement");
+                        }
+                        tx.backedUp[i]=1;
+                    }
+                }
+                if(writePauseForTest->load(std::memory_order_acquire)){
+                    writeReachedForTest->store(true,std::memory_order_release);
+                    while(writePauseForTest->load(std::memory_order_acquire)&&!cancelled())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                for(std::size_t i=0;i<mediaCount;++i){
+                    if(cancelled()){
+                        const bool cleaned=rollback();
+                        cleanupTemps();
+                        if(!cleaned)return fail(cleanupMessage("REAPER export cancelled"));
+                        write->status.store(3,std::memory_order_release);return;
+                    }
+                    auto& track=jobTracks[i];
+                    if(!overwriteLocal&&(track.media.exists()||track.media.isDirectory())){
+                        const bool cleaned=rollback();
+                        return fail(cleaned
+                            ?"REAPER export refused: destination appeared during export"
+                            :cleanupMessage("REAPER export refused: destination appeared during export"));
+                    }
+                    if(!track.temp.moveFileTo(track.media)){
+                        const bool cleaned=rollback();
+                        return fail(cleaned
+                            ?"REAPER export failed: could not publish a media file"
+                            :cleanupMessage("REAPER export failed: could not publish a media file"));
+                    }
+                    tx.published[i]=1;
+                }
+                if(cancelled()){
+                    const bool cleaned=rollback();
+                    cleanupTemps();
+                    if(!cleaned)return fail(cleanupMessage("REAPER export cancelled"));
+                    write->status.store(3,std::memory_order_release);return;
+                }
+                bool publishedProject=false;
+                if(injected==ReaperExportInjectedFailure::projectPublish
+                    ||injected==ReaperExportInjectedFailure::mediaCleanup){
+                    if(injected==ReaperExportInjectedFailure::mediaCleanup&&mediaCount>0
+                        &&tx.published[0])jobTracks[0].media.setReadOnly(true);
+                }else{
+                    if(!overwriteLocal&&(projectFileLocal.exists()
+                        ||projectFileLocal.isDirectory())){
+                        const bool cleaned=rollback();
+                        return fail(cleaned
+                            ?"REAPER export refused: destination appeared during export"
+                            :cleanupMessage("REAPER export refused: destination appeared during export"));
+                    }
+                    publishedProject=projectTemp.moveFileTo(projectFileLocal);
+                    if(publishedProject)tx.published[projectIndex]=1;
+                }
+                if(!publishedProject){
+                    const bool cleaned=rollback();
+                    return fail(cleaned
+                        ?"REAPER export failed: could not publish the project file"
+                        :cleanupMessage("REAPER export failed: could not publish the project file"));
+                }
+                for(std::size_t i=0;i<tx.backups.size();++i)
+                    if(tx.backedUp[i])(void)tx.backups[i].deleteFile();
+                tx.committed=true;
+                write->status.store(1,std::memory_order_release);
+            }catch(...){
+                cleanupTemps();
+                fail("REAPER export failed: unexpected file error");
+            }
+        });
+    }catch(...){
+        clearReaperMasterState();
+        reaperExportState="failed";reaperExportStatus="REAPER export failed: could not start the writer";
+        reaperExportBusy=false;reaperExportWrite.reset();error=reaperExportStatus;
+        return false;
+    }
+    reaperExportWrite=write;
+    result.setProperty("queued",true);
+    result.setProperty("requestId",static_cast<juce::int64>(reaperExportRequest));
+    result.setProperty("state",reaperExportState);
+    result.setProperty("status",reaperExportStatus);
+    result.setProperty("projectPath",reaperExportProjectPath);
+    juce::Array<juce::var> mediaPathArray;
+    for(const auto& path:reaperExportMediaPaths)mediaPathArray.add(path);
+    result.setProperty("mediaPaths",mediaPathArray);
+    return true;
+}
+void AionProcessor::serviceReaperMasterExport(){
+    if(reaperExportState!="writing")return;
+    const auto written=reaperExportWrite?reaperExportWrite->status.load(std::memory_order_acquire):2;
+    if(written==0)return;
+    const auto error=reaperExportWrite&&reaperExportWrite->error.isNotEmpty()
+        ?reaperExportWrite->error:juce::String("REAPER export failed");
+    reaperExportWrite.reset();
+    clearReaperMasterState();
+    reaperExportBusy=false;
+    if(written==1){
+        reaperExportState="saved";
+        reaperExportStatus="REAPER master performance project saved: "
+            +reaperExportProject.getFileName();
+    }else if(written==3){
+        reaperExportState="cancelled";
+        reaperExportStatus="REAPER export cancelled";
+    }else{
+        reaperExportState="failed";
+        reaperExportStatus=error;
+    }
+}
 void AionProcessor::serviceReaperExport(){
     if(!reaperExportBusy)return;
     if(reaperExportMode==ReaperExportMode::performance){serviceReaperPerformanceExport();return;}
+    if(reaperExportMode==ReaperExportMode::masterPerformance){serviceReaperMasterExport();return;}
     if(reaperExportState=="writing"){
         const auto written=reaperExportWrite?reaperExportWrite->status.load(std::memory_order_acquire):2;
         if(written==0)return;
@@ -4431,6 +5097,7 @@ void AionProcessor::failReaperExport(const juce::String& why){
     reaperExportWrite.reset();
     reaperExportOutputPending=false;
     clearReaperPerformanceState();
+    clearReaperMasterState();
 }
 bool AionProcessor::reaperDestinationsAvailable(const juce::File& project,
     const std::vector<juce::File>& media, juce::String& error){
@@ -9786,6 +10453,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             std::clamp(loop.startDelay,0.0,1.0)*static_cast<double>(loop.length)));
         reaperExportMode=ReaperExportMode::singleLoop;
         clearReaperPerformanceState();
+        clearReaperMasterState();
         reaperExportMediaPaths.clear();
         reaperExportMediaPaths.add(mediaFile.getFullPathName());
         reaperExportBpm=bpm;reaperExportRate=rate;
@@ -9834,6 +10502,40 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         juce::String error;
         if(!admitReaperPerformanceExport(juce::File(requestedPath),
                 static_cast<std::uint32_t>(static_cast<int>(generation)),error,*result))
+            return fail(error.toRawUTF8());
+        result->setProperty("ok",true);
+        return reply;
+    } else if (operation == "reaperExportMaster") {
+        const auto output=request.getProperty("output",{});
+        const auto generation=request.getProperty("generation",{});
+        const auto choose=request.getProperty("choose",{});
+        const auto overwrite=request.getProperty("overwrite",{});
+        if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))
+            return fail("Audio generation changed");
+        if(!choose.isVoid()&&!choose.isBool())
+            return fail("Expected a boolean REAPER chooser flag");
+        if(!overwrite.isVoid()&&!overwrite.isBool())
+            return fail("Expected a boolean REAPER overwrite flag");
+        const bool overwriteAuthorized=overwrite.isBool()&&static_cast<bool>(overwrite);
+        if(choose.isBool()&&static_cast<bool>(choose)){
+            if(!output.isVoid()&&!output.toString().isEmpty())
+                return fail("A REAPER chooser request does not take an output path");
+            juce::String error;
+            if(!beginReaperMasterChooser(generation,overwriteAuthorized,error,*result))
+                return fail(error.toRawUTF8());
+            result->setProperty("ok",true);
+            return reply;
+        }
+        if(!output.isString()||output.toString().isEmpty()
+            ||output.toString().getNumBytesAsUTF8()>4096)
+            return fail("Expected an absolute output directory or .rpp path");
+        const auto requestedPath=output.toString();
+        if(!juce::File::isAbsolutePath(requestedPath))
+            return fail("REAPER output must be an absolute directory or .rpp path");
+        juce::String error;
+        if(!admitReaperMasterExport(juce::File(requestedPath),
+                static_cast<std::uint32_t>(static_cast<int>(generation)),
+                overwriteAuthorized,error,*result))
             return fail(error.toRawUTF8());
         result->setProperty("ok",true);
         return reply;
