@@ -23359,3 +23359,23 @@ LOCAL EVIDENCE (all exit 0):
 - build/agent-automation/runs/dev-reaper-active-cancel/reaper-128-20270102T022157913877Z-6d5bd161.log
 - build/agent-automation/runs/dev-reaper-active-cancel/linux-gate-20270102T022215805333Z-921fcbfb.log (BUILD_MS=605507, TEST_MS=394167; PASS REAPER export 64/128 with new coverage and POSIX cleanup branch; manifest build/agent-automation/runs/linux-gate-f21f42f6414247a8aa2a06a0c56ac99e/run-manifest.json)
 REMAINING: deterministic coordinator validation, fresh independent audio/state/concurrency audit, guarded commit/push of task files. No failures; no listening/device/OS-dialog claims.
+TASK TYPE: implementation
+FEATURE IDENTITY: REAPER completed master-take overwrite can silently leave staged .aion-backup-* files when a replaced destination is read-only on Windows
+ACTIVE ASSIGNMENT: Fix master-take overwrite final backup cleanup so read-only staged backups are removed or a remaining cleanup failure is reported explicitly instead of an unqualified saved outcome, with focused 64/128 Windows and POSIX tests.
+ACCEPTANCE CHECKLIST:
+- Replacing read-only pre-existing project/media destinations publishes the exact complete set and leaves no temp or .aion-backup files on Windows
+- POSIX overwrite success remains clean with exact project/media bytes and no leftover backups
+- If backup deletion still fails after publication the outcome reports an explicit cleanup recovery status while the published project and media remain complete and exact
+- Retain 64/128 plain and overwrite success, conflict, injected failure and cleanup, active-write cancel and editor-close rollback, source validation and zero-callback-allocation checks
+- Independent fresh audio, state and concurrency review followed by guarded commit and push only after deterministic checks pass
+CANDIDATE HANDOFF (DeepSeek HIGH, 2026-01-02 UTC)
+TASK: Fix REAPER completed master-take overwrite backup cleanup for read-only replaced destinations.
+OUTCOME: source/plugin/Processor.cpp master-performance writer now clears the inherited read-only attribute on staged `.aion-backup-*` files only after full publication, deletes them, and reports remaining deletion failures explicitly via ReaperExportWriteResult::cleanupWarning as status `REAPER master performance project saved: <file>; backup cleanup recovery required: could not remove staged backup file(s): <names>` while state remains saved and published project/media remain complete/exact. Added test-only `ReaperExportInjectedFailure::backupCleanup=7`; rollback, cancel/editor-close, conflict, source validation and zero-callback-allocation paths unchanged.
+CHANGED: source/plugin/Processor.h, source/plugin/Processor.cpp, tests/ReaperExportTests.cpp, docs/PERFORMANCE_RECORDING_EXPORT.md. Protected/coordinator files untouched.
+REPRO/COVERAGE: reaperMasterExportTests 64/128 now stage read-only project+master+stem destinations, verify exact published bytes/status and no temp/backup files (Windows and POSIX path). Injected post-publication backup deletion failure verifies explicit cleanup recovery status, exact complete project/media, single visible leftover backup and temp-free directory. Existing plain/overwrite success, conflict, injected failures/cleanup, active-write cancel/editor-close rollback, source validation and callback allocation checks retained.
+LOCAL EVIDENCE:
+- build/agent-automation/dev-logs/reaper-ro-backup-build-20270102T032630028813Z-7193da27.log exit 0
+- build/agent-automation/dev-logs/reaper-ro-backup-64-20270102T033203442855Z-70155809.log exit 0 PASS
+- build/agent-automation/dev-logs/reaper-ro-backup-128-20270102T033224084048Z-36936fc9.log exit 0 PASS
+- git diff --check clean
+REMAINING: deterministic coordinator validation (incremental build, reaper-export CLI + Windows/Linux 64/128 tests) and fresh independent audio/state/concurrency audit. Linux/POSIX execution not run locally; coordinator owns it. No listening/device/OS-dialog claims.

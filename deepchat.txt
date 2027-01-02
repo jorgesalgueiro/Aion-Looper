@@ -1,9 +1,8 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: REAPER completed master-take overwrite can silently leave staged .aion-backup-* files when a replaced destination is read-only on Windows
-ACTIVE ASSIGNMENT: Fix master-take overwrite final backup cleanup so read-only staged backups are removed or a remaining cleanup failure is reported explicitly instead of an unqualified saved outcome, with focused 64/128 Windows and POSIX tests.
+FEATURE IDENTITY: RECORD MASTER direct save/export and drone WAV export overwrite cleanup can leave read-only .aion-backup-* files after publication and silently ignore failed backup deletion.
+ACTIVE ASSIGNMENT: Extend the accepted master-performance writer backup cleanup to the remaining overwrite publish paths (writeDroneWavPair, failMasterRecordSave/completeMasterRecordSave direct save, and finalizeMasterRecord export in source/plugin/Processor.cpp). Clear the inherited read-only attribute on staged backups only after full publication succeeds, delete them, and surface remaining deletion failures explicitly through the existing status/outcome with the surviving backup name(s) while keeping the published set complete and exact. Keep rollback/cancellation/conflict/source-validation and zero-callback-allocation behavior unchanged.
 ACCEPTANCE CHECKLIST:
-- Replacing read-only pre-existing project/media destinations publishes the exact complete set and leaves no temp or .aion-backup files on Windows
-- POSIX overwrite success remains clean with exact project/media bytes and no leftover backups
-- If backup deletion still fails after publication the outcome reports an explicit cleanup recovery status while the published project and media remain complete and exact
-- Retain 64/128 plain and overwrite success, conflict, injected failure and cleanup, active-write cancel and editor-close rollback, source validation and zero-callback-allocation checks
-- Independent fresh audio, state and concurrency review followed by guarded commit and push only after deterministic checks pass
+- Read-only pre-existing project/recording/stem/drone destinations are fully replaced with exact published bytes and leave no *_temp* or *aion-backup* files on Windows and POSIX at 64/128.
+- Injected post-publication backup deletion failure retains the complete exact published set and reports an explicit cleanup recovery status naming the leftover backup instead of an unqualified saved outcome.
+- Existing plain/overwrite success, conflict refusal, injected failure rollback, active-write cancel/editor-close rollback, source validation and zero-callback-allocation checks remain passing.
+- Coordinator deterministic validation passes drift-free (Windows incremental build and affected tests at 64/128 plus Linux isolated gate) and fresh independent audio/state/concurrency review accepts the change.

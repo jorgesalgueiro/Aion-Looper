@@ -4653,6 +4653,36 @@ bool AionProcessor::admitReaperMasterExport(const juce::File& requested,
                     }
                     return all;
                 }
+                // A replaced read-only destination keeps its read-only attribute
+                // when staged as a backup. Clear it only after publication succeeds
+                // (rollback must restore the previous file unchanged), then remove
+                // the backup; report any still-undeletable backup to the owner.
+                bool cleanupBackups(bool injectFailure,juce::String& failures){
+                    bool all=true;
+                    if(backedUp.size()!=targets.size()||backups.size()!=targets.size())
+                        return false;
+                    bool injected=false;
+                    for(std::size_t i=0;i<targets.size();++i){
+                        if(!backedUp[i])continue;
+                        bool removed=false;
+                        if(injectFailure&&!injected){
+                            injected=true;
+                        }else if(!backups[i].exists()){
+                            removed=true;
+                        }else{
+                            (void)backups[i].setReadOnly(false);
+                            removed=backups[i].deleteFile()||!backups[i].exists();
+                        }
+                        if(removed){
+                            backedUp[i]=0;
+                        }else{
+                            all=false;
+                            if(failures.isNotEmpty())failures+=", ";
+                            failures+=backups[i].getFileName();
+                        }
+                    }
+                    return all;
+                }
                 void restoreBackups(){
                     if(backedUp.size()!=targets.size()||backups.size()!=targets.size())return;
                     for(std::size_t i=0;i<targets.size();++i)if(backedUp[i]){
@@ -4885,9 +4915,13 @@ bool AionProcessor::admitReaperMasterExport(const juce::File& requested,
                         ?"REAPER export failed: could not publish the project file"
                         :cleanupMessage("REAPER export failed: could not publish the project file"));
                 }
-                for(std::size_t i=0;i<tx.backups.size();++i)
-                    if(tx.backedUp[i])(void)tx.backups[i].deleteFile();
                 tx.committed=true;
+                juce::String cleanupFailures;
+                if(!tx.cleanupBackups(
+                        injected==ReaperExportInjectedFailure::backupCleanup,cleanupFailures))
+                    write->cleanupWarning="could not remove staged backup file(s): "
+                        +(cleanupFailures.isNotEmpty()?cleanupFailures
+                            :juce::String("backup cleanup state is inconsistent"));
                 write->status.store(1,std::memory_order_release);
             }catch(...){
                 cleanupTemps();
@@ -4917,6 +4951,8 @@ void AionProcessor::serviceReaperMasterExport(){
     if(written==0)return;
     const auto error=reaperExportWrite&&reaperExportWrite->error.isNotEmpty()
         ?reaperExportWrite->error:juce::String("REAPER export failed");
+    const auto cleanupWarning=reaperExportWrite&&reaperExportWrite->cleanupWarning.isNotEmpty()
+        ?reaperExportWrite->cleanupWarning:juce::String();
     reaperExportWrite.reset();
     clearReaperMasterState();
     reaperExportBusy=false;
@@ -4924,6 +4960,8 @@ void AionProcessor::serviceReaperMasterExport(){
         reaperExportState="saved";
         reaperExportStatus="REAPER master performance project saved: "
             +reaperExportProject.getFileName();
+        if(cleanupWarning.isNotEmpty())
+            reaperExportStatus+="; backup cleanup recovery required: "+cleanupWarning;
     }else if(written==3){
         reaperExportState="cancelled";
         reaperExportStatus="REAPER export cancelled";

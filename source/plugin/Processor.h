@@ -511,7 +511,7 @@ public:
     bool reaperMasterExportWritePausedForTest() const noexcept {
         return reaperMasterWriteReachedForTest.load(std::memory_order_acquire);
     }
-    enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5,mediaWriteLater=6};
+    enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5,mediaWriteLater=6,backupCleanup=7};
     void injectReaperExportFailureForTest(ReaperExportInjectedFailure failure) noexcept {
         reaperExportFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
     }
@@ -868,6 +868,9 @@ private:
         std::atomic<int> status{0}; // 0 pending, 1 saved, 2 failed, 3 cancelled
         std::atomic<bool> cancel{false};
         juce::String error;
+        // Optional post-publication backup cleanup warning, written before the
+        // terminal status release so the message owner sees it with saved status.
+        juce::String cleanupWarning;
     };
     enum class ReaperExportMode : std::uint8_t {singleLoop,performance,masterPerformance};
     struct ReaperMasterSourceOutput {

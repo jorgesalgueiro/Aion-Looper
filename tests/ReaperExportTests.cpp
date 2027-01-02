@@ -1376,6 +1376,85 @@ void reaperMasterExportTests(int block) {
     waitMasterTempsGone(overwriteDir, "master overwrite cleans temporary and backup files");
     loadCheck(overwriteDir.getNumberOfChildFiles(juce::File::findFiles) == 6,
         "master overwrite leaves only project and media files");
+
+    // Read-only pre-existing destinations are still replaced completely. Their
+    // staged backups inherit the read-only attribute on Windows, so post-publish
+    // cleanup must make those backups deletable instead of leaving hidden copies.
+    const auto readOnlyDir = fixture.root.getChildFile("master-overwrite-readonly");
+    loadCheck(readOnlyDir.createDirectory().wasOk(), "master read-only overwrite directory");
+    std::vector<juce::File> readOnlyTargets{readOnlyDir.getChildFile("master-performance.rpp")};
+    for (const auto& name : mediaNames)
+        readOnlyTargets.push_back(readOnlyDir.getChildFile(name));
+    for (const auto& target : readOnlyTargets) {
+        loadCheck(target.replaceWithText("read-only-old-master"),
+            "master read-only overwrite marker fixture");
+        loadCheck(target.setReadOnly(true),
+            "master read-only overwrite marks destination read-only");
+    }
+    const auto readOnlyReply = exportMasterTake(fixture, readOnlyDir, true);
+    loadCheck(readOnlyReply["ok"] && readOnlyReply["queued"], "master read-only overwrite queued");
+    const auto readOnlyState = fixture.waitExport(readOnlyReply,
+        "master read-only overwrite completion");
+    loadCheck(readOnlyState["reaperExportState"].toString() == "saved"
+        && readOnlyState["reaperExportStatus"].toString()
+            == "REAPER master performance project saved: master-performance.rpp",
+        "master read-only overwrite saved with clean status");
+    loadCheck(reaperText(readOnlyTargets[0])
+        == expectedMasterProjectText("90", "48000", expectedTracks),
+        "master read-only overwrite publishes exact project");
+    for (std::size_t i = 0; i < sources.size(); ++i)
+        loadCheck(reaperFileBytes(readOnlyTargets[i + 1]) == reaperFileBytes(sources[i]),
+            "master read-only overwrite publishes exact media");
+    waitMasterTempsGone(readOnlyDir,
+        "master read-only overwrite cleans temporary and backup files");
+    loadCheck(readOnlyDir.getNumberOfChildFiles(juce::File::findFiles) == 6,
+        "master read-only overwrite leaves only project and media files");
+
+    // If backup deletion still fails after publication, keep the complete exact
+    // published set and report an explicit cleanup recovery status instead of an
+    // unqualified saved outcome; the remaining staged backup is named for cleanup.
+    const auto cleanupFailureDir = fixture.root.getChildFile("master-overwrite-backup-cleanup");
+    loadCheck(cleanupFailureDir.createDirectory().wasOk(),
+        "master backup cleanup fixture directory");
+    std::vector<juce::File> cleanupFailureTargets{
+        cleanupFailureDir.getChildFile("master-performance.rpp")};
+    for (const auto& name : mediaNames)
+        cleanupFailureTargets.push_back(cleanupFailureDir.getChildFile(name));
+    for (const auto& target : cleanupFailureTargets)
+        loadCheck(target.replaceWithText("old-master-marker"),
+            "master backup cleanup marker fixture");
+    fixture.processor->injectReaperExportFailureForTest(
+        AionProcessor::ReaperExportInjectedFailure::backupCleanup);
+    const auto cleanupFailureReply = exportMasterTake(fixture, cleanupFailureDir, true);
+    loadCheck(cleanupFailureReply["ok"] && cleanupFailureReply["queued"],
+        "master backup cleanup export queued");
+    const auto cleanupFailureState = fixture.waitExport(cleanupFailureReply,
+        "master backup cleanup completion");
+    loadCheck(cleanupFailureState["reaperExportState"].toString() == "saved"
+        && !static_cast<bool>(cleanupFailureState["reaperExportBusy"]),
+        "master backup cleanup still publishes saved outcome");
+    const auto cleanupStatus = cleanupFailureState["reaperExportStatus"].toString();
+    loadCheck(cleanupStatus.containsIgnoreCase("cleanup recovery")
+        && cleanupStatus.containsIgnoreCase("backup")
+        && cleanupStatus.contains("master-performance.rpp")
+        && cleanupStatus != "REAPER master performance project saved: master-performance.rpp",
+        "master backup cleanup reports explicit recovery status");
+    loadCheck(reaperText(cleanupFailureTargets[0])
+        == expectedMasterProjectText("90", "48000", expectedTracks),
+        "master backup cleanup keeps exact published project");
+    for (std::size_t i = 0; i < sources.size(); ++i)
+        loadCheck(reaperFileBytes(cleanupFailureTargets[i + 1]) == reaperFileBytes(sources[i]),
+            "master backup cleanup keeps exact published media");
+    const auto leftoverBackups = cleanupFailureDir.findChildFiles(
+        juce::File::findFiles, false, "*aion-backup*");
+    loadCheck(leftoverBackups.size() == 1
+        && leftoverBackups[0].loadFileAsString() == "old-master-marker",
+        "master backup cleanup leaves the injected staged backup for recovery");
+    loadCheck(cleanupFailureDir.findChildFiles(juce::File::findFiles, false, "*_temp*").isEmpty(),
+        "master backup cleanup leaves no temporary files");
+    loadCheck(leftoverBackups[0].deleteFile()
+        && cleanupFailureDir.getNumberOfChildFiles(juce::File::findFiles) == 6,
+        "master backup cleanup fixture removes the left backup");
 }
 
 void reaperMasterFailureTests(int block) {
@@ -2395,7 +2474,8 @@ int reaperExportProcessorTests(int block) {
               << "set/name completion refusal with temporary cleanup, native performance "
               << ".rpp chooser success/cancel/replacement/failure with exact media, "
               << "completed master-take/stem .rpp exact text/stereo float32 media/order, "
-              << "overwrite conflict/rollback and injected failure cleanup, master active-"
+              << "overwrite conflict/rollback, read-only overwrite backup cleanup, explicit "
+              << "backup cleanup recovery status, injected failure cleanup, master active-"
               << "write cancellation/editor-close plain+overwrite rollback, master chooser "
               << "cancel/editor-close/stale replacement and stale generation, input/loop/"
               << "drone/sampler stems and direct-take source, and unchanged session identity\n";

@@ -938,6 +938,13 @@ and physical-device checks are not established by software regressions.
   stages backups and rolls the complete set back on failure. Injected media/
   project write, destination race and project publish failures roll back
   publication and remove temporaries (restoring previous overwritten files).
+  After complete publication of an overwrite, staged backup cleanup clears any
+  inherited read-only attribute before deleting so replaced read-only destinations
+  leave no temporary or `.aion-backup-*` files on Windows (and remain clean with
+  exact project/media bytes on POSIX). If a staged backup still cannot be removed
+  after publication, the published project and media remain complete and exact
+  while the saved outcome explicitly reports `backup cleanup recovery required`
+  with the surviving backup name(s) instead of an unqualified saved status.
   Cleanup after a published failure is best-effort: it reports an explicit
   recovery error and may leave surviving published media files where removal is
   blocked (for example read-only media on Windows), while the project file is
