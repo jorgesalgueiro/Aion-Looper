@@ -9137,6 +9137,7 @@ void AionProcessor::timerCallback(){
          serviceDroneFreezeLocked();
      }}
     serviceWavExport();
+    diagnosticsObserveView();
 }
 void AionProcessor::invalidateDeviceClock() noexcept {
     activeDeviceClockEpoch.store(0,std::memory_order_release);
@@ -9677,6 +9678,8 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     if(operation=="hello"||operation=="snapshot"||operation=="cancelExport"
         ||operation=="exportLoop"||operation=="cancelLoad"||operation=="chooseLoopFile"
         ||operation=="releaseStutter"||operation=="midiDevices"||operation=="setMidiDevice")return true;
+    if(operation=="diagnostics")return action.isEmpty()||action=="get"||action=="status"
+        ||action=="enable"||action=="disable"||action=="clear";
     // Only the state query is read-only. Device set/restart are app-level
     // configuration, not durable project content, but must still respect the
     // project-open commit fence like other live-owner mutations.
@@ -9753,8 +9756,125 @@ bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation
     }
     return true;
 }
+namespace {
+using DiagnosticCategory=aion::DiagnosticLog::Category;
+const char* diagnosticLoopActionName(int action) noexcept {
+    static const char* const names[]={"record","finish","play","stop","overdub","substitute","clear","stopAll","volume","feedback","mute","clearAll","solo","retrigger","pan","speed","normalize","reverse","undo","redo","undoGlobal","redoGlobal","multiply","stopImmediate","startDelay","applyStart","quantizeStart","nudgeStart","stutterStart","stutterStop","merge","clearMergedSource","sourceRestart","meterGraphStart","meterQueuedWindowStart","meterQueuedWindowRequest","meterQueuedGraphRequest","equalizer","compressor","signalChain","arpDelay","drive","delay","delayBank","reverb","reverbBank","dusk","zigZ","griz","trackerPlay","trackerRestart"};
+    return action>=0&&action<static_cast<int>(std::size(names))?names[action]:"unknown";
+}
+const char* diagnosticTrackStateName(int state) noexcept {
+    static const char* const names[]={"empty","recording","playing","stopped","overdubbing","substituting","finalizing","multiplying","armed","queued","stopping"};
+    return state>=0&&state<static_cast<int>(std::size(names))?names[state]:"unknown";
+}
+const char* diagnosticMasterRecordName(int state) noexcept {
+    static const char* const names[]={"idle","choosing","starting","recording","stopping","saved","failed","cancelled"};
+    return state>=0&&state<static_cast<int>(std::size(names))?names[state]:"unknown";
+}
+// Bounded copyable redaction helper. All diagnostic text passes through the
+// same sanitizer before storage, including request labels and error strings.
+juce::String diagnosticSafeString(const juce::String& value,int maxCharacters) {
+    if(value.isEmpty()||maxCharacters<=0)return {};
+    const int bytes=value.getNumBytesAsUTF8();
+    if(bytes<=0)return {};
+    char clean[aion::DiagnosticLog::maxStoredText]{};
+    aion::DiagnosticLog::sanitize(value.toRawUTF8(),
+        static_cast<std::size_t>(std::min(bytes,4096)),clean,sizeof(clean));
+    return juce::String::fromUTF8(clean).substring(0,maxCharacters);
+}
+std::int64_t diagnosticNowMs() noexcept {
+    return static_cast<std::int64_t>(juce::Time::getMillisecondCounterHiRes());
+}
+void diagnosticAdd(aion::DiagnosticLog& log,DiagnosticCategory category,const juce::String& message) {
+    if(!log.enabled()||message.isEmpty())return;
+    const int bytes=message.getNumBytesAsUTF8();
+    log.add(category,message.toRawUTF8(),static_cast<std::size_t>(bytes>0?bytes:0),diagnosticNowMs());
+}
+bool diagnosticIsReadOnlyPoll(const juce::var& request) {
+    const auto operation=request.getProperty("operation",{}).toString();
+    const auto action=request.getProperty("action",{}).toString();
+    if(operation=="snapshot"||operation=="hello"||operation=="diagnostics"||operation=="midiDevices")return true;
+    if(operation=="project")return action=="status"||action.isEmpty();
+    if(operation=="audioConfig")return action=="get"||action.isEmpty();
+    if(operation=="fullPreset")return action=="list"||action=="get";
+    if(operation=="delay"||operation=="reverb"||operation=="arp"||operation=="drive"
+        ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
+    if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
+    if(operation=="signalChain")return action=="get"||action=="presets";
+    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet"
+        ||action=="userPresetList"||action=="freezeStatus";
+    if(operation=="sampler")return action=="get"||action=="status";
+    if(operation=="tracker")return action.isEmpty()||action=="get"||action=="status";
+    if(operation=="mixer")return action=="presets";
+    if(operation=="hostedInstrument")return action=="formats"||action=="discover"||action=="get";
+    if(operation=="hostedEffect")return action=="get";
+    if(operation=="pluginLibrary")return action=="get"||action=="list"||action=="getPaths"
+        ||action=="paths"||action=="scanState"||action=="scanResult";
+    if(operation=="afx")return action.isEmpty()||action=="status"||action=="list";
+    if(operation=="masterRecord")return action=="status";
+    return false;
+}
+DiagnosticCategory diagnosticCategoryForRequest(const juce::var& request) {
+    const auto operation=request.getProperty("operation",{}).toString();
+    const auto action=request.getProperty("action",{}).toString();
+    const auto id=request.getProperty("id",{}).toString();
+    const bool presetAction=action.containsIgnoreCase("preset");
+    if(operation=="masterRecord")return DiagnosticCategory::recording;
+    if(operation=="loop"){
+        if(action=="record"||action=="finish"||action=="stop"||action=="stopImmediate"
+            ||action=="stopAll"||action=="overdub"||action=="substitute"||action=="clear"
+            ||action=="clearAll"||action=="multiply"||action=="merge"||action=="clearMergedSource")
+            return DiagnosticCategory::recording;
+        if(action=="equalizer"||action=="compressor"||action=="signalChain"||action=="arpDelay"
+            ||action=="drive"||action=="delay"||action=="delayBank"||action=="reverb"
+            ||action=="reverbBank"||action=="dusk"||action=="zigZ"||action=="griz")
+            return DiagnosticCategory::fx;
+        return DiagnosticCategory::command;
+    }
+    if(operation=="setParameter"){
+        if(id=="inputMonitor"||id=="masterGain"||id=="syncMode")return DiagnosticCategory::routing;
+        if(id=="syncBpm"||id=="syncBars"||id=="syncNum"||id=="syncDen"
+            ||id=="metronomeEnabled"||id=="metronomeVolume")return DiagnosticCategory::timing;
+        if(id=="autoPlayAfterRecord"||id=="countInVisual"||id=="countInAudio")
+            return DiagnosticCategory::recording;
+        return DiagnosticCategory::command;
+    }
+    if(operation=="mixer"||operation=="audioConfig"||operation=="midiConfig"
+        ||operation=="setMidiDevice"||operation=="hostedInstrument"||operation=="hostedEffect"
+        ||operation=="pluginLibrary")return DiagnosticCategory::routing;
+    if(operation=="fullPreset")return DiagnosticCategory::preset;
+    if(operation=="signalChain")return presetAction?DiagnosticCategory::preset:DiagnosticCategory::fx;
+    if(operation=="drone"||operation=="sampler")
+        return presetAction?DiagnosticCategory::preset:DiagnosticCategory::fx;
+    if(operation=="equalizer"||operation=="compressor"||operation=="drive"||operation=="delay"
+        ||operation=="reverb"||operation=="dusk"||operation=="zigZ"||operation=="griz"
+        ||operation=="arp"||operation=="afx")
+        return presetAction?DiagnosticCategory::preset:DiagnosticCategory::fx;
+    return DiagnosticCategory::command;
+}
+juce::String diagnosticRequestLabel(const juce::var& request) {
+    if(!request.isObject())return "<invalid>";
+    juce::String label="operation=";
+    label<<diagnosticSafeString(request.getProperty("operation",{}).toString(),48);
+    const auto action=request.getProperty("action",{}).toString();
+    if(action.isNotEmpty())label<<" action="<<diagnosticSafeString(action,48);
+    for(const auto* key:{"track","id","inputId","slot","sourceTrack","presetId","target"}){
+        const auto value=request.getProperty(key,{});
+        if(value.isInt()||value.isInt64())
+            label<<" "<<key<<"="<<static_cast<juce::int64>(value);
+    }
+    return label;
+}
+}
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    const double startedMs=juce::Time::getMillisecondCounterHiRes();
+    const juce::var request=args.size()==1?args[0]:juce::var{};
+    juce::var reply=requestCore(args);
+    diagnosticsRecordRequest(request,reply,startedMs);
+    diagnosticsObserveView();
+    return reply;
+}
+juce::var AionProcessor::requestCore(const juce::Array<juce::var>& args) {
     serviceMidi();
     serviceSamplers();
     serviceHostedInstrument();
@@ -9784,6 +9904,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     // Release a retained priority clear only from a consumed audio view whose
     // exact clear request receipt proves execution, after its name was reconciled.
     serviceProjectOpenBarrierReceipts();
+    diagnosticsObserveView();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const juce::String& reason) { result->setProperty("error", reason); return reply; };
@@ -12187,6 +12308,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         }
        #endif
         return fail("Route MIDI inputs through the plugin host");
+    }else if(operation=="diagnostics"){
+        if(!diagnosticsRequest(request,*result)){
+            const auto error=result->getProperty("error").toString();
+            return fail(error.isEmpty()?"Invalid diagnostics request":error.toRawUTF8());
+        }
+        result->setProperty("ok",true);
+        return reply;
     }else if(operation=="drone"){
         if(!droneRequest(request,*result)){
             const auto error=result->getProperty("error").toString();
@@ -12203,6 +12331,222 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         return reply;
     }else return fail("Unknown operation");
     return reply;
+}
+bool AionProcessor::diagnosticsRequest(const juce::var& request,juce::DynamicObject& result) {
+    if(!request.isObject()){
+        result.setProperty("error","Expected a diagnostics request object");
+        return false;
+    }
+    const auto actionValue=request.getProperty("action",{});
+    if(!actionValue.isVoid()&&!actionValue.isString()){
+        result.setProperty("error","Expected a diagnostics action string");
+        return false;
+    }
+    juce::String action=actionValue.isVoid()?juce::String("get"):actionValue.toString();
+    if(action.isEmpty())action="get";
+    if(action=="enable"){
+        const bool wasEnabled=diagnosticLog.enabled();
+        diagnosticLog.enable();
+        if(!wasEnabled){
+            diagnosticsResetBaseline();
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::system,
+                "diagnostics enabled (local-only, redacted, no telemetry)");
+        }
+    }else if(action=="disable"){
+        if(diagnosticLog.enabled()){
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::system,"diagnostics disabled");
+            diagnosticLog.disable();
+        }
+    }else if(action=="clear"){
+        diagnosticLog.clear();
+    }else if(action!="get"&&action!="status"){
+        result.setProperty("error","Unknown diagnostics action");
+        return false;
+    }
+    auto* diag=new juce::DynamicObject();
+    diag->setProperty("enabled",diagnosticLog.enabled());
+    diag->setProperty("capacity",static_cast<int>(aion::DiagnosticLog::capacity));
+    diag->setProperty("maxMessageLength",static_cast<int>(aion::DiagnosticLog::maxMessageLength));
+    diag->setProperty("count",static_cast<int>(diagnosticLog.size()));
+    diag->setProperty("dropped",static_cast<juce::int64>(diagnosticLog.droppedCount()));
+    diag->setProperty("nextSequence",static_cast<juce::int64>(diagnosticLog.nextSequence()));
+    diag->setProperty("session",static_cast<juce::int64>(diagnosticLog.session()));
+    diag->setProperty("redacted",true);
+    diag->setProperty("telemetry",false);
+    if(action!="status"){
+        juce::Array<juce::var> entries;
+        entries.ensureStorageAllocated(static_cast<int>(diagnosticLog.size()));
+        juce::String text;
+        text<<"AION DIAGNOSTICS enabled="<<(diagnosticLog.enabled()?1:0)
+            <<" session="<<static_cast<juce::int64>(diagnosticLog.session())
+            <<" entries="<<static_cast<int>(diagnosticLog.size())
+            <<" dropped="<<static_cast<juce::int64>(diagnosticLog.droppedCount())
+            <<" capacity="<<static_cast<int>(aion::DiagnosticLog::capacity)<<"\n";
+        for(std::size_t index=0;index<diagnosticLog.size();++index){
+            const auto& entry=diagnosticLog.at(index);
+            auto* object=new juce::DynamicObject();
+            object->setProperty("sequence",static_cast<juce::int64>(entry.sequence));
+            object->setProperty("timestampMs",static_cast<juce::int64>(entry.timestampMs));
+            object->setProperty("category",aion::DiagnosticLog::categoryName(entry.category));
+            const auto entryText=juce::String::fromUTF8(entry.text.data(),static_cast<int>(entry.length));
+            object->setProperty("text",entryText);
+            entries.add(juce::var(object));
+            text<<"#"<<static_cast<juce::int64>(entry.sequence)
+                <<" t="<<static_cast<juce::int64>(entry.timestampMs)
+                <<"ms ["<<aion::DiagnosticLog::categoryName(entry.category)<<"] "
+                <<entryText<<"\n";
+        }
+        diag->setProperty("entries",entries);
+        diag->setProperty("text",text);
+    }
+    result.setProperty("diagnostics",juce::var(diag));
+    return true;
+}
+void AionProcessor::diagnosticsResetBaseline() {
+    diagnosticBaselineValid=true;
+    diagnosticGeneration=latest.generation;
+    diagnosticAudioReady=latest.generation!=0&&latest.generation==engine.generation()
+        &&preparedGeneration.load(std::memory_order_acquire)==latest.generation;
+    diagnosticRejected=latest.rejected;
+    diagnosticPoolFull=latest.poolFull;
+    diagnosticAudioReset=latest.audioReset;
+    diagnosticRejectedRequest=latest.rejected?latest.lastRequestId:0;
+    diagnosticMidiOverflows=latest.midi.overflows;
+    diagnosticMidiRejections=latest.midi.rejected;
+    diagnosticMasterRecordState=static_cast<std::uint8_t>(masterRecordState);
+    diagnosticLastAppliedRequest=latest.lastRequestId;
+    for(std::size_t index=0;index<latest.tracks.size();++index){
+        diagnosticTrackStates[index]=static_cast<std::uint8_t>(latest.tracks[index].state);
+        diagnosticTrackFailed[index]=latest.tracks[index].finalizationFailed;
+    }
+}
+void AionProcessor::diagnosticsObserveView() {
+    if(!diagnosticLog.enabled())return;
+    if(!diagnosticBaselineValid){diagnosticsResetBaseline();return;}
+    const bool audioReady=latest.generation!=0&&latest.generation==engine.generation()
+        &&preparedGeneration.load(std::memory_order_acquire)==latest.generation;
+    if(latest.generation!=diagnosticGeneration){
+        juce::String message="audio generation ";
+        message<<static_cast<int>(diagnosticGeneration)<<" -> "<<static_cast<int>(latest.generation)
+            <<" frame="<<static_cast<juce::int64>(latest.frame)
+            <<" rate="<<juce::String(latest.sampleRate,0);
+        diagnosticAdd(diagnosticLog,DiagnosticCategory::timing,message);
+        diagnosticGeneration=latest.generation;
+    }
+    if(audioReady!=diagnosticAudioReady){
+        juce::String message="audio ";
+        message<<(audioReady?"ready":"not ready")<<" generation="<<static_cast<int>(latest.generation);
+        diagnosticAdd(diagnosticLog,DiagnosticCategory::system,message);
+        diagnosticAudioReady=audioReady;
+    }
+    if(latest.audioReset!=diagnosticAudioReset){
+        if(latest.audioReset){
+            juce::String message="audio reset generation=";
+            message<<static_cast<int>(latest.generation)
+                <<" rate="<<juce::String(latest.sampleRate,0);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::system,message);
+        }
+        diagnosticAudioReset=latest.audioReset;
+    }
+    if(latest.rejected!=diagnosticRejected
+        ||(latest.rejected&&latest.lastRequestId!=diagnosticRejectedRequest)){
+        if(latest.rejected){
+            juce::String message="audio rejected command request=";
+            message<<static_cast<int>(latest.lastRequestId)
+                <<" action="<<diagnosticLoopActionName(static_cast<int>(latest.lastAppliedAction))
+                <<" track="<<static_cast<int>(latest.lastAppliedTrack)
+                <<" frame="<<static_cast<juce::int64>(latest.lastAppliedFrame);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+        }
+        diagnosticRejected=latest.rejected;
+        diagnosticRejectedRequest=latest.rejected?latest.lastRequestId:0;
+    }
+    if(latest.poolFull!=diagnosticPoolFull){
+        if(latest.poolFull){
+            juce::String message="audio pool full frame=";
+            message<<static_cast<juce::int64>(latest.frame);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+        }
+        diagnosticPoolFull=latest.poolFull;
+    }
+    if(latest.midi.overflows!=diagnosticMidiOverflows){
+        if(latest.midi.overflows>diagnosticMidiOverflows){
+            juce::String message="audio MIDI overflow count=";
+            message<<static_cast<juce::int64>(latest.midi.overflows);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+        }
+        diagnosticMidiOverflows=latest.midi.overflows;
+    }
+    if(latest.midi.rejected!=diagnosticMidiRejections){
+        if(latest.midi.rejected>diagnosticMidiRejections){
+            juce::String message="audio MIDI rejected count=";
+            message<<static_cast<juce::int64>(latest.midi.rejected);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+        }
+        diagnosticMidiRejections=latest.midi.rejected;
+    }
+    const auto currentMaster=static_cast<std::uint8_t>(masterRecordState);
+    if(currentMaster!=diagnosticMasterRecordState){
+        juce::String message="master record state ";
+        message<<diagnosticMasterRecordName(static_cast<int>(diagnosticMasterRecordState))
+            <<" -> "<<diagnosticMasterRecordName(static_cast<int>(currentMaster))
+            <<" frames="<<static_cast<juce::int64>(masterRecordFrames);
+        diagnosticAdd(diagnosticLog,DiagnosticCategory::recording,message);
+        diagnosticMasterRecordState=currentMaster;
+    }
+    for(std::size_t index=0;index<latest.tracks.size();++index){
+        const auto& track=latest.tracks[index];
+        const auto currentState=static_cast<std::uint8_t>(track.state);
+        if(currentState!=diagnosticTrackStates[index]){
+            juce::String message="track ";
+            message<<static_cast<int>(index)<<" state "
+                <<diagnosticTrackStateName(static_cast<int>(diagnosticTrackStates[index]))
+                <<" -> "<<diagnosticTrackStateName(static_cast<int>(currentState))
+                <<" len="<<static_cast<juce::int64>(track.length);
+            diagnosticAdd(diagnosticLog,DiagnosticCategory::recording,message);
+            diagnosticTrackStates[index]=currentState;
+        }
+        if(track.finalizationFailed!=diagnosticTrackFailed[index]){
+            if(track.finalizationFailed){
+                juce::String message="track ";
+                message<<static_cast<int>(index)<<" finalization failed";
+                diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+            }
+            diagnosticTrackFailed[index]=track.finalizationFailed;
+        }
+    }
+    if(latest.lastRequestId!=diagnosticLastAppliedRequest&&latest.lastRequestId!=0){
+        juce::String message="audio applied action=";
+        message<<diagnosticLoopActionName(static_cast<int>(latest.lastAppliedAction))
+            <<" track="<<static_cast<int>(latest.lastAppliedTrack)
+            <<" request="<<static_cast<int>(latest.lastRequestId)
+            <<" frame="<<static_cast<juce::int64>(latest.lastAppliedFrame);
+        diagnosticAdd(diagnosticLog,DiagnosticCategory::timing,message);
+        diagnosticLastAppliedRequest=latest.lastRequestId;
+    }
+}
+void AionProcessor::diagnosticsRecordRequest(const juce::var& request,const juce::var& reply,double startedMs) {
+    if(!diagnosticLog.enabled()||!request.isObject())return;
+    const auto operation=request.getProperty("operation",{}).toString();
+    if(operation=="diagnostics")return;
+    const bool ok=reply.isObject()&&static_cast<bool>(reply.getProperty("ok",false));
+    if(ok&&diagnosticIsReadOnlyPoll(request))return;
+    const auto label=diagnosticRequestLabel(request);
+    const double elapsed=juce::Time::getMillisecondCounterHiRes()-startedMs;
+    const double safeElapsed=std::isfinite(elapsed)&&elapsed>=0?std::min(elapsed,999999.0):0.0;
+    if(!ok){
+        const auto error=diagnosticSafeString(
+            reply.isObject()?reply.getProperty("error",{}).toString():juce::String{},160);
+        juce::String message="request rejected "+label;
+        if(error.isNotEmpty())message<<" error="<<error;
+        diagnosticAdd(diagnosticLog,DiagnosticCategory::error,message);
+    }else{
+        diagnosticAdd(diagnosticLog,diagnosticCategoryForRequest(request),
+            juce::String("request ")+label);
+    }
+    juce::String timingMessage="request timing ";
+    timingMessage<<label<<" ok="<<(ok?1:0)<<" duration="<<juce::String(safeElapsed,3)<<"ms";
+    diagnosticAdd(diagnosticLog,DiagnosticCategory::timing,timingMessage);
 }
 // ---------------------------------------------------------------------------
 // Native drone session. The renderable subset is published to the audio owner;

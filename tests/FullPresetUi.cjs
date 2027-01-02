@@ -127,6 +127,62 @@ const repo=path.resolve(__dirname,'..');
     // The page's ordered queue keeps the in-flight preset ahead of a later clear,
     // so the browser can cover the timeout-then-clear ordering; clear/reprepare
     // before an unknown admission is covered by the controller contract.
+    const auditDiagnosticsUi=async()=>{
+        const nativeDiag=action=>rpc({operation:'diagnostics',action});
+        const initial=await nativeDiag('get');
+        assert(initial.ok&&initial.diagnostics&&!initial.diagnostics.enabled&&initial.diagnostics.count===0,'native diagnostics disabled default');
+        const initialUi=await evaluate(`({status:document.getElementById('debug-status')?.textContent||'',button:document.getElementById('debug-toggle-btn')?.textContent||'',log:(document.getElementById('debug-log')?.textContent||'').slice(0,200)})`);
+        assert.equal(initialUi.status,'[OFF]','diagnostics UI initial OFF');
+        await click('#debug-toggle-btn');
+        let enabledDiag=false;
+        for(let n=0;n<120&&!enabledDiag;++n){
+            const r=await nativeDiag('status');
+            if(r.ok&&r.diagnostics.enabled&&await evaluate(`document.getElementById('debug-status')?.textContent==='[ON]'`))enabledDiag=true;
+            else await wait(50);
+        }
+        if(!enabledDiag){
+            const info=await evaluate(`({status:document.getElementById('debug-status')?.textContent,btn:document.getElementById('debug-toggle-btn')?.textContent,disabled:document.getElementById('debug-toggle-btn')?.disabled,hasUi:!!window.AionDiagnosticsUi})`);
+            assert.fail('diagnostics UI+native enable '+JSON.stringify({info,native:(await nativeDiag('status')),errors}));
+        }
+        const probe='C:\\Users\\jorge\\private\\voice.wav';
+        const rejected=await rpc({operation:'diagnosticsUiProbe',action:probe});
+        assert.equal(rejected.ok,false,'diagnostics UI probe rejected');
+        let captured=null;
+        for(let n=0;n<80&&!captured;++n){
+            const r=await nativeDiag('get');
+            if(r.ok&&r.diagnostics.entries.some(e=>e.category==='error'&&e.text.includes('<path>')))captured=r;
+            else await wait(50);
+        }
+        assert(captured,'native diagnostics captured redacted error');
+        const nativeText=captured.diagnostics.text;
+        assert(nativeText.includes('[error]')&&nativeText.includes('<path>'),'native diagnostics copy text includes redacted error');
+        assert(!nativeText.includes('jorge')&&!nativeText.includes('voice.wav')&&!nativeText.includes('Users'),'native diagnostics copy text redacts private path');
+        await untilDom(async()=>{const log=await evaluate(`document.getElementById('debug-log')?.textContent||''`);return log.includes('[native:error]')&&log.includes('<path>')&&!log.includes('jorge')&&!log.includes('voice.wav');},'diagnostics UI mirrors redacted native entries');
+        await evaluate(`(()=>{window.__diagCopied=null;try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__diagCopied=String(text);}}});}catch(e){window.__diagClipboardOverride=String(e);}})()`);
+        await click('#mod-debug [data-diag-action="copy"]');
+        let copyState=null;
+        for(let n=0;n<80&&!copyState;++n){
+            const state=await evaluate(`({copied:typeof window.__diagCopied==='string'?window.__diagCopied:null,last:window.AionDiagnosticsUi&&window.AionDiagnosticsUi.lastCopyText?window.AionDiagnosticsUi.lastCopyText():''})`);
+            if(state.last.includes('[native:error]')&&state.last.includes('<path>'))copyState=state;
+            else await wait(50);
+        }
+        assert(copyState,'diagnostics COPY LOG produced copy text');
+        assert(!copyState.last.includes('jorge')&&!copyState.last.includes('voice.wav')&&!copyState.last.includes('Users'),'diagnostics COPY LOG redacts private path');
+        if(copyState.copied!==null){
+            assert(copyState.copied.includes('[native:error]')&&copyState.copied.includes('<path>'),'diagnostics COPY LOG sent redacted text to clipboard');
+            assert(!copyState.copied.includes('jorge')&&!copyState.copied.includes('voice.wav'),'clipboard copy contains no private path');
+        }
+        await wait(650);
+        const mirrored=await evaluate(`(()=>{const log=document.getElementById('debug-log');const text=log?.textContent||'';const seqs=[...text.matchAll(/#(\\d+)/g)].map(m=>m[1]);return {text,seqs};})()`);
+        assert(mirrored.seqs.length>0&&new Set(mirrored.seqs).size===mirrored.seqs.length,'diagnostics UI does not duplicate polled entries');
+        await click('#mod-debug [data-diag-action="clear"]');
+        await untilDom(async()=>{const r=await nativeDiag('status');return r.ok&&r.diagnostics.enabled&&r.diagnostics.count===0;},'diagnostics UI clear reaches native');
+        await click('#debug-toggle-btn');
+        await untilDom(async()=>{const r=await nativeDiag('status');return r.ok&&!r.diagnostics.enabled&&await evaluate(`document.getElementById('debug-status')?.textContent==='[OFF]'`);},'diagnostics UI disable');
+        const disabled=await nativeDiag('status');
+        assert.equal(disabled.diagnostics.count,1,'disable retains its single disabled event');
+    };
+
     const auditReplyTimeout=async(track,{clearAfterTimeout=false}={})=>{
         const callsBefore=await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===${track}).length`);
         await holdReply(20000);
@@ -197,6 +253,7 @@ const repo=path.resolve(__dirname,'..');
     console.log('STARTUP stable document:',JSON.stringify({href:stable.view.href,origin:stable.view.origin,audioReady:stable.first.audioReady,inputAvailable:stable.first.inputAvailable}));
     await until(s=>s.audioReady&&s.inputAvailable,'native ready');
     await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
+    await auditDiagnosticsUi();
     for(const [id,value]of [['masterGain',0],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);
 
     if(process.env.AION_FULL_PRESET_TIMEOUT_AUDIT==='1'){
@@ -254,6 +311,9 @@ const repo=path.resolve(__dirname,'..');
     await evaluate('window.presetOld=true');await call('Page.reload');
     for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady,'ready after reload');
+    const reloadedDiagnostics=await rpc({operation:'diagnostics',action:'get'});
+    assert(reloadedDiagnostics.ok&&!reloadedDiagnostics.diagnostics.enabled&&reloadedDiagnostics.diagnostics.count===1,'diagnostics stays disabled across reload');
+    assert.equal(await evaluate(`document.getElementById('debug-status')?.textContent||''`),'[OFF]','diagnostics UI stays OFF after reload');
     for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==32;++n)await wait(50);
     assert.equal(await labelFor(0),'','reopened editor shows unselected, not a stale factory name');
     const reopened=await snapshot();assert.equal(reopened.tracks[0].signalChain,'Q');assert(Math.abs(reopened.tracks[0].equalizer.values.p1Freq-1200)<1e-9,'settings survive reload');

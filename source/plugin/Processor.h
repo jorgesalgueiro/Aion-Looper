@@ -16,6 +16,7 @@
 #include "plugin/ProcessorMessageLifetime.h"
 #include "plugin/TransactionalFileWrite.h"
 #include <array>
+#include <cstring>
 #include <mutex>
 #include <thread>
 static_assert(std::atomic<float>::is_always_lock_free, "Audio parameter loads must be lock-free");
@@ -164,6 +165,221 @@ private:
     juce::String path;
     mutable juce::String lastCleanupWarning;
     mutable int injectedFailure=static_cast<int>(InjectedFailure::none);
+};
+// Opt-in bounded native diagnostics.
+//
+// Fixed-size, message-thread-only storage: no heap allocation, locks or logging
+// on the audio callback. Entries are redacted before storage and never include
+// PCM/audio payloads, private filesystem paths or persisted project state.
+class DiagnosticLog final {
+public:
+    static constexpr std::size_t capacity = 256;
+    static constexpr std::size_t maxMessageLength = 280;
+    static constexpr std::size_t maxStoredText = maxMessageLength + 1;
+
+    enum class Category : std::uint8_t {
+        system = 0, recording, routing, fx, preset, error, timing, command
+    };
+
+    struct Entry {
+        std::uint64_t sequence = 0;
+        std::int64_t timestampMs = 0;
+        Category category = Category::system;
+        std::uint16_t length = 0;
+        std::array<char, maxStoredText> text{};
+    };
+
+    bool enabled() const noexcept { return enabled_; }
+    std::size_t size() const noexcept { return count_; }
+    std::uint64_t droppedCount() const noexcept { return dropped_; }
+    std::uint64_t nextSequence() const noexcept { return nextSequence_; }
+    std::uint64_t session() const noexcept { return session_; }
+    static constexpr std::size_t maxEntries() noexcept { return capacity; }
+    static constexpr std::size_t maxChars() noexcept { return maxMessageLength; }
+
+    // Explicit opt-in. Enabling from the disabled state starts a fresh bounded
+    // session; disabling retains the captured entries for inspection/copy.
+    void enable() noexcept {
+        if (enabled_) return;
+        enabled_ = true;
+        ++session_;
+        start_ = 0;
+        count_ = 0;
+        dropped_ = 0;
+        nextSequence_ = 1;
+    }
+    void disable() noexcept { enabled_ = false; }
+    void clear() noexcept {
+        start_ = 0;
+        count_ = 0;
+        dropped_ = 0;
+    }
+
+    // Fixed capacity: replacing the oldest entry increments droppedCount().
+    bool add(Category category, const char* text, std::size_t textLength,
+             std::int64_t timestampMs) noexcept {
+        if (!enabled_) return false;
+        char clean[maxStoredText]{};
+        const std::size_t length = sanitize(text, textLength, clean, sizeof(clean));
+        if (length == 0) return false;
+        if (count_ == capacity) {
+            start_ = (start_ + 1) % capacity;
+            --count_;
+            ++dropped_;
+        }
+        const std::size_t index = (start_ + count_) % capacity;
+        auto& entry = entries_[index];
+        entry = Entry{};
+        entry.sequence = nextSequence_++;
+        entry.timestampMs = timestampMs;
+        entry.category = category;
+        entry.length = static_cast<std::uint16_t>(length);
+        std::memcpy(entry.text.data(), clean, length + 1);
+        ++count_;
+        return true;
+    }
+
+    const Entry& at(std::size_t chronologicalIndex) const noexcept {
+        return entries_[(start_ + chronologicalIndex) % capacity];
+    }
+
+    static const char* categoryName(Category category) noexcept {
+        switch (category) {
+            case Category::system: return "system";
+            case Category::recording: return "recording";
+            case Category::routing: return "routing";
+            case Category::fx: return "fx";
+            case Category::preset: return "preset";
+            case Category::error: return "error";
+            case Category::timing: return "timing";
+            case Category::command: return "command";
+        }
+        return "system";
+    }
+
+    // Bounded sanitizer applied to every stored message. Replaces private
+    // path-like tokens with <path> and long opaque/audio-like tokens with
+    // <redacted>; strips control characters and truncates deterministically.
+    static std::size_t sanitize(const char* input, std::size_t inputLength,
+                                char* output, std::size_t outputCapacity) noexcept {
+        if (!output || outputCapacity == 0) return 0;
+        output[0] = 0;
+        if (!input || inputLength == 0) return 0;
+        inputLength = inputLength > 4096 ? 4096 : inputLength;
+        std::size_t out = 0;
+        auto appendLiteral = [&](const char* text) noexcept {
+            const std::size_t n = std::strlen(text);
+            const std::size_t room = outputCapacity - 1 - out;
+            const std::size_t take = n < room ? n : room;
+            std::memcpy(output + out, text, take);
+            out += take;
+        };
+        auto appendChar = [&](char c) noexcept {
+            if (out + 1 < outputCapacity) output[out++] = c;
+        };
+        auto delimiter = [](char c) noexcept {
+            return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ','
+                || c == ';' || c == '"' || c == '\'' || c == '(' || c == ')'
+                || c == '[' || c == ']' || c == '{' || c == '}' || c == '='
+                || c == '<' || c == '>' || c == '|';
+        };
+        const auto alpha = [](char c) noexcept {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        };
+        const auto alnum = [&](char c) noexcept {
+            return alpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '/'
+                || c == '=' || c == '_' || c == '-';
+        };
+        const auto pathExtension = [](const char* begin, std::size_t n) noexcept {
+            auto endsWith = [&](const char* suffix) noexcept {
+                const std::size_t m = std::strlen(suffix);
+                if (n < m) return false;
+                for (std::size_t i = 0; i < m; ++i) {
+                    char a = begin[n - m + i];
+                    char b = suffix[i];
+                    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+                    if (a != b) return false;
+                }
+                return true;
+            };
+            return endsWith(".wav") || endsWith(".aionp") || endsWith(".alp")
+                || endsWith(".aif") || endsWith(".aiff") || endsWith(".flac")
+                || endsWith(".mp3") || endsWith(".ogg");
+        };
+        std::size_t i = 0;
+        while (i < inputLength && out + 1 < outputCapacity) {
+            const char c = input[i];
+            if (c == '\r' || c == '\n' || c == '\t') {
+                if (out > 0 && output[out - 1] != ' ') appendChar(' ');
+                ++i;
+                continue;
+            }
+            if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
+                ++i;
+                continue;
+            }
+            // Drive-letter, UNC and POSIX absolute paths (including optional
+            // spaces) are consumed through their terminator and redacted.
+            const bool drive = i + 2 < inputLength && alpha(input[i])
+                && input[i + 1] == ':' && (input[i + 2] == '\\' || input[i + 2] == '/');
+            const bool unc = i + 1 < inputLength
+                && ((input[i] == '\\' && input[i + 1] == '\\')
+                    || (input[i] == '/' && input[i + 1] == '/'));
+            const bool rooted = (c == '/' && i + 1 < inputLength
+                    && !delimiter(input[i + 1]) && input[i + 1] != '/')
+                || (c == '~' && i + 1 < inputLength && input[i + 1] == '/');
+            if (drive || unc || rooted) {
+                appendLiteral("<path>");
+                while (i < inputLength) {
+                    const char p = input[i++];
+                    if (p == '\r' || p == '\n' || static_cast<unsigned char>(p) < 0x20
+                        || p == '"' || p == '\'' || p == ',' || p == ';'
+                        || p == ')' || p == ']' || p == '}' || p == '|' || p == '>')
+                        break;
+                }
+                continue;
+            }
+            if (delimiter(c)) {
+                appendChar(c);
+                ++i;
+                continue;
+            }
+            // Scan one ordinary token. Private path characters, audio-ish
+            // filenames and long opaque/base64-like payloads are redacted.
+            std::size_t end = i;
+            bool hasPath = false;
+            bool opaque = true;
+            while (end < inputLength && !delimiter(input[end])) {
+                const char t = input[end];
+                if (t == '\\' || t == '/') hasPath = true;
+                if (!alnum(t) && t != '.' && t != ':') opaque = false;
+                ++end;
+            }
+            const std::size_t n = end - i;
+            if (hasPath || pathExtension(input + i, n)
+                || (n >= 64 && opaque) || (n == 1 && (c == '/' || c == '\\'))) {
+                appendLiteral(hasPath || pathExtension(input + i, n) ? "<path>" : "<redacted>");
+            } else {
+                const std::size_t room = outputCapacity - 1 - out;
+                const std::size_t take = n < room ? n : room;
+                std::memcpy(output + out, input + i, take);
+                out += take;
+            }
+            i = end;
+        }
+        while (out > 0 && output[out - 1] == ' ') --out;
+        output[out] = 0;
+        return out;
+    }
+
+private:
+    std::array<Entry, capacity> entries_{};
+    std::size_t start_ = 0;
+    std::size_t count_ = 0;
+    std::uint64_t nextSequence_ = 1;
+    std::uint64_t dropped_ = 0;
+    std::uint64_t session_ = 0;
+    bool enabled_ = false;
 };
 }
 // Native diagnostics, never an IPC meter level or proof of audible playback.
@@ -658,6 +874,25 @@ public:
     bool afxChooserOpenForTest();
     juce::AudioProcessorValueTreeState parameters;
 private:
+    // Message-thread-only opt-in verbose diagnostics. Fixed-size heap-backed
+    // storage owned by construction; never touched by processBlock/audio owners,
+    // APVTS, project archives or network code.
+    aion::DiagnosticLog diagnosticLog;
+    bool diagnosticBaselineValid=false;
+    std::uint32_t diagnosticGeneration=0;
+    bool diagnosticAudioReady=false;
+    bool diagnosticRejected=false,diagnosticPoolFull=false,diagnosticAudioReset=false;
+    std::uint32_t diagnosticRejectedRequest=0;
+    std::uint32_t diagnosticMidiOverflows=0,diagnosticMidiRejections=0;
+    std::uint8_t diagnosticMasterRecordState=0;
+    std::array<std::uint8_t,aion::LoopBank::trackCount> diagnosticTrackStates{};
+    std::array<bool,aion::LoopBank::trackCount> diagnosticTrackFailed{};
+    std::uint32_t diagnosticLastAppliedRequest=0;
+    juce::var requestCore(const juce::Array<juce::var>&);
+    bool diagnosticsRequest(const juce::var&,juce::DynamicObject&);
+    void diagnosticsResetBaseline();
+    void diagnosticsObserveView();
+    void diagnosticsRecordRequest(const juce::var&,const juce::var&,double);
     aion::ProjectRecentStore projectRecent; // D2b35 message-owned recent pointer; never audio/state.
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionJointEffectsProcessorTestAccess;

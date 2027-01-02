@@ -6,6 +6,157 @@
         if (!rpc || !window.AionLoopMarkup || !document.getElementById('inputTracksContainer')) return;
         let alive = true, mode = 'normal', snapshot = null, pending = null, busy = false;
         let lastFrame = -1, advancedAt = 0, pollTimer, error = '';
+        // Opt-in native diagnostics use the preserved DEBUG CONSOLE at the
+        // bottom of the reference page. No markup or performance controls are
+        // added; bounded storage, redaction and copy text come from the message
+        // owner and are mirrored here without any audio-thread work.
+        const installNativeDiagnosticsUi=()=>{
+            const host=document.getElementById('mod-debug');
+            if(!host||host.__aionNativeDiagnostics)return;
+            host.__aionNativeDiagnostics=true;
+            const statusEl=document.getElementById('debug-status');
+            const logEl=document.getElementById('debug-log');
+            const buttons=[...host.querySelectorAll('.std-btn-grid button')];
+            const buttonFor=token=>buttons.find(b=>b.textContent.toUpperCase().includes(token));
+            const toggleBtn=document.getElementById('debug-toggle-btn')||buttonFor('VERBOSE DEBUG');
+            const snapshotBtn=buttonFor('SNAPSHOT');
+            const clearBtn=buttonFor('CLEAR LOG');
+            const copyBtn=buttonFor('COPY LOG');
+            const saveBtn=buttonFor('SAVE LOG');
+            if(toggleBtn)toggleBtn.dataset.diagAction='toggle';
+            if(snapshotBtn)snapshotBtn.dataset.diagAction='snapshot';
+            if(clearBtn)clearBtn.dataset.diagAction='clear';
+            if(copyBtn)copyBtn.dataset.diagAction='copy';
+            if(saveBtn)saveBtn.dataset.diagAction='save';
+            const lines=[];
+            let lastSeq=0,session=0,enabled=false,epoch=0,ticket=0,pollTimer=null,nativeText='',lastCopyText='';
+            const stopPoll=()=>{if(pollTimer!==null){clearInterval(pollTimer);pollTimer=null;}};
+            const pushLine=(kind,text)=>{
+                const now=new Date();
+                const t=now.toTimeString().slice(0,8)+'.'+String(now.getMilliseconds()).padStart(3,'0');
+                lines.push({t,kind,text});
+                if(lines.length>1500)lines.shift();
+                if(!logEl)return;
+                const row=document.createElement('div');
+                const time=document.createElement('span');time.className='dbg-time';time.textContent=`[${t}] `;
+                const body=document.createElement('span');body.className='dbg-'+kind;body.textContent=text;
+                row.append(time,body);logEl.append(row);
+                while(logEl.childElementCount>1500)logEl.removeChild(logEl.firstElementChild);
+                logEl.scrollTop=logEl.scrollHeight;
+            };
+            const updateUI=()=>{
+                if(statusEl){statusEl.textContent=enabled?'[ON]':'[OFF]';statusEl.style.color=enabled?'#0f0':'#666';}
+                if(toggleBtn){
+                    toggleBtn.textContent=enabled?'[ DISABLE VERBOSE DEBUG ]':'[ ENABLE VERBOSE DEBUG ]';
+                    toggleBtn.classList.toggle('btn-red',enabled);toggleBtn.classList.toggle('btn-green',!enabled);
+                }
+            };
+            const nativeCall=action=>{
+                try{return Promise.resolve(rpc({operation:'diagnostics',action})).catch(()=>null);}
+                catch(e){return Promise.resolve(null);}
+            };
+            const applyReply=reply=>{
+                const d=reply&&reply.ok&&reply.diagnostics;
+                if(!d)return false;
+                enabled=!!d.enabled;
+                const nextSession=Number(d.session||0),nextSequence=Number(d.nextSequence||0);
+                if(nextSession!==session||(nextSequence>0&&(nextSequence-1)<lastSeq)){
+                    session=nextSession;lastSeq=0;
+                }
+                if(Array.isArray(d.entries)){
+                    let last=lastSeq;
+                    for(const entry of d.entries){
+                        const seq=Number(entry&&entry.sequence||0);
+                        if(!seq||seq<=last)continue;
+                        const cat=String(entry.category||'system');
+                        const kind=cat==='error'?'error':cat==='timing'?'info'
+                            :cat==='routing'?'worklet':cat==='system'?'sys':'info';
+                        pushLine(kind,`[native:${cat}] #${seq} ${String(entry.text||'')}`);
+                        last=seq;
+                    }
+                    if(last>lastSeq)lastSeq=last;
+                }
+                if(typeof d.text==='string')nativeText=d.text;
+                updateUI();
+                return true;
+            };
+            const refresh=()=>{
+                const snapshotEpoch=epoch,current=++ticket;
+                return nativeCall('get').then(reply=>{
+                    if(snapshotEpoch!==epoch||current!==ticket)return false;
+                    return applyReply(reply);
+                });
+            };
+            const nativeAction=action=>{
+                epoch++;ticket++;
+                const snapshotEpoch=epoch,current=ticket;
+                return nativeCall(action).then(reply=>{
+                    if(snapshotEpoch!==epoch||current!==ticket)return reply;
+                    applyReply(reply);
+                    return reply;
+                });
+            };
+            const startPoll=()=>{
+                stopPoll();
+                if(!enabled)return;
+                pollTimer=setInterval(()=>{
+                    if(!enabled){stopPoll();return;}
+                    refresh();
+                },500);
+            };
+            const buildText=()=>lines.map(l=>`[${l.t}] [${l.kind}] ${l.text}`).join('\n');
+            const copyText=async()=>{
+                await refresh();
+                const text=buildText();
+                lastCopyText=text;
+                if(!text){pushLine('sys','Copy to clipboard skipped: log is empty.');return false;}
+                const fallback=()=>{
+                    try{
+                        const ta=document.createElement('textarea');
+                        ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+                        document.body.appendChild(ta);ta.focus();ta.select();
+                        const ok=document.execCommand('copy');
+                        document.body.removeChild(ta);
+                        pushLine('sys',ok?`Copied ${lines.length} log line(s) to clipboard (fallback).`:'Clipboard copy failed: execCommand rejected.');
+                        return ok;
+                    }catch(err){pushLine('sys',`Clipboard copy failed: ${err.message}`);return false;}
+                };
+                if(navigator.clipboard&&navigator.clipboard.writeText){
+                    try{await navigator.clipboard.writeText(text);pushLine('sys',`Copied ${lines.length} log line(s) to clipboard.`);return true;}
+                    catch(e){return fallback();}
+                }
+                return fallback();
+            };
+            if(toggleBtn)toggleBtn.addEventListener('click',()=>{
+                if(enabled){stopPoll();nativeAction('disable');}
+                else{lastSeq=0;nativeAction('enable').then(()=>{if(enabled)startPoll();});}
+            });
+            if(clearBtn)clearBtn.addEventListener('click',()=>{
+                lines.length=0;if(logEl)logEl.textContent='';
+                pushLine('sys','Log cleared.');lastSeq=0;nativeAction('clear');
+            });
+            if(snapshotBtn)snapshotBtn.addEventListener('click',()=>{
+                refresh().then(reply=>{
+                    const d=reply&&reply.diagnostics;
+                    pushLine('sys',`=== NATIVE DIAGNOSTICS SNAPSHOT === enabled=${d&&d.enabled?1:0} entries=${d&&d.count||0} dropped=${d&&d.dropped||0} capacity=${d&&d.capacity||0} === END SNAPSHOT ===`);
+                });
+            });
+            if(copyBtn)copyBtn.addEventListener('click',()=>{copyText();});
+            if(saveBtn)saveBtn.addEventListener('click',()=>{
+                refresh().then(()=>{
+                    const blob=new Blob([buildText()],{type:'text/plain'});
+                    const a=document.createElement('a');
+                    a.href=URL.createObjectURL(blob);
+                    a.download=`ascii-looper-debug-${new Date().toISOString().replace(/[:.]/g,'-')}.txt`;
+                    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+                });
+            });
+            window.addEventListener('pagehide',stopPoll);
+            window.AionDiagnosticsUi={lastCopyText:()=>lastCopyText,state:()=>({enabled,session,lastSeq,lines:lines.length,nativeText})};
+            updateUI();
+            refresh();
+        };
+        installNativeDiagnosticsUi();
         let markerKey='';window.addEventListener('resize',()=>markerKey='');
         const rows = [], liveRows = [], liveMixerRows = [], input = document.getElementById('inputTracksContainer');
         let liveMasterRow=null,liveInputRow=null;
@@ -274,6 +425,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
         [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,masterRecBtn,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        for(const button of document.querySelectorAll('#mod-debug button')) enable(button);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         const inputFxPresetHostedById=new Map();

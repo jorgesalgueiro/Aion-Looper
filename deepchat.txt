@@ -1,9 +1,8 @@
+From Echo 2027-01-02. Source checkpoint: latest accepted pushed main at dispatch. Owner queue editors-preview-20270102/debug.
 TASK TYPE: implementation
-FEATURE IDENTITY: Opt-in bounded verbose diagnostics for recording, routing, FX/preset commands, audio errors and timing (remaining owner preview item 5)
-ACTIVE ASSIGNMENT: After the accepted fx stage, deliver opt-in bounded verbose diagnostics separate from performance controls, covering recording, routing, FX/preset commands, audio errors and timing with easy copy, redaction, no audio or private data and no telemetry, and no callback logging or locks.
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main
+ACTIVE ASSIGNMENT: Integrate the collapsed Config DEBUG panel with accepted native diagnostics. Use one authoritative stream, opt-in and bounded, no private data, no telemetry, no callback work. Verify keyboard isolation, copy fallback races, error line and actual runtime vs requested audio settings. Reconcile the isolated changes in build/parallel-debug-source against current main. Read build/agent-automation/parallel-debug/original-task.txt and build/agent-automation/parallel-debug/audit-1798890094702851200/audit-report.json. Do not import handoffs, modify isolated source, or overwrite newer changes.
 ACCEPTANCE CHECKLIST:
-- Add an explicit opt-in diagnostics source separate from performance controls, preserving existing manual and UI layout without unapproved redesign
-- Bound entries and memory deterministically, redact private paths and audio data, and support easy copy
-- Emit recording, routing, FX/preset command, audio error and timing events only off the audio callback with zero callback allocation, logging or locks
-- Cover rapid command storms, buffer rollover, redaction, disabled default, copy and reload via focused tests plus real WebView2 UI at 64/128
-- Preserve saved project and state compatibility and existing audio/timing behavior, run applicable Windows/Linux checks and obtain fresh independent review before guarded commit and push
+- Verify reviewed snapshot and include relevant new files, reconcile rather than wholesale replacement, preserve saved projects, existing UI and all private paths.
+- Require relevant frontend, real packaged-style native WebView interactions and affected Windows/Linux 64/128 audio/state checks. Keep RAM and compiler caps. No callback allocations or locks.
+- Require fresh integrated independent review and guarded push before next stage. Keep editors-preview-20270102/debug marker through repair.

@@ -7888,14 +7888,236 @@ static int savedStateCompatibilityTests(int block){
     root.deleteRecursively();
     return 0;
 }
+void diagnosticsLogUnitTests() {
+    using Category=aion::DiagnosticLog::Category;
+    aion::DiagnosticLog log;
+    check(!log.enabled()&&log.size()==0&&log.droppedCount()==0&&log.session()==0,"diagnostics log disabled default");
+    const auto addRaw=[&](const char* text,std::int64_t timestamp){
+        return log.add(Category::command,text,std::strlen(text),timestamp);
+    };
+    check(!addRaw("hidden",1),"disabled diagnostics rejects entries");
+    log.enable();
+    check(log.enabled()&&log.session()==1,"diagnostics log enable starts session");
+    auto sanitize=[&](const char* input){
+        char out[aion::DiagnosticLog::maxStoredText]{};
+        const auto n=aion::DiagnosticLog::sanitize(input,std::strlen(input),out,sizeof(out));
+        check(out[n]=='\0'&&n<aion::DiagnosticLog::maxStoredText,"diagnostics sanitizer termination");
+        return juce::String::fromUTF8(out);
+    };
+    check(sanitize("C:\\Users\\jorge\\private\\voice.wav")=="<path>","drive path redacted");
+    check(sanitize("/home/jorge/private/take.wav")=="<path>","posix path redacted");
+    check(sanitize("\\\\server\\share\\secret.aionp")=="<path>","unc path redacted");
+    check(sanitize("loop.wav")=="<path>","audio file token redacted");
+    check(sanitize("notes.txt")=="notes.txt","ordinary token retained");
+    check(sanitize("a\r\nb\tc")=="a b c","controls normalized");
+    check(sanitize("C:\\My Folder\\voice.wav")=="<path>","path with spaces redacted");
+    std::string opaque(80,'A');
+    check(sanitize(opaque.c_str())=="<redacted>","long opaque token redacted");
+    for(int i=0;i<300;++i){
+        char text[32]{};
+        std::snprintf(text,sizeof(text),"entry-%d",i);
+        check(log.add(Category::command,text,std::strlen(text),1000+i),"diagnostics entry accepted");
+    }
+    check(log.size()==aion::DiagnosticLog::capacity&&log.droppedCount()==44&&log.nextSequence()==301,
+        "diagnostics ring rollover counts");
+    check(log.at(0).sequence==45&&log.at(log.size()-1).sequence==300,
+        "diagnostics ring chronological order");
+    check(std::string_view(log.at(0).text.data())==std::string_view("entry-44"),
+        "diagnostics oldest retained entry");
+    log.disable();
+    check(!log.enabled()&&log.size()==256,"disable retains entries");
+    check(!addRaw("hidden2",2),"disabled diagnostics rejects new entries");
+    log.enable();
+    check(log.session()==2&&log.size()==0&&log.droppedCount()==0&&log.nextSequence()==1,
+        "reenable resets bounded session");
+    std::string longText(599,'x');
+    for(std::size_t i=5;i<longText.size();i+=6)longText[i]=' ';
+    check(log.add(Category::command,longText.c_str(),longText.size(),5),"long text accepted");
+    check(log.at(0).length<=aion::DiagnosticLog::maxMessageLength&&log.at(0).length>0,
+        "diagnostics text bounded");
+    log.clear();
+    check(log.enabled()&&log.size()==0&&log.droppedCount()==0,"clear retains enabled state");
+    log.disable();
+    check(!log.enabled()&&log.size()==0,"disable after clear");
+}
+int diagnosticsProcessorTests(int block) {
+    diagnosticsLogUnitTests();
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-diagnostics-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&](){audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto request=[&](juce::var value){return p->request({value});};
+    auto command=[&](std::initializer_list<std::pair<const char*,juce::var>> fields){
+        return request(object(fields));
+    };
+    auto diagnostics=[&](const char* action){
+        return request(object({{"operation","diagnostics"},{"action",action}}));
+    };
+    auto snapshot=[&](){return request(object({{"operation","snapshot"}}));};
+    auto timed=[&](juce::var value){
+        const auto s=snapshot();
+        if(auto* o=value.getDynamicObject()){
+            o->setProperty("generation",static_cast<int>(s["generation"]));
+            o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        }
+        return request(value);
+    };
+    pump();
+    auto initial=diagnostics("get");
+    check(bool(initial["ok"])&&initial["diagnostics"].isObject(),"diagnostics get available");
+    check(!bool(initial["diagnostics"]["enabled"])&&int(initial["diagnostics"]["count"])==0
+        &&int(initial["diagnostics"]["dropped"])==0&&initial["diagnostics"]["entries"].size()==0,
+        "diagnostics disabled default");
+    check(int(initial["diagnostics"]["capacity"])==static_cast<int>(aion::DiagnosticLog::capacity)
+        &&int(initial["diagnostics"]["maxMessageLength"])==static_cast<int>(aion::DiagnosticLog::maxMessageLength)
+        &&bool(initial["diagnostics"]["redacted"])&&!bool(initial["diagnostics"]["telemetry"]),
+        "diagnostics bounded metadata exposes no telemetry");
+    check(!bool(command({{"operation","unknownDisabledProbe"}})["ok"]),
+        "unknown command rejected while diagnostics disabled");
+    check(int(diagnostics("status")["diagnostics"]["count"])==0,
+        "disabled diagnostics do not record requests");
+    juce::MemoryBlock beforeState;
+    p->getStateInformation(beforeState);
+    check(bool(diagnostics("enable")["ok"]),"diagnostics enable accepted");
+    check(bool(diagnostics("enable")["ok"]),"diagnostics enable idempotent");
+    check(bool(diagnostics("get")["ok"]),"diagnostics get after enable");
+    check(bool(diagnostics("disable")["ok"]),"diagnostics disable accepted");
+    juce::MemoryBlock afterState;
+    p->getStateInformation(afterState);
+    check(beforeState.getSize()==afterState.getSize()
+        &&std::memcmp(beforeState.getData(),afterState.getData(),beforeState.getSize())==0,
+        "diagnostics lifecycle leaves saved state byte-identical");
+    auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    restored->setStateInformation(beforeState.getData(),static_cast<int>(beforeState.getSize()));
+    const auto restoredDiag=restored->request({object({{"operation","diagnostics"},{"action","get"}})});
+    check(bool(restoredDiag["ok"])&&!bool(restoredDiag["diagnostics"]["enabled"])
+        &&int(restoredDiag["diagnostics"]["count"])==0,
+        "restored processor diagnostics disabled default");
+    restored.reset();
+    pump();
+    auto enabled=diagnostics("enable");
+    check(bool(enabled["ok"])&&bool(enabled["diagnostics"]["enabled"]),"diagnostics enabled for capture");
+    const auto session=static_cast<juce::int64>(enabled["diagnostics"]["session"]);
+    check(session>=2,"diagnostics enable starts fresh session");
+    auto capturedInitial=diagnostics("get");
+    check(static_cast<juce::int64>(capturedInitial["diagnostics"]["session"])==session,
+        "diagnostics session stable");
+    check(int(capturedInitial["diagnostics"]["count"])==1,"enable records system event");
+    check(bool(command({{"operation","setParameter"},{"id","inputMonitor"},{"value",0}})["ok"]),
+        "routing fixture accepted");
+    check(bool(command({{"operation","setParameter"},{"id","autoPlayAfterRecord"},{"value",0}})["ok"]),
+        "recording fixture accepted");
+    check(bool(timed(object({{"operation","dusk"},{"track",0},{"action","enable"},{"enabled",true}}))["ok"]),
+        "fx fixture accepted");
+    check(bool(timed(object({{"operation","signalChain"},{"track",0},{"action","preset"},{"preset","Vocal Air"}}))["ok"]),
+        "preset fixture accepted");
+    check(!bool(command({{"operation","setParameter"},{"id","noSuchParameter"},{"value",1}})["ok"]),
+        "error fixture rejected");
+    check(!bool(command({{"operation","diagnosticsRedactionProbe"},
+        {"action","C:\\Users\\jorge\\private\\voice.wav"}})["ok"]),
+        "redaction request rejected");
+    auto captured=diagnostics("get");
+    check(bool(captured["ok"])&&bool(captured["diagnostics"]["enabled"]),"diagnostics captured");
+    const auto entries=captured["diagnostics"]["entries"];
+    check(entries.isArray()&&entries.size()>0,"diagnostics entries returned");
+    bool sawRecording=false,sawRouting=false,sawFx=false,sawPreset=false,sawError=false,sawTiming=false;
+    bool sawRedactedPath=false;
+    const auto fullText=captured["diagnostics"]["text"].toString();
+    check(fullText.startsWith("AION DIAGNOSTICS "),"diagnostics copy header");
+    check(fullText.contains("entries="),"diagnostics copy summary");
+    for(int i=0;i<entries.size();++i){
+        const auto& entry=entries[i];
+        const auto category=entry["category"].toString();
+        const auto text=entry["text"].toString();
+        check(static_cast<juce::int64>(entry["sequence"])>0&&entry["timestampMs"].isInt64(),
+            "diagnostics entry identity retained");
+        check(text.length()>0&&text.length()<=aion::DiagnosticLog::maxMessageLength,
+            "diagnostics message bounded");
+        if(category=="recording")sawRecording=true;
+        if(category=="routing")sawRouting=true;
+        if(category=="fx")sawFx=true;
+        if(category=="preset")sawPreset=true;
+        if(category=="error")sawError=true;
+        if(category=="timing")sawTiming=true;
+        if(text.contains("<path>"))sawRedactedPath=true;
+        check(!text.containsIgnoreCase("jorge")&&!text.containsIgnoreCase("Users")
+            &&!text.containsIgnoreCase("voice.wav")&&!fullText.containsIgnoreCase("jorge")
+            &&!fullText.containsIgnoreCase("voice.wav"),
+            "diagnostics redacts private path data");
+        check(!text.containsIgnoreCase("samples="),"diagnostics never includes audio data");
+    }
+    check(sawRecording&&sawRouting&&sawFx&&sawPreset&&sawError&&sawTiming,
+        "diagnostics categories captured");
+    check(sawRedactedPath,"diagnostics request path redacted");
+    check(fullText.contains("[recording]")&&fullText.contains("[routing]")
+        &&fullText.contains("[fx]")&&fullText.contains("[preset]")
+        &&fullText.contains("[error]")&&fullText.contains("[timing]"),
+        "diagnostics copy includes categories");
+    const auto status=diagnostics("status");
+    check(bool(status["ok"])&&bool(status["diagnostics"]["enabled"]),"diagnostics status ok");
+    check(int(status["diagnostics"]["count"])==entries.size(),"status count matches entries");
+    const auto cleared=diagnostics("clear");
+    check(bool(cleared["ok"])&&bool(cleared["diagnostics"]["enabled"])
+        &&int(cleared["diagnostics"]["count"])==0&&int(cleared["diagnostics"]["dropped"])==0,
+        "diagnostics clear resets bounded entries");
+    const auto seqBefore=static_cast<juce::int64>(cleared["diagnostics"]["nextSequence"]);
+    constexpr int storm=400;
+    for(int i=0;i<storm;++i)
+        check(!bool(command({{"operation","diagnosticsStorm"},{"action","x"}})["ok"]),
+            "storm unknown command rejected");
+    auto stormResult=diagnostics("get");
+    const auto stormEntries=stormResult["diagnostics"]["entries"];
+    const auto seqAfter=static_cast<juce::int64>(stormResult["diagnostics"]["nextSequence"]);
+    const auto added=seqAfter-seqBefore;
+    check(added==static_cast<juce::int64>(storm)*2,"diagnostics storm recorded every entry");
+    check(int(stormResult["diagnostics"]["count"])==static_cast<int>(aion::DiagnosticLog::capacity),
+        "diagnostics ring bounded during storm");
+    check(static_cast<juce::int64>(stormResult["diagnostics"]["dropped"])
+        ==added-static_cast<juce::int64>(aion::DiagnosticLog::capacity),
+        "diagnostics dropped count exact");
+    check(stormEntries.size()==static_cast<int>(aion::DiagnosticLog::capacity)
+        &&static_cast<juce::int64>(stormEntries[0]["sequence"])
+            ==seqAfter-static_cast<juce::int64>(aion::DiagnosticLog::capacity)
+        &&static_cast<juce::int64>(stormEntries[stormEntries.size()-1]["sequence"])==seqAfter-1,
+        "diagnostics rollover order exact");
+    check(stormResult["diagnostics"]["text"].toString().length()<120000,
+        "diagnostics copy text bounded");
+    const auto disabled=diagnostics("disable");
+    check(bool(disabled["ok"])&&!bool(disabled["diagnostics"]["enabled"]),
+        "diagnostics disable accepted");
+    const auto retained=disabled["diagnostics"]["entries"].size();
+    check(retained>0,"disable retains entries for copy");
+    check(!bool(command({{"operation","diagnosticsStormDisabled"}})["ok"]),
+        "disabled storm probe rejected");
+    check(int(diagnostics("status")["diagnostics"]["count"])==retained,
+        "disabled state stops logging");
+    const auto reenabled=diagnostics("enable");
+    check(bool(reenabled["ok"])&&bool(reenabled["diagnostics"]["enabled"])
+        &&static_cast<juce::int64>(reenabled["diagnostics"]["session"])>session
+        &&int(reenabled["diagnostics"]["count"])==1&&int(reenabled["diagnostics"]["dropped"])==0,
+        "diagnostics reenable starts fresh bounded session");
+    p.reset();
+    recoveryDirectory.deleteRecursively();
+    std::cout<<"PASS diagnostics bounded redacted opt-in lifecycle at "<<block<<'\n';
+    return 0;
+}
 int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--drone")
         return droneProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
-    if (argc >= 2 && juce::String(argv[1]) == "--sampler")
-        return samplerProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--sampler") {
+        const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
+        if(const auto diagnosticsResult=diagnosticsProcessorTests(block))return diagnosticsResult;
+        return samplerProcessorTests(block);
+    }
     if (argc >= 2 && juce::String(argv[1]) == "--wav-export")
         return loopWavExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--project-save") {
@@ -7905,6 +8127,7 @@ int main(int argc, char **argv) {
         // after the unchanged save suite so the new native slice is mapped.
         const auto result=projectSaveProcessorTests(block);
         if(result)return result;
+        if(const auto diagnosticsResult=diagnosticsProcessorTests(block))return diagnosticsResult;
         if(const auto wavResult=loopWavExportProcessorTests(block))return wavResult;
         const auto droneResult=droneProcessorTests(block);
         if(droneResult)return droneResult;
