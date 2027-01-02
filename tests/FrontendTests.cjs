@@ -4355,3 +4355,73 @@ ${looper.slice(titleStart,titleEnd)}
  assert(looper.includes('presetCatalog?.chain?.loop')&&looper.includes('curated:true'),'loop curated chain selections route through the shared signalChain preset command with curated marker');
  console.log('PASS: CONFIG audio-device and persistent multi-folder plugin controls use shared native operations without replacing Inputs & Plugins');
 }
+// CONFIG folder feedback must keep warning suffixes visible after a completed scan
+// without outranking active scan or folder-chooser status.
+(async()=>{
+ const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const from=looper.indexOf('        function pluginScanStatusKey(scan){');
+ const to=looper.indexOf('        loadNativeAudioConfig();',from);
+ assert(from>=0&&to>from,'Locate native config plugin status policy');
+ const makeEl=id=>{const el={id,style:{},dataset:{},attributes:{},children:[],textContent:'',value:'',disabled:false,_listeners:{},
+  addEventListener(type,fn){(this._listeners[type]??=[]).push(fn);},
+  async emit(type,event={}){for(const fn of this._listeners[type]||[])await fn({preventDefault(){},...event});},
+  append(...nodes){this.children.push(...nodes);},
+  replaceChildren(){this.children=[];},
+  setAttribute(name,value){this.attributes[name]=value;}};return el;};
+ const elements=Object.fromEntries(['native-config-plugin-path','native-config-plugin-add','native-config-plugin-browse','native-config-plugin-scan','native-config-plugin-cancel','native-config-plugin-list','native-config-plugin-status'].map(id=>[id,makeEl(id)]));
+ const calls=[],notices=[];let refreshCalls=0;let replies={};
+ const context={
+  document:{getElementById:id=>elements[id],createElement:tag=>makeEl(tag)},
+  configPluginPath:elements['native-config-plugin-path'],configPluginAdd:elements['native-config-plugin-add'],
+  configPluginBrowse:elements['native-config-plugin-browse'],configPluginScan:elements['native-config-plugin-scan'],
+  configPluginCancel:elements['native-config-plugin-cancel'],configPluginList:elements['native-config-plugin-list'],
+  configPluginStatus:elements['native-config-plugin-status'],
+  configPluginFoldersKey:'',configPluginActionBusy:false,configPluginFeedback:null,
+  snapshot:{pluginScanFolders:['/base'],pluginScan:{active:false,serial:2,completedSerial:2,status:'Scan complete: 3 plugins discovered',error:'',chooserOpen:false,chooserStatus:''}},
+  rpc:async request=>{calls.push(request);return replies[request.action];},
+  notify:message=>notices.push(message),
+ };
+ context.refresh=()=>{refreshCalls++;context.__render();};
+ vm.runInNewContext(looper.slice(from,to)+'\nglobalThis.__render=renderNativeConfigPluginState;',context);
+ const status=context.configPluginStatus;
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 3 plugins discovered');
+ context.configPluginPath.value='/new';
+ replies.addPath={ok:true,folders:['/base','/new'],warning:'already indexed'};
+ await elements['native-config-plugin-add'].emit('click');
+ assert.equal(status.textContent,'Added plugin scan folder (already indexed)','addPath warning suffix is shown');
+ context.__render();context.__render();
+ assert.equal(status.textContent,'Added plugin scan folder (already indexed)','completed-scan status does not overwrite addPath warning feedback');
+ context.configPluginPath.value='/other';
+ replies.addPath={ok:true,folders:['/base','/new','/other']};
+ await elements['native-config-plugin-add'].emit('click');
+ assert.equal(status.textContent,'Added plugin scan folder','normal addPath success stays warning-free');
+ context.__render();
+ assert.equal(status.textContent,'Added plugin scan folder','completed-scan status does not overwrite addPath success feedback');
+ context.__render();
+ const removeRow=context.configPluginList.children.find(row=>row.children[0]?.textContent==='/base');
+ assert(removeRow&&typeof removeRow.children[1].emit==='function','folder row exposes REMOVE control');
+ replies.removePath={ok:true,folders:['/new','/other'],warning:'folder missing on disk'};
+ await removeRow.children[1].emit('click');
+ assert.equal(status.textContent,'Removed plugin scan folder (folder missing on disk)','removePath warning suffix survives immediate refresh');
+ context.__render();
+ assert.equal(status.textContent,'Removed plugin scan folder (folder missing on disk)','completed-scan status does not overwrite removePath warning feedback');
+ context.snapshot.pluginScan={active:true,serial:4,completedSerial:2,status:'Scanning 2 plugin folders...',error:'',chooserOpen:false,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Scanning 2 plugin folders...','active scan status outranks local folder feedback');
+ context.snapshot.pluginScan={active:false,serial:4,completedSerial:4,status:'Scan complete: 5 plugins discovered',error:'',chooserOpen:false,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Scan complete: 5 plugins discovered','new completed scan replaces suppressed folder feedback');
+ context.configPluginPath.value='/x';
+ replies.addPath={ok:true,folders:['/new','/other','/x'],warning:'warn'};
+ await elements['native-config-plugin-add'].emit('click');
+ assert.equal(status.textContent,'Added plugin scan folder (warn)');
+ context.snapshot.pluginScan={...context.snapshot.pluginScan,chooserOpen:true,chooserStatus:''};
+ context.__render();
+ assert.equal(status.textContent,'Choose a folder in the native dialog...','folder chooser fallback outranks local folder feedback');
+ context.snapshot.pluginScan={...context.snapshot.pluginScan,chooserStatus:'Custom chooser status'};
+ context.__render();
+ assert.equal(status.textContent,'Custom chooser status','folder chooser status outranks local folder feedback');
+ assert.equal(notices.length,0);
+ console.log('PASS: CONFIG folder add/remove warning suffixes stay visible after completed scans while active scan and chooser status retain precedence');
+})().catch(error=>{console.error(error);process.exitCode=1;});

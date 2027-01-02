@@ -1,9 +1,10 @@
 AUTHOR: Independent audit, 2 January 2027.
-SOURCE CHECKPOINT: 91e58591a533ac7129292e6cff49250fbc7ad07d + accepted read-only metadata overwrite candidate.
+SOURCE CHECKPOINT: 5415b16e87ee998828c1859f30d81a3f779320e7 (pending guarded acceptance of this candidate).
 TASK TYPE: implementation
-FEATURE IDENTITY: Native Config plugin-folder actions surface backup cleanup recovery warnings in the existing UI status
-ACTIVE ASSIGNMENT: In resources/native/looper.js, surface the existing pluginLibrary addPath/removePath reply "warning" field in the existing configPluginStatus element when the folder change succeeds, preserving current success text, error handling, folder rendering, scan state and layout. Do not change native DSP, state schemas, visible layout, controls or protected files.
+FEATURE IDENTITY: Native Config plugin-folder chooser completion status and authoritative folder/scan replies remain coherent with cleanup warnings
+ACTIVE ASSIGNMENT: In resources/native/looper.js, surface the backend chooser completion result (added folder, cancellation, or error) after chooserOpen becomes false, and apply reply.folders and reply.scanState from addPath/removePath so cleanup feedback is keyed to the authoritative scan state. Add focused FrontendTests coverage.
 ACCEPTANCE CHECKLIST:
-- AddPath and removePath success replies carrying a cleanup-recovery warning show that warning in configPluginStatus while normal success stays warning-free.
-- Existing plugin folder add/remove/browse/scan, reload and error behavior remains unchanged.
-- Frontend syntax and focused contract checks pass and fresh independent state/UI review confirms no layout, schema or ownership regression.
+- After the native folder chooser closes, its completion status is shown in configPluginStatus and is not replaced by placeholder or stale completed-scan text.
+- addPath/removePath success warnings remain visible across completed scans even when the reply scanState advances relative to the polled snapshot; normal success stays warning-free.
+- Active-scan and open-chooser precedence, error handling, folder rendering, layout, schemas and native DSP remain unchanged.
+- Focused frontend assertions and looper.js syntax checks pass with fresh independent UI/state review and no protected-file changes.

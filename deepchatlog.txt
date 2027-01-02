@@ -23452,3 +23452,47 @@ ACCEPTANCE CHECKLIST:
 - Product/test source bytes remain identical to the audited candidate; protected owner/private paths stay unstaged and unchanged.
 - Coordinator Windows/Linux 64/128 validation passes, including linux-isolated-project-contracts, processor-project-64/128, reaper-export-64/128 and the previously blocked sampler/master-record/UI checks as scheduled.
 - Fresh independent state/concurrency review of ProjectRecentStore::persist, savePluginScanFolders and publishSingleFileWithBackup confirms retention of exact JSON, read-only overwrite, rollback and cleanup recovery reporting.
+AUTHOR: Independent audit, 2 January 2027.
+SOURCE CHECKPOINT: 91e58591a533ac7129292e6cff49250fbc7ad07d + accepted read-only metadata overwrite candidate.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config plugin-folder actions surface backup cleanup recovery warnings in the existing UI status
+ACTIVE ASSIGNMENT: In resources/native/looper.js, surface the existing pluginLibrary addPath/removePath reply "warning" field in the existing configPluginStatus element when the folder change succeeds, preserving current success text, error handling, folder rendering, scan state and layout. Do not change native DSP, state schemas, visible layout, controls or protected files.
+ACCEPTANCE CHECKLIST:
+- AddPath and removePath success replies carrying a cleanup-recovery warning show that warning in configPluginStatus while normal success stays warning-free.
+- Existing plugin folder add/remove/browse/scan, reload and error behavior remains unchanged.
+- Frontend syntax and focused contract checks pass and fresh independent state/UI review confirms no layout, schema or ownership regression.AUTHOR: DeepSeek implementation, 2 January 2027.
+SOURCE CHECKPOINT: 5415b16e87ee998828c1859f30d81a3f779320e7 + candidate edit.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config plugin-folder actions surface backup cleanup recovery warnings in the existing UI status
+ACTIVE ASSIGNMENT STATUS: candidate ready for supervisor validation/audit.
+OUTCOME: resources/native/looper.js addPath/removePath success handlers now append reply.warning as " (warning)" to the existing configPluginStatus success text ("Added/Removed plugin scan folder"). Normal success remains unchanged; error handling, folder rendering, scan state, native DSP, schemas, layout and controls untouched. Changed file: resources/native/looper.js only.
+REPRODUCER/EVIDENCE: node --check resources/native/looper.js passed (exit 0).
+REMAINING: configured frontend syntax/contract checks, applicable Windows/Linux validation and fresh independent state/UI review. No new test added; verified by direct source diff and syntax check.
+AUTHOR: Independent audit, 2 January 2027.
+SOURCE CHECKPOINT: 5415b16e87ee998828c1859f30d81a3f779320e7 + candidate edit (resources/native/looper.js).
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config plugin-folder cleanup warnings remain visible in configPluginStatus after any completed plugin scan
+ACTIVE ASSIGNMENT: In resources/native/looper.js, prevent addPath/removePath success feedback (including reply.warning) from being immediately overwritten by renderNativeConfigPluginState() when snapshot.pluginScan.status retains a previous non-Idle completed-scan status such as "Scan complete: N plugins discovered". Preserve active-scan and folder-chooser status precedence, existing folder add/remove/browse/scan/reload/error behavior, layout, controls, scan state data, schemas and native DSP. Add a focused assertion in tests/FrontendTests.cjs covering the warning suffix and post-scan visibility.
+Smallest reproducer: open Config after one completed scan so snapshot.pluginScan.status is non-Idle, then have a folder REMOVE return ok with warning; resources/native/looper.js:998-999 refresh path calls render at :3014 and line 1011 overwrites the warning before display. Failure evidence: build/agent-automation/runs/97f78b84d934457c8137e06fffd8caad/validation-33765ea4028a4e748620571b87768e8f.json and resources/native/looper.js lines 978-1012, 1034, 3014, 5444.
+ACCEPTANCE CHECKLIST:
+- With snapshot.pluginScan.status non-Idle from a completed scan, addPath/removePath ok replies with warning show that warning in configPluginStatus and normal success stays warning-free.
+- Active scan and chooser status still take precedence as before and folder add/remove/browse/scan/reload/error behavior remains unchanged.
+- Focused FrontendTests assertion and looper.js syntax check pass with fresh independent UI/state review confirming no layout, schema or ownership regression.AUTHOR: Implementation worker, 2 January 2027.
+SOURCE CHECKPOINT: 5415b16e87ee998828c1859f30d81a3f779320e7 + working candidate edits (resources/native/looper.js, tests/FrontendTests.cjs).
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config plugin-folder cleanup warnings remain visible in configPluginStatus after any completed plugin scan
+ACTIVE ASSIGNMENT: Candidate only; pending coordinator deterministic validation and fresh independent UI/state review. Supervisor owns acceptance and dispatch.
+
+Outcome: addPath/removePath success feedback (including reply.warning suffix) now retains precedence over stale non-Idle completed-scan snapshot status in Config. A local feedback record is keyed by scan state identity (active, chooserOpen, serial, completedSerial, status, error); active scans and folder chooser clear feedback and keep their original status precedence. Existing add/remove/browse/scan/cancel/error flows, layout, controls, scan data, schemas and native DSP are unchanged.
+
+Changed files:
+- resources/native/looper.js: configPluginFeedback keyed by pluginScanStatusKey; showPluginScanFolderFeedback for warning suffix; renderNativeConfigPluginState precedence updated; feedback cleared on folder/scan/browse/cancel actions.
+- tests/FrontendTests.cjs: focused extracted production-policy harness covering add/remove warning suffix, normal success, repeated render/poll refresh visibility, active-scan precedence, new completed scan, and chooser fallback/custom status.
+
+Verification run locally (development only; coordinator acceptance still required):
+- node --check resources/native/looper.js: pass
+- node --check tests/FrontendTests.cjs: pass
+- node tests/FrontendTests.cjs: pass (new PASS: CONFIG folder add/remove warning suffixes stay visible after completed scans while active scan and chooser status retain precedence; existing CONFIG and frontend assertions pass)
+- git diff --check -- resources/native/looper.js tests/FrontendTests.cjs: clean
+
+Remaining for deterministic validation: configured incremental Windows build, frontend/source checks, native UI smoke/mouse/full-preset matrices and fresh independent audit per coordinator. No listening/device/OS-dialog claim. No commit or push performed.
