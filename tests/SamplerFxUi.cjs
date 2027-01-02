@@ -48,6 +48,22 @@ const vm=require('node:vm');
  }
  assert.equal(shared.schema(metadata.get('B')).presets,sharedWindow.AionReverbPresetNames,'shared reverb schema uses the exported preset list');
  assert.deepEqual(Array.from(shared.schema(metadata.get('B')).names),['volume','mix','duration','decay','damp','predelay']);
+ const catalogOverdrive=shared.index('QCO').get('O');
+ assert.equal(catalogOverdrive.backend,'native:overdrive');
+ assert.deepEqual(JSON.parse(JSON.stringify(shared.index('O',[]).get('O'))),JSON.parse(JSON.stringify(catalogOverdrive)),
+  'fallback Overdrive metadata derives from the single catalog entry');
+ const droneFull=shared.fullPresetEntries([
+  {name:'Drone Wide',group:'Basic',available:true},
+  {name:'Needs Arp',available:false,reason:'Arp unavailable'},
+  {name:'',available:true}],{unavailableSuffix:' unavailable',
+  availableTitle:'Full FX preset (order, values, enabled state)',unavailableTitle:'Unavailable'});
+ assert.deepEqual(JSON.parse(JSON.stringify(droneFull.map(entry=>[entry.value,entry.group,entry.label,entry.disabled,entry.title]))),[
+  ['Drone Wide','Basic','[FULL] Drone Wide',false,'Full FX preset (order, values, enabled state)'],
+  ['Needs Arp','','[FULL] Needs Arp unavailable',true,'Arp unavailable']],'drone full-preset options keep verified labels and guards');
+ const samplerSharedFull=shared.fullPresetEntries([{name:'Init / Clean',available:true},{name:'Needs Arp',available:false}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(samplerSharedFull.map(entry=>[entry.label,entry.disabled,entry.title]))),[
+  ['[FULL] Init / Clean',false,'Load Complete Sampler FX Preset'],
+  ['[FULL] Needs Arp — unavailable',true,'Unavailable in this native build']],'sampler full-preset options keep verified labels and fallbacks');
  const eqValues=Array(24).fill(0), delayValues=[.375,4,3000,.4,0,.8,0];
  const makeChain=()=>({order:'QCDB',
   reverse:false,
@@ -190,6 +206,7 @@ const vm=require('node:vm');
  const delayState=delayTarget.state(context.snapshot);
  assert.equal(delayState.repeatMode,'exact');assert.equal(delayState.repeatCount,3);
  assert.equal(delayState.values.time,.375);
+ assert.equal(JSON.parse(delayTarget.repeatOwner(context.snapshot).epoch).delay.repeatMode,'exact','repeat owner follows the accepted repeat reply before the snapshot refreshes');
  syncSnapshot();
  // Rejected edits keep the cached accepted state coherent and report errors.
  revision+=1;
@@ -328,6 +345,7 @@ const vm=require('node:vm');
  assert.equal(eqHolder.children[1].dataset.placed,'true','bypass keeps the chain link');
  assert.equal(eqHolder.dataset.effectKey,'eq');
  assert.equal(panels[0].target.state(context.snapshot).enabled,false,'panel state shares the pending intent');
+ assert.equal(JSON.parse(panels[0].target.repeatOwner(context.snapshot).epoch).equalizer.enabled,false,'repeat owner shares the pending bypass intent');
  assert.deepEqual(staleSnapshotChain,structuredClone(context.snapshot.samplers[0].chain),'snapshot chain was not mutated by intents');
  gate();
  assert.equal((await eqPending).ok,true);
@@ -335,6 +353,7 @@ const vm=require('node:vm');
  fx.renderSamplerFx(0);
  assert.equal(eqLink.checked,false,'accepted bypass reply renders immediately');
  assert.equal(panels[0].target.state(context.snapshot).enabled,false,'panel uses accepted optimistic reply');
+ assert.equal(JSON.parse(panels[0].target.repeatOwner(context.snapshot).epoch).equalizer.enabled,false,'repeat owner uses the accepted optimistic reply');
  assert.equal(eqHolder.children[1].dataset.placed,'true','bypass accepted state preserves links');
  assert.equal(requests.at(-1).action,'chainSet');assert.equal(requests.at(-1).effect,'equalizer');
  syncSnapshot();

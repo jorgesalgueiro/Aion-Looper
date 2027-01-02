@@ -4535,8 +4535,10 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     if(entry.fullPreset){
                         const fullSource=Array.isArray(snapshot?.presetCatalog?.full?.drone)
                             ?snapshot.presetCatalog.full.drone:(Array.isArray(snapshot?.droneFullPresets)?snapshot.droneFullPresets:[]);
-                        const fullEntries=fullSource.map(entry=>({value:String(entry?.name??''),label:entry?.available?('[FULL] '+entry.name):('[FULL] '+entry.name+' unavailable'),
-                            group:String(entry?.group??''),disabled:!entry?.available,title:entry?.available?'Full FX preset (order, values, enabled state)':String(entry?.reason||'Unavailable')})).filter(entry=>entry.value);
+                        const fullEntries=window.AionTrackFx.fullPresetEntries(fullSource,{
+                            unavailableSuffix:' unavailable',
+                            availableTitle:'Full FX preset (order, values, enabled state)',
+                            unavailableTitle:'Unavailable'});
                         window.AionTrackFx.syncOptions(entry.fullPreset,fullEntries,'-- FULL --');
                         entry.fullPreset.disabled=!enabled();
                     }

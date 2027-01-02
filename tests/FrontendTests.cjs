@@ -1889,12 +1889,18 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const loop=catalog.find(entry=>entry.letter===meta.letter)||(meta.letter==='O'?trackFx.overdrive:null);
    assert(loop,'loop reference entry exists for '+meta.letter);
    assert.equal(meta.letter,loop.letter);
+   assert.equal(meta.backend,loop.backend);
    assert.equal(meta.color,loop.color);
    assert.equal(meta.toggle,loop.toggle);
    assert.equal(meta.panelKey,meta.letter==='O'?'drive':loop.key);
    assert.equal(trackFx.schemaName(meta),meta.letter==='T'?'distortion':meta.letter==='O'?'overdrive':meta.letter==='F'?'fuzz':meta.key);
    assert.equal(trackFx.driveIndex(meta),meta.letter==='T'?0:meta.letter==='O'?1:meta.letter==='F'?2:undefined);
   }
+  const catalogOverdrive=catalog.find(entry=>entry.letter==='O');
+  assert.deepEqual(JSON.parse(JSON.stringify(trackFx.index('O',[]).get('O'))),JSON.parse(JSON.stringify(trackIndex.get('O'))),
+   'fallback Overdrive metadata retains the single catalog backend/fields');
+  assert.equal(trackFx.index('O',[]).get('O').backend,catalogOverdrive.backend);
+  assert(looper.includes('window.AionTrackFx.fullPresetEntries(fullSource,'),'drone full-preset options reuse the shared helper');
   assert.equal(trackFx.ordered('OCQ',trackIndex).join(''),'OCQ');
   assert.deepEqual(Array.from(trackFx.orderedCatalog(catalog).map(meta=>meta.letter)),['Q','C','A','T','F','O','D','B','K','Z','G'].filter(letter=>catalog.some(meta=>meta.letter===letter)));
   const orderPattern=trackFx.orderPattern(catalog,11);

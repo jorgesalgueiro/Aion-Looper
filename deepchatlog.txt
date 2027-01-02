@@ -23599,3 +23599,18 @@ Outcome: Reconciled current main against master.patch/audit-report.json; all six
 Changed: source/plugin/Processor.cpp; tests/MasterRecordTests.cpp.
 Evidence: build/windows/focused-logs/master-repair-build-20270102T102634752817Z-07ceefbf.log; master-repair-64-20270102T102851719963Z-324a0d36.log; master-repair-128-20270102T102851701866Z-ab228149.log; master-record-ui-20270102T103210028578Z-2f86cf9a.log.
 Remaining: coordinator Windows/Linux 64/128 checks, fresh independent audio/state/concurrency review; OS dialog/device/listening unverified. No commit/push.
+TASK TYPE: implementation
+FEATURE IDENTITY: Reconciled sampler/drone regular FX chain state, shared metadata and Reverse repaint repair (owner-ordered fx stage)
+ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/fx.patch and fx/audit-report.json against current main as source material only and resolve all five findings without replacing newer accepted work such as the shared AionTrackFx adapter. Keep repairs on this stage until independent acceptance, then guarded commit and push.
+ACCEPTANCE CHECKLIST:
+- Give retained evidence for each of the five fx/audit-report.json findings or a reviewed reason it no longer applies on current main
+- Reconcile pending edits, accepted replies and stale polls in sampler links, panels and repeat controls, with immediate optimistic rendering after accepted chainSet and preserved in-flight toggle intent
+- Share drone and sampler command queues, drive mapping, supported-effect sets, ordering and preset helpers while keeping per-track state and explicit empty chains isolated
+- Reuse verified input ordering and preset helpers only where safe, preserving four-placement limits, unsupported slots, saved IDs and project compatibility
+- Add focused regressions for fast clicks, stale snapshots, rejected edits and actual WebView sampler Reverse repaint at 64/128, keep the loop reference and saved projects intact, and obtain fresh independent review before guarded pushTASK TYPE: implementation
+FEATURE IDENTITY: Reconciled sampler/drone regular FX chain state, shared metadata and Reverse repaint repair (owner-ordered fx stage)
+STATUS: candidate ready for deterministic validation and fresh independent review at 98be4bc.
+OUTCOME: Reconciled all five fx audit findings on current main. Existing shared AionTrackFx adapter already supplies optimistic sampler links/panels/repeat controls and shared drone/sampler queues; extended shared fullPresetEntries for drone/sampler, fixed fallback Overdrive metadata to derive from the single catalog (native:overdrive), and strengthened optimistic repeatOwner/backend/full-preset regressions while preserving input limits/helpers, explicit empty chains, saved IDs and UI.
+CHANGED FILES: resources/native/equalizer.js, resources/native/looper.js, tests/SamplerFxUi.cjs, tests/FrontendTests.cjs.
+LOCAL EVIDENCE (exit 0): build/agent-automation/fx-stage-logs/{sampler-fx-ui-20270102T111430369421Z-55ac0fda.log,fx-navigation-20270102T111430825529Z-06ff1fb1.log,live-drones-samplers-source-20270102T111431280469Z-1166f576.log,frontend-20270102T111431717780Z-ba101bd9.log}, plus equalizer/looper syntax logs in same directory.
+PENDING: Coordinator incremental build/checks and Windows/Linux 64/128 matrices including mapped mouse-sampler 64/128 real WebView2 Rvers repaint (existing MouseWorkflow.cjs coverage; not rerun locally), then independent acceptance before guarded commit/push.

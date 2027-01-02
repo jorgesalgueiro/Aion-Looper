@@ -1,9 +1,9 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Reconciled sampler/drone regular FX chain state, shared metadata and Reverse repaint repair (owner-ordered fx stage)
-ACTIVE ASSIGNMENT: Reconcile build/agent-automation/owner-master-shared-fx-20261227/fx.patch and fx/audit-report.json against current main as source material only and resolve all five findings without replacing newer accepted work such as the shared AionTrackFx adapter. Keep repairs on this stage until independent acceptance, then guarded commit and push.
+FEATURE IDENTITY: Opt-in bounded verbose diagnostics for recording, routing, FX/preset commands, audio errors and timing (remaining owner preview item 5)
+ACTIVE ASSIGNMENT: After the accepted fx stage, deliver opt-in bounded verbose diagnostics separate from performance controls, covering recording, routing, FX/preset commands, audio errors and timing with easy copy, redaction, no audio or private data and no telemetry, and no callback logging or locks.
 ACCEPTANCE CHECKLIST:
-- Give retained evidence for each of the five fx/audit-report.json findings or a reviewed reason it no longer applies on current main
-- Reconcile pending edits, accepted replies and stale polls in sampler links, panels and repeat controls, with immediate optimistic rendering after accepted chainSet and preserved in-flight toggle intent
-- Share drone and sampler command queues, drive mapping, supported-effect sets, ordering and preset helpers while keeping per-track state and explicit empty chains isolated
-- Reuse verified input ordering and preset helpers only where safe, preserving four-placement limits, unsupported slots, saved IDs and project compatibility
-- Add focused regressions for fast clicks, stale snapshots, rejected edits and actual WebView sampler Reverse repaint at 64/128, keep the loop reference and saved projects intact, and obtain fresh independent review before guarded push
+- Add an explicit opt-in diagnostics source separate from performance controls, preserving existing manual and UI layout without unapproved redesign
+- Bound entries and memory deterministically, redact private paths and audio data, and support easy copy
+- Emit recording, routing, FX/preset command, audio error and timing events only off the audio callback with zero callback allocation, logging or locks
+- Cover rapid command storms, buffer rollover, redaction, disabled default, copy and reload via focused tests plus real WebView2 UI at 64/128
+- Preserve saved project and state compatibility and existing audio/timing behavior, run applicable Windows/Linux checks and obtain fresh independent review before guarded commit and push

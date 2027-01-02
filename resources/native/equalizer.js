@@ -33,7 +33,8 @@
         panelKey:meta.panelKey||meta.key,
         schema:meta.schema||driveSchemas[meta.letter]||meta.key,
         driveIndex:driveSlots[meta.letter]});
-    const overdrive=entryMeta({key:'overdrive',backend:'native:drive',letter:'O',name:'Overdrive',
+    const overdrive=entryMeta(catalog.find(meta=>meta.letter==='O')||{
+        key:'overdrive',backend:'native:overdrive',letter:'O',name:'Overdrive',
         panel:'AionDrivePanel',panelKey:'drive',toggle:'Odrv',color:'red'});
     const trackFx={
         defaultChainOrder,
@@ -165,22 +166,29 @@
             }
             return entries;
         },
-        samplerFullPresetEntries(snapshot){
-            const source=Array.isArray(snapshot?.samplerFullPresets)?snapshot.samplerFullPresets
-                :(Array.isArray(snapshot?.fullPresets)?snapshot.fullPresets.map(entry=>({
-                    name:entry?.name,available:false,reason:'Sampler full preset catalog unavailable'})):[]);
+        // Shared regular-track full-preset option builder for drone and
+        // sampler targets. Only their verified native labels/fallback differ.
+        fullPresetEntries(source,options={}){
+            const unavailableSuffix=options.unavailableSuffix??' — unavailable';
+            const availableTitle=options.availableTitle??'Load Complete Sampler FX Preset';
+            const unavailableTitle=options.unavailableTitle??'Unavailable in this native build';
             const entries=[];
-            for(const entry of source){
+            for(const entry of Array.isArray(source)?source:[]){
                 const name=String(entry?.name??'');
                 if(!name)continue;
                 const available=!!entry?.available;
                 entries.push({value:name,group:String(entry?.group??''),
-                    label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',
+                    label:available?'[FULL] '+name:'[FULL] '+name+unavailableSuffix,
                     disabled:!available,
-                    title:available?'Load Complete Sampler FX Preset'
-                        :String(entry?.reason||'Unavailable in this native build')});
+                    title:available?availableTitle:String(entry?.reason||unavailableTitle)});
             }
             return entries;
+        },
+        samplerFullPresetEntries(snapshot){
+            const source=Array.isArray(snapshot?.samplerFullPresets)?snapshot.samplerFullPresets
+                :(Array.isArray(snapshot?.fullPresets)?snapshot.fullPresets.map(entry=>({
+                    name:entry?.name,available:false,reason:'Sampler full preset catalog unavailable'})):[]);
+            return trackFx.fullPresetEntries(source);
         },
         syncOptions(select,entries,placeholder){
             const key=JSON.stringify(entries.map(entry=>[entry.value,entry.label,entry.title||'',!!entry.disabled,entry.group||'']));
