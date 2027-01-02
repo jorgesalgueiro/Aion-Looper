@@ -1,162 +1,875 @@
 // Native controls for the preserved ASCII interface. Audio stays in C++.
 (() => {
     'use strict';
+    // NATIVE_DIAGNOSTICS_BEGIN
+    // One shared client for the accepted native message-owner diagnostics
+    // stream. Both DEBUG views mirror this single bounded, redacted stream and
+    // share one poll interval while verbose capture is enabled.
+    function createNativeDiagnostics({rpc, window}) {
+        const CATEGORIES = new Set(['system','recording','routing','fx','preset','error','timing','command']);
+        const state = {
+            loaded: false, enabled: false, session: 0, nextSequence: 0, count: 0,
+            dropped: 0, capacity: 0, maxMessageLength: 0, entries: [], text: '',
+            signature: 'unloaded'
+        };
+        const listeners = new Set();
+        let ticket = 0, pollTimer = null, disposed = false;
+        const finiteInteger = (value, min = 0) =>
+            typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= min
+                ? value : null;
+        const parseState = reply => {
+            if (!reply || typeof reply !== 'object' || reply.ok !== true) return null;
+            const data = reply.diagnostics;
+            if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+            const entries = [];
+            if (Array.isArray(data.entries)) {
+                for (const raw of data.entries) {
+                    if (!raw || typeof raw !== 'object') continue;
+                    const sequence = finiteInteger(raw.sequence, 1);
+                    const timestampMs = finiteInteger(raw.timestampMs, 0);
+                    if (sequence === null || timestampMs === null) continue;
+                    const category = typeof raw.category === 'string' && CATEGORIES.has(raw.category)
+                        ? raw.category : 'system';
+                    const text = typeof raw.text === 'string' ? raw.text : '';
+                    entries.push({sequence, timestampMs, category, text});
+                }
+            }
+            const next = {
+                loaded: true,
+                enabled: data.enabled === true,
+                session: finiteInteger(data.session, 0) ?? 0,
+                nextSequence: finiteInteger(data.nextSequence, 0) ?? 0,
+                count: finiteInteger(data.count, 0) ?? entries.length,
+                dropped: finiteInteger(data.dropped, 0) ?? 0,
+                capacity: finiteInteger(data.capacity, 0) ?? 0,
+                maxMessageLength: finiteInteger(data.maxMessageLength, 0) ?? 0,
+                entries,
+                text: typeof data.text === 'string' ? data.text : '',
+                signature: ''
+            };
+            next.signature = [next.enabled ? 1 : 0, next.session, next.nextSequence,
+                next.count, next.dropped, next.capacity, next.maxMessageLength,
+                entries.map(entry => `${entry.sequence}:${entry.category}:${entry.text}`).join('\u0001')].join('|');
+            return next;
+        };
+        const stopPoll = () => {
+            if (pollTimer !== null) {
+                if (typeof window.clearInterval === 'function') window.clearInterval(pollTimer);
+                pollTimer = null;
+            }
+        };
+        const startPoll = () => {
+            if (disposed || pollTimer !== null || !state.enabled || typeof window.setInterval !== 'function') return;
+            pollTimer = window.setInterval(() => {
+                if (disposed || !state.enabled) { stopPoll(); return; }
+                refresh();
+            }, 500);
+        };
+        const apply = next => {
+            if (!next || next.signature === state.signature) return false;
+            Object.assign(state, next);
+            for (const listener of [...listeners]) {
+                try { listener(state); } catch {}
+            }
+            if (state.enabled) startPoll(); else stopPoll();
+            return true;
+        };
+        const call = action => {
+            const current = ++ticket;
+            let pending;
+            try { pending = rpc({operation: 'diagnostics', action}); }
+            catch { return Promise.resolve(null); }
+            return Promise.resolve(pending).then(reply => {
+                if (disposed || current !== ticket) return reply;
+                const next = parseState(reply);
+                if (next) apply(next);
+                return reply;
+            }, () => null);
+        };
+        const refresh = () => call('get');
+        const setEnabled = enabled => call(enabled === true ? 'enable' : 'disable');
+        const clear = () => call('clear');
+        const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            ticket++;
+            stopPoll();
+            listeners.clear();
+        };
+        const subscribe = listener => {
+            if (typeof listener !== 'function') return () => {};
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        };
+        if (window && typeof window.addEventListener === 'function') {
+            window.addEventListener('pagehide', dispose);
+        }
+        return {
+            getState: () => state,
+            subscribe, refresh, setEnabled, clear, dispose, stopPoll,
+            get polling() { return pollTimer !== null; }
+        };
+    }
+    function installNativeDiagnosticsUi({document, window, diagnostics}) {
+        const host = document.getElementById('mod-debug');
+        if (!host || host.__aionNativeDiagnostics) return null;
+        host.__aionNativeDiagnostics = true;
+        const statusEl = document.getElementById('debug-status');
+        const logEl = document.getElementById('debug-log');
+        const buttons = [...host.querySelectorAll('.std-btn-grid button')];
+        const buttonFor = token => buttons.find(b => b.textContent.toUpperCase().includes(token));
+        const toggleBtn = document.getElementById('debug-toggle-btn') || buttonFor('VERBOSE DEBUG');
+        const snapshotBtn = buttonFor('SNAPSHOT');
+        const clearBtn = buttonFor('CLEAR LOG');
+        const copyBtn = buttonFor('COPY LOG');
+        const saveBtn = buttonFor('SAVE LOG');
+        if (toggleBtn) toggleBtn.dataset.diagAction = 'toggle';
+        if (snapshotBtn) snapshotBtn.dataset.diagAction = 'snapshot';
+        if (clearBtn) clearBtn.dataset.diagAction = 'clear';
+        if (copyBtn) copyBtn.dataset.diagAction = 'copy';
+        if (saveBtn) saveBtn.dataset.diagAction = 'save';
+        const lines = [], seenTimes = new Map();
+        let lastCopyText = '', copySequence = 0;
+        const nowTime = () => {
+            const now = new Date();
+            return now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+        };
+        const kindFor = category => category === 'error' ? 'error'
+            : category === 'timing' ? 'info'
+            : category === 'routing' ? 'worklet'
+            : category === 'system' ? 'sys' : 'info';
+        const updateUI = () => {
+            const enabled = diagnostics.getState().enabled === true;
+            if (statusEl) { statusEl.textContent = enabled ? '[ON]' : '[OFF]'; statusEl.style.color = enabled ? '#0f0' : '#666'; }
+            if (toggleBtn) {
+                toggleBtn.textContent = enabled ? '[ DISABLE VERBOSE DEBUG ]' : '[ ENABLE VERBOSE DEBUG ]';
+                toggleBtn.classList.toggle('btn-red', enabled); toggleBtn.classList.toggle('btn-green', !enabled);
+            }
+        };
+        const renderState = state => {
+            updateUI();
+            const source = Array.isArray(state.entries) ? state.entries : [];
+            const alive = new Set();
+            lines.length = 0;
+            for (const entry of source) {
+                alive.add(entry.sequence);
+                let t = seenTimes.get(entry.sequence);
+                if (!t) { t = nowTime(); seenTimes.set(entry.sequence, t); }
+                lines.push({t, kind: kindFor(entry.category),
+                    text: `[native:${entry.category}] #${entry.sequence} ${entry.text}`});
+            }
+            for (const key of [...seenTimes.keys()]) if (!alive.has(key)) seenTimes.delete(key);
+            if (!logEl) return;
+            if (typeof logEl.replaceChildren === 'function') logEl.replaceChildren();
+            else if (typeof logEl.removeChild === 'function') while (logEl.firstChild) logEl.removeChild(logEl.firstChild);
+            else logEl.textContent = '';
+            for (const line of lines) {
+                const row = document.createElement('div');
+                const time = document.createElement('span'); time.className = 'dbg-time'; time.textContent = `[${line.t}] `;
+                const body = document.createElement('span'); body.className = 'dbg-' + line.kind; body.textContent = line.text;
+                row.append(time, body);
+                logEl.append(row);
+            }
+            logEl.scrollTop = logEl.scrollHeight;
+        };
+        const buildText = () => lines.map(l => `[${l.t}] [${l.kind}] ${l.text}`).join('\n');
+        const copyText = async () => {
+            const sequence = ++copySequence;
+            await diagnostics.refresh();
+            if (sequence !== copySequence) return false;
+            const value = buildText();
+            lastCopyText = value;
+            if (!value) return false;
+            let copied = false;
+            const clipboard = window?.navigator?.clipboard;
+            if (clipboard && typeof clipboard.writeText === 'function') {
+                try { await clipboard.writeText(value); copied = true; }
+                catch { copied = false; }
+            }
+            if (sequence !== copySequence) return false;
+            if (!copied) {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = value; ta.readOnly = true; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                    if (document.body && typeof document.body.appendChild === 'function') document.body.appendChild(ta);
+                    if (typeof ta.focus === 'function') ta.focus();
+                    if (typeof ta.select === 'function') ta.select();
+                    copied = typeof document.execCommand === 'function' && document.execCommand('copy') === true;
+                    if (ta.parentNode && typeof ta.parentNode.removeChild === 'function') ta.parentNode.removeChild(ta);
+                } catch { copied = false; }
+            }
+            return sequence === copySequence && copied;
+        };
+        if (toggleBtn) toggleBtn.addEventListener('click', () => {
+            if (diagnostics.getState().enabled) diagnostics.setEnabled(false);
+            else diagnostics.setEnabled(true);
+        });
+        if (clearBtn) clearBtn.addEventListener('click', () => {
+            ++copySequence;
+            diagnostics.clear();
+        });
+        if (snapshotBtn) snapshotBtn.addEventListener('click', () => { diagnostics.refresh(); });
+        if (copyBtn) copyBtn.addEventListener('click', () => { Promise.resolve(copyText()).catch(() => {}); });
+        if (saveBtn) saveBtn.addEventListener('click', () => {
+            diagnostics.refresh().then(() => {
+                const value = buildText();
+                if (!value) return;
+                const blob = new Blob([value], {type: 'text/plain'});
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `ascii-looper-debug-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+                a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            });
+        });
+        host.addEventListener('keydown', event => { event.stopPropagation(); });
+        diagnostics.subscribe(renderState);
+        renderState(diagnostics.getState());
+        window.AionDiagnosticsUi = {
+            lastCopyText: () => lastCopyText,
+            state: () => {
+                const current = diagnostics.getState();
+                const lastSeq = current.entries.reduce((max, entry) => Math.max(max, entry.sequence), 0);
+                return {enabled: current.enabled, session: current.session, lastSeq,
+                    lines: lines.length, nativeText: current.text};
+            }
+        };
+        diagnostics.refresh();
+        return {renderState, copyText};
+    }
+    // NATIVE_DIAGNOSTICS_END
+    // DEBUG_UI_BEGIN
+    // Collapsed Config DEBUG section. Structured device/snapshot values are
+    // extracted through fixed allowlists/numbers/enums; the event history and
+    // last error come from the shared native diagnostics stream. Raw replies,
+    // messages, paths, names and payloads never enter this state or its DOM.
+    // No persistence, upload, timers or unsafe DOM writes.
+    function createDebugUi({document, window, host, readLocalStatus, diagnostics, now = () => Date.now()}) {
+        const HISTORY_LIMIT = 100;
+        const SNAPSHOT_STALE_MS = 3000;
+        const CONFIG_STALE_MS = 15000;
+        const nowFn = typeof now === 'function' ? now : () => Date.now();
+        const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+        const boolOrNull = value => value === true ? true : value === false ? false : null;
+        const numberOrNull = (value, {positive = false, nonnegative = false, integer = false} = {}) => {
+            if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+            if (positive && !(value > 0)) return null;
+            if (nonnegative && value < 0) return null;
+            if (integer && !Number.isInteger(value)) return null;
+            return value;
+        };
+        const enumOrNull = (value, labels) => {
+            if (typeof value !== 'string') return null;
+            return hasOwn(labels, value) ? labels[value] : 'OTHER';
+        };
+        const numberEnumOrNull = (value, labels) => {
+            if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+            return hasOwn(labels, value) ? labels[value] : 'OTHER';
+        };
+        const DRIVER_LABELS = {
+            asio: 'ASIO', 'windows audio': 'WINDOWS AUDIO', wasapi: 'WASAPI',
+            directsound: 'DIRECTSOUND', coreaudio: 'CORE AUDIO', alsa: 'ALSA',
+            jack: 'JACK', dummy: 'DUMMY'
+        };
+        const MASTER_STATES = {
+            idle: 'IDLE', choosing: 'CHOOSING', starting: 'STARTING',
+            recording: 'RECORDING', stopping: 'STOPPING', saved: 'SAVED',
+            failed: 'FAILED', cancelled: 'CANCELLED'
+        };
+        const SAVE_OUTCOMES = {0: 'NONE', 1: 'SAVING', 2: 'SAVED', 3: 'FAILED', 4: 'CANCELLED'};
+        const REAPER_STATES = {
+            idle: 'IDLE', choosing: 'CHOOSING', preparing: 'PREPARING',
+            writing: 'WRITING', saved: 'SAVED', failed: 'FAILED', cancelled: 'CANCELLED'
+        };
+        const SYNC_MODES = {0: 'OFF', 1: 'STATIC', 2: 'DYNAMIC'};
+        const TRACK_STATES = ['empty', 'armed', 'recording', 'playing', 'stopped',
+            'overdubbing', 'substituting', 'finalizing', 'multiplying', 'queued', 'stopping'];
+        const ACTIVE_TRACK_STATES = ['armed', 'recording', 'playing', 'overdubbing',
+            'substituting', 'finalizing', 'multiplying', 'queued', 'stopping'];
+        const wavCategory = value => {
+            if (typeof value !== 'string' || value === '') return null;
+            if (value === 'WAV saved') return 'SAVED';
+            if (value === 'WAV export cancelled') return 'CANCELLED';
+            if (value === 'Choose a WAV destination') return 'CHOOSING';
+            if (value === 'Saving WAV' || value === 'Preparing WAV') return 'BUSY';
+            if (value === 'WAV export failed' || value.startsWith('WAV export failed:')) return 'FAILED';
+            return 'OTHER';
+        };
+        const tri = value => value === true ? 'YES' : value === false ? 'NO' : 'UNKNOWN';
+        const text = value => value === null || value === undefined ? 'UNKNOWN' : String(value);
+        const staleValue = (value, stale) => stale ? `${value} (STALE)` : value;
+        const formatAge = age => `${(Math.max(0, age) / 1000).toFixed(1)}s`;
+        const driverLabel = value => {
+            if (typeof value !== 'string') return null;
+            const key = value.trim().toLowerCase();
+            if (!key) return null;
+            return hasOwn(DRIVER_LABELS, key) ? DRIVER_LABELS[key] : 'OTHER';
+        };
+        const sanitizeAudioConfig = config => {
+            if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+            const setup = config.setup && typeof config.setup === 'object' && !Array.isArray(config.setup)
+                ? config.setup : {};
+            return {
+                standalone: boolOrNull(config.standalone),
+                asioEnabled: boolOrNull(config.asioEnabled),
+                deviceOpen: boolOrNull(config.deviceOpen),
+                driver: driverLabel(config.currentType),
+                currentRate: numberOrNull(config.currentRate, {positive: true}),
+                currentBufferSize: numberOrNull(config.currentBufferSize, {positive: true, integer: true}),
+                requestedRate: numberOrNull(setup.sampleRate, {positive: true}),
+                requestedBufferSize: numberOrNull(setup.bufferSize, {positive: true, integer: true})
+            };
+        };
+        const extractSnapshot = snapshot => {
+            if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+            let trackStates = null;
+            if (Array.isArray(snapshot.tracks)) {
+                trackStates = {other: 0};
+                for (const state of TRACK_STATES) trackStates[state] = 0;
+                for (const track of snapshot.tracks) {
+                    const state = track && typeof track === 'object' && typeof track.state === 'string'
+                        && track.state !== '' && hasOwn(trackStates, track.state) && track.state !== 'other'
+                        ? track.state : 'other';
+                    trackStates[state]++;
+                }
+            }
+            const scan = snapshot.pluginScan && typeof snapshot.pluginScan === 'object'
+                && !Array.isArray(snapshot.pluginScan) ? snapshot.pluginScan : null;
+            let pluginScan = null;
+            if (scan) {
+                let hasError = null;
+                if (typeof scan.error === 'string') hasError = scan.error.length > 0;
+                else if (hasOwn(scan, 'error')) hasError = !(scan.error === null || scan.error === undefined
+                    || scan.error === false || scan.error === '');
+                pluginScan = {
+                    active: boolOrNull(scan.active),
+                    chooserOpen: boolOrNull(scan.chooserOpen),
+                    hasError,
+                    truncated: boolOrNull(scan.truncated)
+                };
+            }
+            const wavExport = {present: false, busy: null, category: null};
+            if (hasOwn(snapshot, 'exportBusy') || hasOwn(snapshot, 'exportStatus')) {
+                wavExport.present = true;
+                wavExport.busy = boolOrNull(snapshot.exportBusy);
+                if (typeof snapshot.exportStatus === 'string') wavExport.category = wavCategory(snapshot.exportStatus);
+                else if (hasOwn(snapshot, 'exportStatus')) wavExport.category = 'OTHER';
+            }
+            const reaperExport = {present: false, state: null, busy: null};
+            if (hasOwn(snapshot, 'reaperExportState') || hasOwn(snapshot, 'reaperExportBusy')) {
+                reaperExport.present = true;
+                reaperExport.state = enumOrNull(snapshot.reaperExportState, REAPER_STATES);
+                reaperExport.busy = boolOrNull(snapshot.reaperExportBusy);
+            }
+            const masterKeys = ['masterRecordState', 'masterRecordSeconds', 'masterRecordActive',
+                'masterRecordBusy', 'masterRecordSaveBusy', 'masterRecordLocal',
+                'masterRecordLocalFinalized', 'masterRecordSaveOutcome'];
+            const master = {
+                state: enumOrNull(snapshot.masterRecordState, MASTER_STATES),
+                seconds: numberOrNull(snapshot.masterRecordSeconds, {nonnegative: true}),
+                active: boolOrNull(snapshot.masterRecordActive),
+                busy: boolOrNull(snapshot.masterRecordBusy),
+                saveBusy: boolOrNull(snapshot.masterRecordSaveBusy),
+                local: boolOrNull(snapshot.masterRecordLocal),
+                localFinalized: boolOrNull(snapshot.masterRecordLocalFinalized),
+                saveOutcome: numberEnumOrNull(snapshot.masterRecordSaveOutcome, SAVE_OUTCOMES),
+                present: masterKeys.some(key => hasOwn(snapshot, key))
+            };
+            const hostAvailable = snapshot.hostTransport && typeof snapshot.hostTransport === 'object'
+                && !Array.isArray(snapshot.hostTransport)
+                ? boolOrNull(snapshot.hostTransport.available) : null;
+            return {
+                audioReady: boolOrNull(snapshot.audioReady),
+                sampleRate: numberOrNull(snapshot.sampleRate, {positive: true}),
+                hostAvailable,
+                syncMode: numberEnumOrNull(snapshot.syncMode, SYNC_MODES),
+                syncBpm: numberOrNull(snapshot.syncBpm, {positive: true}),
+                syncBars: numberOrNull(snapshot.syncBars, {positive: true, integer: true}),
+                syncNum: numberOrNull(snapshot.syncNum, {positive: true, integer: true}),
+                syncDen: numberOrNull(snapshot.syncDen, {positive: true, integer: true}),
+                trackStates,
+                master,
+                pluginScan,
+                wavExport,
+                reaperExport,
+                loadBusy: boolOrNull(snapshot.loadBusy),
+                rejected: boolOrNull(snapshot.rejected),
+                poolFull: boolOrNull(snapshot.poolFull),
+                audioReset: boolOrNull(snapshot.audioReset)
+            };
+        };
+        const runtimeText = config => !config ? 'UNKNOWN'
+            : config.standalone === true ? 'STANDALONE'
+            : config.standalone === false ? 'NON-STANDALONE' : 'UNKNOWN';
+        const driverText = config => !config ? 'UNKNOWN' : config.driver ?? 'UNKNOWN';
+        const actualRateText = config => {
+            if (!config) return 'UNKNOWN';
+            if (config.deviceOpen === true) return config.currentRate === null ? 'UNKNOWN' : `${config.currentRate} Hz`;
+            if (config.deviceOpen === false) return 'UNAVAILABLE';
+            return 'UNKNOWN';
+        };
+        const actualBufferText = config => {
+            if (!config) return 'UNKNOWN';
+            if (config.deviceOpen === true) return config.currentBufferSize === null ? 'UNKNOWN' : `${config.currentBufferSize} samples`;
+            if (config.deviceOpen === false) return 'UNAVAILABLE';
+            return 'UNKNOWN';
+        };
+        const requestedRateText = config => !config || config.requestedRate === null ? 'UNKNOWN' : `${config.requestedRate} Hz`;
+        const requestedBufferText = config => !config || config.requestedBufferSize === null ? 'UNKNOWN' : `${config.requestedBufferSize} samples`;
+        const trackStatesText = data => {
+            if (!data || !data.trackStates) return 'UNKNOWN';
+            const parts = [];
+            for (const state of [...TRACK_STATES, 'other']) {
+                if (data.trackStates[state] > 0) parts.push(`${state}=${data.trackStates[state]}`);
+            }
+            return parts.length ? parts.join(', ') : 'none';
+        };
+        const transportText = data => {
+            if (!data || !data.trackStates) return 'UNKNOWN';
+            return ACTIVE_TRACK_STATES.some(state => data.trackStates[state] > 0) ? 'ACTIVE' : 'IDLE';
+        };
+        const syncText = data => {
+            if (!data) return 'UNKNOWN';
+            const sig = data.syncNum !== null && data.syncDen !== null ? `${data.syncNum}/${data.syncDen}` : 'UNKNOWN';
+            const bpm = data.syncBpm === null ? 'UNKNOWN' : String(data.syncBpm);
+            const bars = data.syncBars === null ? 'UNKNOWN' : String(data.syncBars);
+            return `MODE ${text(data.syncMode)} | BPM ${bpm} | BARS ${bars} | SIG ${sig}`;
+        };
+        const masterSecondsText = data => !data || data.master.seconds === null ? 'UNKNOWN' : `${data.master.seconds.toFixed(2)} s`;
+        const pluginScanText = data => {
+            if (!data || !data.pluginScan) return 'UNKNOWN';
+            const scan = data.pluginScan;
+            const active = scan.active === true ? 'ACTIVE' : scan.active === false ? 'IDLE' : 'UNKNOWN';
+            return `${active} | CHOOSER ${tri(scan.chooserOpen)} | ERROR ${tri(scan.hasError)} | TRUNCATED ${tri(scan.truncated)}`;
+        };
+        const wavExportText = data => {
+            if (!data || !data.wavExport || !data.wavExport.present) return 'UNKNOWN';
+            const wav = data.wavExport;
+            if (wav.category && ['CHOOSING', 'SAVED', 'FAILED', 'CANCELLED', 'BUSY', 'OTHER'].includes(wav.category)) return wav.category;
+            if (wav.busy === true) return 'BUSY';
+            if (wav.busy === false) return 'IDLE';
+            return 'UNKNOWN';
+        };
+        const reaperExportText = data => {
+            if (!data || !data.reaperExport || !data.reaperExport.present) return 'UNKNOWN';
+            return text(data.reaperExport.state);
+        };
+        const engineStatusText = data => {
+            if (!data) return 'UNKNOWN';
+            return `REJECTED ${tri(data.rejected)} | POOL FULL ${tri(data.poolFull)} | AUDIO RESET ${tri(data.audioReset)} | LOAD BUSY ${tri(data.loadBusy)}`;
+        };
+        const nativeState = () => {
+            const state = diagnostics && typeof diagnostics.getState === 'function' ? diagnostics.getState() : null;
+            if (!state || typeof state !== 'object') {
+                return {loaded: false, enabled: false, session: 0, nextSequence: 0, count: 0,
+                    dropped: 0, capacity: 0, maxMessageLength: 0, entries: [], text: ''};
+            }
+            return state;
+        };
+        const nativeEntries = state => Array.isArray(state.entries)
+            ? state.entries.filter(entry => entry && typeof entry === 'object'
+                && Number.isInteger(entry.sequence) && entry.sequence > 0
+                && typeof entry.text === 'string'
+                && typeof entry.category === 'string'
+                && ['system', 'recording', 'routing', 'fx', 'preset', 'error', 'timing', 'command'].includes(entry.category)
+                && Number.isFinite(entry.timestampMs))
+            : [];
+        const historyEntries = state => nativeEntries(state).slice(-HISTORY_LIMIT);
+        const formatEvent = entry => `[t=${entry.timestampMs}ms] [${entry.category}] #${entry.sequence} ${entry.text}`;
+        const lastErrorEntry = state => {
+            const entries = nativeEntries(state);
+            for (let i = entries.length - 1; i >= 0; --i) if (entries[i].category === 'error') return entries[i];
+            return null;
+        };
+        const lastErrorText = state => {
+            const error = lastErrorEntry(state);
+            return error ? `#${error.sequence} t=${error.timestampMs}ms ${error.text}` : 'NONE';
+        };
+        const audioConfigState = {data: null, receivedAt: 0, stale: false};
+        const snapshotState = {data: null, receivedAt: 0, stale: false};
+        const lastKeys = {audioConfig: '', snapshot: '', local: ''};
+        let lastRenderedReport = '';
+        let lastReportRenderAt = -Infinity;
+        let lastEventsSignature = '';
+        let copySequence = 0;
+        const readLocal = () => {
+            let raw = null;
+            try { raw = typeof readLocalStatus === 'function' ? readLocalStatus() : null; } catch {}
+            return {busy: raw?.busy === true, errorPresent: raw?.errorPresent === true};
+        };
+        const configMarkedStale = at => !audioConfigState.data ? audioConfigState.stale
+            : audioConfigState.stale || at - audioConfigState.receivedAt > CONFIG_STALE_MS;
+        const snapshotMarkedStale = at => !snapshotState.data ? snapshotState.stale
+            : snapshotState.stale || at - snapshotState.receivedAt > SNAPSHOT_STALE_MS;
+        const configFreshnessText = at => {
+            if (!audioConfigState.data) return audioConfigState.stale ? 'STALE (no data)' : 'UNAVAILABLE';
+            const age = Math.max(0, at - audioConfigState.receivedAt);
+            return configMarkedStale(at) ? `STALE ${formatAge(age)}` : `OK ${formatAge(age)}`;
+        };
+        const snapshotFreshnessText = at => {
+            if (!snapshotState.data) return snapshotState.stale ? 'STALE (no data)' : 'UNAVAILABLE';
+            const age = Math.max(0, at - snapshotState.receivedAt);
+            return snapshotMarkedStale(at) ? `STALE ${formatAge(age)}` : `OK ${formatAge(age)}`;
+        };
+        const configTransitionSummary = () => {
+            const at = nowFn();
+            const data = audioConfigState.data;
+            const status = !data ? (audioConfigState.stale ? 'STALE' : 'UNAVAILABLE')
+                : configMarkedStale(at) ? 'STALE' : 'OK';
+            return `status=${status} runtime=${runtimeText(data)} driver=${driverText(data)} open=${tri(data?.deviceOpen ?? null)}`
+                + ` actualRate=${actualRateText(data)} actualBuffer=${actualBufferText(data)}`
+                + ` requestedRate=${requestedRateText(data)} requestedBuffer=${requestedBufferText(data)}`;
+        };
+        const snapshotTransitionSummary = () => {
+            const at = nowFn();
+            const data = snapshotState.data;
+            const status = !data ? (snapshotState.stale ? 'STALE' : 'UNAVAILABLE')
+                : snapshotMarkedStale(at) ? 'STALE' : 'OK';
+            return `status=${status} ready=${tri(data?.audioReady ?? null)} transport=${transportText(data)}`
+                + ` tracks=${trackStatesText(data)} master=${text(data?.master?.state)}`
+                + ` scan=${pluginScanText(data)} wav=${wavExportText(data)}/${tri(data?.wavExport?.busy ?? null)}`
+                + ` reaper=${reaperExportText(data)}/${tri(data?.reaperExport?.busy ?? null)}`;
+        };
+        const buildReport = () => {
+            const at = nowFn();
+            const config = audioConfigState.data;
+            const snap = snapshotState.data;
+            const configStale = configMarkedStale(at) && !!config;
+            const snapStale = snapshotMarkedStale(at) && !!snap;
+            const local = readLocal();
+            const stream = nativeState();
+            const verbose = stream.enabled === true;
+            const entries = historyEntries(stream);
+            const streamLoaded = stream.loaded !== false;
+            const lines = [];
+            lines.push('AION LOCAL DIAGNOSTICS');
+            lines.push(`VERBOSE: ${verbose ? 'ON' : 'OFF'}`);
+            lines.push(`DIAGNOSTICS STREAM: ${streamLoaded ? (verbose ? 'ON' : 'OFF') : 'UNAVAILABLE'}`
+                + ` | SESSION ${streamLoaded ? text(stream.session) : 'UNKNOWN'}`
+                + ` | ENTRIES ${streamLoaded ? text(stream.count) : 'UNKNOWN'}/${streamLoaded && stream.capacity > 0 ? stream.capacity : 'UNKNOWN'}`
+                + ` | DROPPED ${streamLoaded ? text(stream.dropped) : 'UNKNOWN'}`);
+            lines.push(`SNAPSHOT: ${snapshotFreshnessText(at)} | CONFIG: ${configFreshnessText(at)}`);
+            lines.push(`RUNTIME BACKEND: ${staleValue(runtimeText(config), configStale)}`);
+            lines.push(`DRIVER TYPE: ${staleValue(driverText(config), configStale)}`);
+            lines.push(`ASIO BUILD: ${staleValue(!config ? 'UNKNOWN' : tri(config.asioEnabled), configStale)}`);
+            lines.push(`DEVICE OPEN: ${staleValue(!config ? 'UNKNOWN' : tri(config.deviceOpen), configStale)}`);
+            lines.push(`ENGINE READY: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.audioReady), snapStale)}`);
+            lines.push(`ACTUAL SAMPLE RATE: ${staleValue(actualRateText(config), configStale)}`);
+            lines.push(`ENGINE SAMPLE RATE: ${staleValue(!snap ? 'UNKNOWN' : snap.sampleRate === null ? 'UNKNOWN' : `${snap.sampleRate} Hz`, snapStale)}`);
+            lines.push(`ACTUAL BUFFER: ${staleValue(actualBufferText(config), configStale)}`);
+            lines.push(`REQUESTED SAMPLE RATE: ${staleValue(requestedRateText(config), configStale)}`);
+            lines.push(`REQUESTED BUFFER: ${staleValue(requestedBufferText(config), configStale)}`);
+            lines.push(`TRANSPORT: ${staleValue(transportText(snap), snapStale)}`);
+            lines.push(`TRACK STATES: ${staleValue(trackStatesText(snap), snapStale)}`);
+            lines.push(`SYNC: ${staleValue(syncText(snap), snapStale)}`);
+            lines.push(`HOST TRANSPORT: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.hostAvailable), snapStale)}`);
+            lines.push(`MASTER RECORDING: ${staleValue(text(snap?.master?.state), snapStale)}`);
+            lines.push(`MASTER RECORD SECONDS: ${staleValue(masterSecondsText(snap), snapStale)}`);
+            lines.push(`MASTER RECORD BUSY: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.master.busy), snapStale)}`);
+            lines.push(`MASTER SAVE OUTCOME: ${staleValue(text(snap?.master?.saveOutcome), snapStale)}`);
+            lines.push(`MASTER SAVE BUSY: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.master.saveBusy), snapStale)}`);
+            lines.push(`MASTER LOCAL FINALIZED: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.master.localFinalized), snapStale)}`);
+            lines.push(`MASTER LOCAL TAKE: ${staleValue(!snap ? 'UNKNOWN' : tri(snap.master.local), snapStale)}`);
+            lines.push(`PLUGIN SCAN: ${staleValue(pluginScanText(snap), snapStale)}`);
+            lines.push(`WAV EXPORT: ${staleValue(wavExportText(snap), snapStale)} | BUSY ${staleValue(!snap ? 'UNKNOWN' : tri(snap.wavExport.busy), snapStale)}`);
+            lines.push(`REAPER EXPORT: ${staleValue(reaperExportText(snap), snapStale)} | BUSY ${staleValue(!snap ? 'UNKNOWN' : tri(snap.reaperExport.busy), snapStale)}`);
+            lines.push(`ENGINE STATUS: ${staleValue(engineStatusText(snap), snapStale)}`);
+            lines.push(`COMMAND BUSY: ${local.busy ? 'YES' : 'NO'}`);
+            lines.push(`LOCAL ERROR: ${local.errorPresent ? 'YES' : 'NO'}`);
+            lines.push(`LAST ERROR: ${lastErrorText(stream)}`);
+            lines.push(`EVENT HISTORY: ${verbose ? 'ON' : 'OFF'} ${entries.length}/${HISTORY_LIMIT}`);
+            if (entries.length) {
+                lines.push('--- EVENTS ---');
+                for (const entry of entries) lines.push(formatEvent(entry));
+            }
+            return lines.join('\n');
+        };
+        const root = document.createElement('details');
+        root.id = 'native-debug-section';
+        root.open = false;
+        root.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px dashed var(--term-dim,#444);font-size:10px;color:#ccc;';
+        const summary = document.createElement('summary');
+        summary.textContent = 'DEBUG';
+        summary.title = 'Local diagnostics only; nothing is saved or uploaded';
+        summary.style.cssText = 'cursor:pointer;color:#4fd;font-weight:bold;font-family:"Courier New",monospace;letter-spacing:0.05em;';
+        root.append(summary);
+        const body = document.createElement('div');
+        body.style.cssText = 'margin-top:6px;display:flex;flex-direction:column;gap:5px;';
+        const controls = document.createElement('div');
+        controls.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;';
+        const verboseLabel = document.createElement('label');
+        verboseLabel.style.cssText = 'display:inline-flex;align-items:center;gap:4px;cursor:pointer;';
+        const verboseCheck = document.createElement('input');
+        verboseCheck.type = 'checkbox';
+        verboseCheck.id = 'native-debug-verbose';
+        verboseCheck.checked = false;
+        verboseCheck.setAttribute('aria-label', 'Verbose debug event history');
+        const verboseCaption = document.createElement('span');
+        verboseCaption.textContent = 'VERBOSE';
+        verboseLabel.append(verboseCheck, verboseCaption);
+        const clearButton = document.createElement('button');
+        clearButton.type = 'button';
+        clearButton.className = 'small';
+        clearButton.id = 'native-debug-clear';
+        clearButton.textContent = 'CLEAR';
+        const copyButton = document.createElement('button');
+        copyButton.type = 'button';
+        copyButton.className = 'small';
+        copyButton.id = 'native-debug-copy';
+        copyButton.textContent = 'COPY REPORT';
+        const actionStatus = document.createElement('span');
+        actionStatus.id = 'native-debug-status';
+        actionStatus.setAttribute('role', 'status');
+        actionStatus.setAttribute('aria-live', 'polite');
+        actionStatus.style.cssText = 'color:#888;';
+        actionStatus.textContent = 'READY';
+        controls.append(verboseLabel, clearButton, copyButton, actionStatus);
+        const report = document.createElement('pre');
+        report.id = 'native-debug-report';
+        report.tabIndex = 0;
+        report.setAttribute('aria-label', 'Debug report');
+        report.style.cssText = 'margin:0;padding:6px;border:1px dashed var(--term-dim,#444);background:#010608;color:#9cf;font-family:"Courier New",monospace;font-size:10px;line-height:1.35;white-space:pre-wrap;overflow:auto;max-height:260px;';
+        const historyStatus = document.createElement('div');
+        historyStatus.id = 'native-debug-history-status';
+        historyStatus.style.cssText = 'color:#888;';
+        historyStatus.textContent = `EVENT HISTORY: VERBOSE OFF (0/${HISTORY_LIMIT})`;
+        const events = document.createElement('div');
+        events.id = 'native-debug-events';
+        events.setAttribute('role', 'log');
+        events.setAttribute('aria-label', 'Debug event history');
+        events.style.cssText = 'margin:0;padding:0 0 0 2px;max-height:140px;overflow:auto;font-family:"Courier New",monospace;font-size:10px;line-height:1.35;color:#9cf;';
+        const fallback = document.createElement('textarea');
+        fallback.id = 'native-debug-copy-fallback';
+        fallback.readOnly = true;
+        fallback.hidden = true;
+        fallback.setAttribute('aria-label', 'Debug report fallback manual copy text');
+        fallback.style.cssText = 'width:100%;min-height:120px;box-sizing:border-box;background:#010608;color:#9cf;border:1px dashed var(--term-dim,#444);font-family:"Courier New",monospace;font-size:10px;';
+        body.append(controls, report, historyStatus, events, fallback);
+        root.append(body);
+        host.append(root);
+        const updateHistoryHeader = state => {
+            const enabled = state.enabled === true;
+            const count = historyEntries(state).length;
+            const next = `EVENT HISTORY: VERBOSE ${enabled ? 'ON' : 'OFF'} (${count}/${HISTORY_LIMIT})`;
+            if (historyStatus.textContent !== next) historyStatus.textContent = next;
+        };
+        const resetEventDom = () => {
+            if (typeof events.replaceChildren === 'function') events.replaceChildren();
+            else while (events.firstChild) events.removeChild(events.firstChild);
+        };
+        const renderEvents = entries => {
+            resetEventDom();
+            for (const entry of entries) {
+                const line = document.createElement('div');
+                line.textContent = formatEvent(entry);
+                events.appendChild(line);
+            }
+        };
+        const renderIfOpen = force => {
+            if (!root.open) return;
+            const at = nowFn();
+            if (!force && at - lastReportRenderAt < 250) return;
+            lastReportRenderAt = at;
+            const stream = nativeState();
+            updateHistoryHeader(stream);
+            const next = buildReport();
+            if (next !== lastRenderedReport) {
+                lastRenderedReport = next;
+                report.textContent = next;
+                if (!fallback.hidden) fallback.value = next;
+            }
+            const entries = historyEntries(stream);
+            const eventsSignature = [stream.session, stream.nextSequence, stream.count, stream.dropped,
+                stream.enabled ? 1 : 0, entries.map(entry => `${entry.sequence}:${entry.category}:${entry.text}`).join('\u0001')].join('|');
+            if (eventsSignature !== lastEventsSignature) {
+                lastEventsSignature = eventsSignature;
+                renderEvents(entries);
+            }
+        };
+        const updateConfigTransition = () => {
+            const summaryText = configTransitionSummary();
+            if (summaryText === lastKeys.audioConfig) return false;
+            lastKeys.audioConfig = summaryText;
+            return true;
+        };
+        const updateSnapshotTransition = () => {
+            const summaryText = snapshotTransitionSummary();
+            if (summaryText === lastKeys.snapshot) return false;
+            lastKeys.snapshot = summaryText;
+            return true;
+        };
+        const observeAudioConfig = (config, ok = true) => {
+            if (ok === false) {
+                audioConfigState.stale = true;
+                renderIfOpen(true);
+                return;
+            }
+            const parsed = sanitizeAudioConfig(config);
+            if (parsed) {
+                audioConfigState.data = parsed;
+                audioConfigState.receivedAt = nowFn();
+                audioConfigState.stale = false;
+            } else {
+                audioConfigState.stale = true;
+            }
+            updateConfigTransition();
+            renderIfOpen(true);
+        };
+        const observeAudioConfigFailure = () => {
+            audioConfigState.stale = true;
+            renderIfOpen(true);
+        };
+        const observeSnapshot = snapshot => {
+            const data = extractSnapshot(snapshot);
+            if (data) {
+                snapshotState.data = data;
+                snapshotState.receivedAt = nowFn();
+                snapshotState.stale = false;
+            } else {
+                snapshotState.stale = true;
+            }
+            updateSnapshotTransition();
+            renderIfOpen(false);
+        };
+        const observeSnapshotFailure = () => {
+            snapshotState.stale = true;
+            renderIfOpen(true);
+        };
+        const syncLocal = () => {
+            const local = readLocal();
+            const summaryText = `busy=${local.busy ? 'YES' : 'NO'} error=${local.errorPresent ? 'YES' : 'NO'}`;
+            if (summaryText === lastKeys.local) return false;
+            lastKeys.local = summaryText;
+            renderIfOpen(true);
+            return true;
+        };
+        const resetCopyFallback = () => {
+            fallback.value = '';
+            fallback.hidden = true;
+        };
+        const showCopyFallback = value => {
+            fallback.value = value;
+            fallback.hidden = false;
+        };
+        const clear = () => {
+            ++copySequence;
+            resetCopyFallback();
+            actionStatus.textContent = 'CLEARED';
+            lastRenderedReport = '';
+            let pending = null;
+            try { pending = diagnostics && typeof diagnostics.clear === 'function' ? diagnostics.clear() : null; }
+            catch { pending = null; }
+            if (pending && typeof pending.then === 'function') {
+                pending.then(reply => {
+                    if (reply && reply.ok !== true) actionStatus.textContent = 'CLEAR FAILED';
+                    renderIfOpen(true);
+                }, () => { actionStatus.textContent = 'CLEAR FAILED'; renderIfOpen(true); });
+            }
+            renderIfOpen(true);
+        };
+        const copyReport = async () => {
+            const sequence = ++copySequence;
+            if (diagnostics && typeof diagnostics.refresh === 'function') {
+                try { await diagnostics.refresh(); } catch {}
+            }
+            if (sequence !== copySequence) return;
+            const value = buildReport();
+            let copied = false;
+            let usedFallback = false;
+            const clipboard = window?.navigator?.clipboard;
+            if (clipboard && typeof clipboard.writeText === 'function') {
+                try { await clipboard.writeText(value); copied = true; }
+                catch { copied = false; }
+            }
+            if (sequence !== copySequence) return;
+            if (!copied) {
+                usedFallback = true;
+                showCopyFallback(value);
+                try {
+                    if (document && typeof document.execCommand === 'function') {
+                        try { if (typeof fallback.select === 'function') fallback.select(); } catch {}
+                        copied = document.execCommand('copy') === true;
+                    }
+                } catch { copied = false; }
+            }
+            if (sequence !== copySequence) return;
+            if (copied) {
+                actionStatus.textContent = usedFallback ? 'COPIED (FALLBACK)' : 'COPIED';
+                if (!usedFallback) resetCopyFallback();
+            } else {
+                if (fallback.hidden) showCopyFallback(value);
+                actionStatus.textContent = 'COPY FAILED - REPORT SHOWN BELOW';
+            }
+        };
+        const syncFromStream = state => {
+            const enabled = state.enabled === true;
+            if (verboseCheck.checked !== enabled) verboseCheck.checked = enabled;
+            renderIfOpen(true);
+        };
+        root.addEventListener('toggle', () => {
+            if (root.open) {
+                lastRenderedReport = '';
+                lastEventsSignature = '';
+                renderIfOpen(true);
+                if (diagnostics && typeof diagnostics.refresh === 'function') {
+                    Promise.resolve(diagnostics.refresh()).catch(() => {});
+                }
+            }
+        });
+        verboseCheck.addEventListener('change', () => {
+            const wanted = verboseCheck.checked === true;
+            actionStatus.textContent = wanted ? 'ENABLING' : 'DISABLING';
+            let pending = null;
+            try { pending = diagnostics && typeof diagnostics.setEnabled === 'function' ? diagnostics.setEnabled(wanted) : null; }
+            catch { pending = null; }
+            if (pending && typeof pending.then === 'function') {
+                pending.then(reply => {
+                    if (!reply || reply.ok !== true) {
+                        verboseCheck.checked = nativeState().enabled === true;
+                        actionStatus.textContent = 'VERBOSE FAILED';
+                    } else {
+                        actionStatus.textContent = 'READY';
+                    }
+                    renderIfOpen(true);
+                }, () => {
+                    verboseCheck.checked = nativeState().enabled === true;
+                    actionStatus.textContent = 'VERBOSE FAILED';
+                    renderIfOpen(true);
+                });
+            } else {
+                verboseCheck.checked = false;
+                actionStatus.textContent = 'VERBOSE FAILED';
+            }
+            renderIfOpen(true);
+        });
+        clearButton.addEventListener('click', clear);
+        copyButton.addEventListener('click', () => { Promise.resolve(copyReport()).catch(() => {}); });
+        // Keep Space/Enter/Shift+Tab/undo shortcuts inside DEBUG from reaching
+        // the global performance keyboard handler; leave native control
+        // activation (default action) untouched.
+        root.addEventListener('keydown', event => { event.stopPropagation(); });
+        if (diagnostics && typeof diagnostics.subscribe === 'function') diagnostics.subscribe(syncFromStream);
+        syncFromStream(nativeState());
+        return {
+            observeAudioConfig, observeAudioConfigFailure,
+            observeSnapshot, observeSnapshotFailure,
+            syncLocal, copyReport, clear,
+            getReport: buildReport,
+            elements: {root, summary, verboseCheck, clearButton, copyButton, actionStatus, report, historyStatus, events, fallback},
+            historyLimit: HISTORY_LIMIT
+        };
+    }
+    // DEBUG_UI_END
     document.addEventListener('DOMContentLoaded', () => {
         const rpc = window.AionNative?.request;
         if (!rpc || !window.AionLoopMarkup || !document.getElementById('inputTracksContainer')) return;
         let alive = true, mode = 'normal', snapshot = null, pending = null, busy = false;
         let lastFrame = -1, advancedAt = 0, pollTimer, error = '';
-        // Opt-in native diagnostics use the preserved DEBUG CONSOLE at the
-        // bottom of the reference page. No markup or performance controls are
-        // added; bounded storage, redaction and copy text come from the message
-        // owner and are mirrored here without any audio-thread work.
-        const installNativeDiagnosticsUi=()=>{
-            const host=document.getElementById('mod-debug');
-            if(!host||host.__aionNativeDiagnostics)return;
-            host.__aionNativeDiagnostics=true;
-            const statusEl=document.getElementById('debug-status');
-            const logEl=document.getElementById('debug-log');
-            const buttons=[...host.querySelectorAll('.std-btn-grid button')];
-            const buttonFor=token=>buttons.find(b=>b.textContent.toUpperCase().includes(token));
-            const toggleBtn=document.getElementById('debug-toggle-btn')||buttonFor('VERBOSE DEBUG');
-            const snapshotBtn=buttonFor('SNAPSHOT');
-            const clearBtn=buttonFor('CLEAR LOG');
-            const copyBtn=buttonFor('COPY LOG');
-            const saveBtn=buttonFor('SAVE LOG');
-            if(toggleBtn)toggleBtn.dataset.diagAction='toggle';
-            if(snapshotBtn)snapshotBtn.dataset.diagAction='snapshot';
-            if(clearBtn)clearBtn.dataset.diagAction='clear';
-            if(copyBtn)copyBtn.dataset.diagAction='copy';
-            if(saveBtn)saveBtn.dataset.diagAction='save';
-            const lines=[];
-            let lastSeq=0,session=0,enabled=false,epoch=0,ticket=0,pollTimer=null,nativeText='',lastCopyText='';
-            const stopPoll=()=>{if(pollTimer!==null){clearInterval(pollTimer);pollTimer=null;}};
-            const pushLine=(kind,text)=>{
-                const now=new Date();
-                const t=now.toTimeString().slice(0,8)+'.'+String(now.getMilliseconds()).padStart(3,'0');
-                lines.push({t,kind,text});
-                if(lines.length>1500)lines.shift();
-                if(!logEl)return;
-                const row=document.createElement('div');
-                const time=document.createElement('span');time.className='dbg-time';time.textContent=`[${t}] `;
-                const body=document.createElement('span');body.className='dbg-'+kind;body.textContent=text;
-                row.append(time,body);logEl.append(row);
-                while(logEl.childElementCount>1500)logEl.removeChild(logEl.firstElementChild);
-                logEl.scrollTop=logEl.scrollHeight;
-            };
-            const updateUI=()=>{
-                if(statusEl){statusEl.textContent=enabled?'[ON]':'[OFF]';statusEl.style.color=enabled?'#0f0':'#666';}
-                if(toggleBtn){
-                    toggleBtn.textContent=enabled?'[ DISABLE VERBOSE DEBUG ]':'[ ENABLE VERBOSE DEBUG ]';
-                    toggleBtn.classList.toggle('btn-red',enabled);toggleBtn.classList.toggle('btn-green',!enabled);
-                }
-            };
-            const nativeCall=action=>{
-                try{return Promise.resolve(rpc({operation:'diagnostics',action})).catch(()=>null);}
-                catch(e){return Promise.resolve(null);}
-            };
-            const applyReply=reply=>{
-                const d=reply&&reply.ok&&reply.diagnostics;
-                if(!d)return false;
-                enabled=!!d.enabled;
-                const nextSession=Number(d.session||0),nextSequence=Number(d.nextSequence||0);
-                if(nextSession!==session||(nextSequence>0&&(nextSequence-1)<lastSeq)){
-                    session=nextSession;lastSeq=0;
-                }
-                if(Array.isArray(d.entries)){
-                    let last=lastSeq;
-                    for(const entry of d.entries){
-                        const seq=Number(entry&&entry.sequence||0);
-                        if(!seq||seq<=last)continue;
-                        const cat=String(entry.category||'system');
-                        const kind=cat==='error'?'error':cat==='timing'?'info'
-                            :cat==='routing'?'worklet':cat==='system'?'sys':'info';
-                        pushLine(kind,`[native:${cat}] #${seq} ${String(entry.text||'')}`);
-                        last=seq;
-                    }
-                    if(last>lastSeq)lastSeq=last;
-                }
-                if(typeof d.text==='string')nativeText=d.text;
-                updateUI();
-                return true;
-            };
-            const refresh=()=>{
-                const snapshotEpoch=epoch,current=++ticket;
-                return nativeCall('get').then(reply=>{
-                    if(snapshotEpoch!==epoch||current!==ticket)return false;
-                    return applyReply(reply);
-                });
-            };
-            const nativeAction=action=>{
-                epoch++;ticket++;
-                const snapshotEpoch=epoch,current=ticket;
-                return nativeCall(action).then(reply=>{
-                    if(snapshotEpoch!==epoch||current!==ticket)return reply;
-                    applyReply(reply);
-                    return reply;
-                });
-            };
-            const startPoll=()=>{
-                stopPoll();
-                if(!enabled)return;
-                pollTimer=setInterval(()=>{
-                    if(!enabled){stopPoll();return;}
-                    refresh();
-                },500);
-            };
-            const buildText=()=>lines.map(l=>`[${l.t}] [${l.kind}] ${l.text}`).join('\n');
-            const copyText=async()=>{
-                await refresh();
-                const text=buildText();
-                lastCopyText=text;
-                if(!text){pushLine('sys','Copy to clipboard skipped: log is empty.');return false;}
-                const fallback=()=>{
-                    try{
-                        const ta=document.createElement('textarea');
-                        ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
-                        document.body.appendChild(ta);ta.focus();ta.select();
-                        const ok=document.execCommand('copy');
-                        document.body.removeChild(ta);
-                        pushLine('sys',ok?`Copied ${lines.length} log line(s) to clipboard (fallback).`:'Clipboard copy failed: execCommand rejected.');
-                        return ok;
-                    }catch(err){pushLine('sys',`Clipboard copy failed: ${err.message}`);return false;}
-                };
-                if(navigator.clipboard&&navigator.clipboard.writeText){
-                    try{await navigator.clipboard.writeText(text);pushLine('sys',`Copied ${lines.length} log line(s) to clipboard.`);return true;}
-                    catch(e){return fallback();}
-                }
-                return fallback();
-            };
-            if(toggleBtn)toggleBtn.addEventListener('click',()=>{
-                if(enabled){stopPoll();nativeAction('disable');}
-                else{lastSeq=0;nativeAction('enable').then(()=>{if(enabled)startPoll();});}
-            });
-            if(clearBtn)clearBtn.addEventListener('click',()=>{
-                lines.length=0;if(logEl)logEl.textContent='';
-                pushLine('sys','Log cleared.');lastSeq=0;nativeAction('clear');
-            });
-            if(snapshotBtn)snapshotBtn.addEventListener('click',()=>{
-                refresh().then(reply=>{
-                    const d=reply&&reply.diagnostics;
-                    pushLine('sys',`=== NATIVE DIAGNOSTICS SNAPSHOT === enabled=${d&&d.enabled?1:0} entries=${d&&d.count||0} dropped=${d&&d.dropped||0} capacity=${d&&d.capacity||0} === END SNAPSHOT ===`);
-                });
-            });
-            if(copyBtn)copyBtn.addEventListener('click',()=>{copyText();});
-            if(saveBtn)saveBtn.addEventListener('click',()=>{
-                refresh().then(()=>{
-                    const blob=new Blob([buildText()],{type:'text/plain'});
-                    const a=document.createElement('a');
-                    a.href=URL.createObjectURL(blob);
-                    a.download=`ascii-looper-debug-${new Date().toISOString().replace(/[:.]/g,'-')}.txt`;
-                    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
-                });
-            });
-            window.addEventListener('pagehide',stopPoll);
-            window.AionDiagnosticsUi={lastCopyText:()=>lastCopyText,state:()=>({enabled,session,lastSeq,lines:lines.length,nativeText})};
-            updateUI();
-            refresh();
-        };
-        installNativeDiagnosticsUi();
+        // Opt-in native diagnostics use one shared message-owner stream for the
+        // preserved DEBUG CONSOLE at the bottom of the page and the collapsed
+        // Config DEBUG panel. No audio-thread work or persistent polling runs
+        // while capture is disabled.
+        const nativeDiagnostics = createNativeDiagnostics({rpc, window});
+        installNativeDiagnosticsUi({document, window, diagnostics: nativeDiagnostics});
         let markerKey='';window.addEventListener('resize',()=>markerKey='');
         const rows = [], liveRows = [], liveMixerRows = [], input = document.getElementById('inputTracksContainer');
         let liveMasterRow=null,liveInputRow=null;
@@ -1048,6 +1761,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         const configPluginList=document.getElementById('native-config-plugin-list');
         const configPluginStatus=document.getElementById('native-config-plugin-status');
         let nativeAudioConfig=null,configPluginFoldersKey='',configPluginActionBusy=false,configPluginFeedback=null;
+        let nativeDebug=null;
         const setSelectOptions=(select,values,current,allowEmpty)=>{
             const options=[...new Set((values||[]).map(value=>String(value)).filter(value=>value!==''))];
             if(allowEmpty&&!options.includes(''))options.unshift('');
@@ -1096,8 +1810,9 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 const reply=await rpc({operation:'audioConfig',action:'get'});
                 if(!reply.ok)throw Error(reply.error||'Audio device configuration unavailable');
                 renderNativeAudioConfig(reply.audioConfig);
+                nativeDebug?.observeAudioConfig(reply.audioConfig);
                 if(message)audioStatus.textContent=message+' | '+audioStatus.textContent;
-            }catch(e){audioStatus.textContent=String(e?.message||e);}
+            }catch(e){audioStatus.textContent=String(e?.message||e);nativeDebug?.observeAudioConfigFailure();}
             finally{audioRefreshBtn.disabled=false;}
         }
         audioTypeSel.addEventListener('change',()=>{populateAudioDevicesForType(false);});
@@ -1112,9 +1827,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(audioBufferSel.value)fields.bufferSize=Number(audioBufferSel.value);
                 const reply=await rpc(fields);
                 if(reply.audioConfig)renderNativeAudioConfig(reply.audioConfig);
+                if(reply.ok)nativeDebug?.observeAudioConfig(reply.audioConfig||nativeAudioConfig);
+                else nativeDebug?.observeAudioConfigFailure();
                 if(!reply.ok){const error=reply.error||'Audio device configuration failed';audioStatus.textContent=error;notify(error);}
                 else audioStatus.textContent=`Audio settings saved | ${audioStatus.textContent}`;
-            }catch(e){audioStatus.textContent=String(e?.message||e);notify(e.message);}
+            }catch(e){audioStatus.textContent=String(e?.message||e);nativeDebug?.observeAudioConfigFailure();notify(e.message);}
             finally{audioApplyBtn.disabled=!nativeAudioConfig?.standalone;}
         });
         audioRestartBtn.addEventListener('click',async()=>{
@@ -1122,9 +1839,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
             try{
                 const reply=await rpc({operation:'audioConfig',action:'restart'});
                 if(reply.audioConfig)renderNativeAudioConfig(reply.audioConfig);
+                if(reply.ok)nativeDebug?.observeAudioConfig(reply.audioConfig||nativeAudioConfig);
+                else nativeDebug?.observeAudioConfigFailure();
                 if(!reply.ok){audioStatus.textContent=reply.error||'Audio device restart failed';notify(reply.error||'Audio device restart failed');}
                 else audioStatus.textContent=`Audio device restarted | ${audioStatus.textContent}`;
-            }catch(e){audioStatus.textContent=String(e?.message||e);notify(e.message);}
+            }catch(e){audioStatus.textContent=String(e?.message||e);nativeDebug?.observeAudioConfigFailure();notify(e.message);}
             finally{audioRestartBtn.disabled=!nativeAudioConfig?.standalone;}
         });
         function pluginScanStatusKey(scan){
@@ -1350,6 +2069,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
             refresh();
         });
         loadNativeAudioConfig();
+        nativeDebug=createDebugUi({
+            document, window, host: nativeConfigPanel,
+            readLocalStatus: () => ({busy: !!busy, errorPresent: String(error || '').length > 0}),
+            diagnostics: nativeDiagnostics
+        });
 
         let selected=0;
         const enabled = () => snapshot?.audioReady && Date.now()-advancedAt < 1000;
@@ -3270,6 +3994,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             if(hostedOption)hostedOption.disabled=!hosted?.selected;
         }
         function refresh() {
+            if(typeof nativeDebug!=='undefined'&&nativeDebug)nativeDebug.syncLocal();
             if(!snapshot)return;
             equalizer.update();
             compressor.update();
@@ -5670,6 +6395,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(snapshot && reply.generation!==snapshot.generation){scheduler.reset();stutter.cancel();keyboard.cancel();releaseCapturedPointers();rows.forEach(r=>{r.waveformId=0;r.wavePeaks=null;});}
                 if(reply.frame!==lastFrame || reply.generation!==snapshot?.generation){lastFrame=reply.frame;advancedAt=Date.now();}
                 snapshot=reply;inputFxSnapshotSerial=snapshotFence;
+                if(typeof nativeDebug!=='undefined'&&nativeDebug)nativeDebug.observeSnapshot(reply);
                 if(typeof trackerNative!=='undefined')trackerNative?.applyStatus(reply.tracker);
                 midi.render(reply.midi);
                 mergeNotice.observe(reply);
@@ -5718,7 +6444,12 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     else if(Date.now()>pending.deadline){error='Audio is paused; the action remains queued until processing resumes.';}
                 }
                 refresh();scheduler.pump();
-            } catch(e) {if(alive)notify(e.message);}
+            } catch(e) {
+                if(alive){
+                    if(typeof nativeDebug!=='undefined'&&nativeDebug)nativeDebug.observeSnapshotFailure();
+                    notify(e.message);
+                }
+            }
             finally {if(alive)pollTimer=setTimeout(poll,snapshot?.tracks.some(t=>t.state==='recording'&&t.dynamicRecorded)?16:66);}
         }
         window.addEventListener('pagehide',()=>{stutter.cancel();releaseStutter(20);alive=false;scheduler.close();keyboard.cancel();releaseCapturedPointers();stickyObserver.disconnect();clearTimeout(pollTimer);if(pending)pending.reject(Error('Editor closed'));pending=null;});

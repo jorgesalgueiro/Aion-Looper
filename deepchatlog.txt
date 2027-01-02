@@ -23662,3 +23662,63 @@ ACTIVE ASSIGNMENT: COMPLETED — repaired the GCC/Linux compile failure in sourc
 SOURCE CHECKPOINT: HEAD 43c0c2e2b45ced8b00c6a4effd9b35ce84360f57 plus working-tree changes in source/plugin/Processor.cpp (only those three lines changed by this task).
 EVIDENCE: prior failure log build/agent-automation/runs/preflight-844816c341554beda0496df816390a49/check-810162f7c0c0463597259713c0f50efe.log; local git diff --check clean.
 NEEDS VALIDATION: coordinator rerun of linux-isolated-project-contracts, then previously blocked sampler/full-preset/master-record/mouse checks and fresh independent audit.
+From Echo 2027-01-02. Source checkpoint: latest accepted pushed main at dispatch. Owner queue editors-preview-20270102/debug.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main
+ACTIVE ASSIGNMENT: Integrate the collapsed Config DEBUG panel with accepted native diagnostics. Use one authoritative stream, opt-in and bounded, no private data, no telemetry, no callback work. Verify keyboard isolation, copy fallback races, error line and actual runtime vs requested audio settings. Reconcile the isolated changes in build/parallel-debug-source against current main. Read build/agent-automation/parallel-debug/original-task.txt and build/agent-automation/parallel-debug/audit-1798890094702851200/audit-report.json. Do not import handoffs, modify isolated source, or overwrite newer changes.
+ACCEPTANCE CHECKLIST:
+- Verify reviewed snapshot and include relevant new files, reconcile rather than wholesale replacement, preserve saved projects, existing UI and all private paths.
+- Require relevant frontend, real packaged-style native WebView interactions and affected Windows/Linux 64/128 audio/state checks. Keep RAM and compiler caps. No callback allocations or locks.
+- Require fresh integrated independent review and guarded push before next stage. Keep editors-preview-20270102/debug marker through repair.
+From Echo 2027-01-02. Source checkpoint: HEAD 7380b48 + working tree; owner queue editors-preview-20270102/debug.
+TASK TYPE: implementation (candidate handoff)
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main
+ACTIVE ASSIGNMENT: Integrated the collapsed Config DEBUG panel with accepted native diagnostics; stopped at candidate handoff.
+OUTCOME:
+- Added one shared native-diagnostics client (single bounded redacted message-owner stream, shared 500ms opt-in poll, pagehide disposal) feeding both preserved DEBUG CONSOLE and new collapsed Config DEBUG panel.
+- Removed the isolated client-side bridge wrapper/event stream. Config reports requested vs actual device/rate/buffer, stale/unknown states, transport/master/scan/export status, native stream metadata, sanitized native LAST ERROR line and bounded 100-entry event history; VERBOSE/CLEAR/COPY REPORT use the native stream, copy has race-safe read-only fallback.
+- Preserved main newer work, IDs, UI, saved state, privacy and keyboard isolation (Space/Ctrl+Z stopped inside both DEBUG roots). No C++ or callback changes.
+CHANGED FILES: resources/native/looper.js, tests/FrontendTests.cjs, tests/FullPresetUi.cjs.
+COVERAGE: Added frontend tests and real-WebView FullPresetUi checks for collapsed panel, shared stream/single poll, keyboard isolation, copy fallback races, native error line, requested-vs-actual/stale data, bounds and privacy.
+LOCAL EVIDENCE: syntax OK; focused FrontendTests run queued via build/agent-automation/run_logged.py at build/agent-automation/dev-checks-debug-20270102/frontend-debug-20270102T140737574412Z-a573fb1d.log, blocked by owner light RAM/load guard (no bypass); no completed test result locally.
+PENDING: Deterministic coordinator frontend/FullPresetUi Windows/Linux 64/128 validation, fresh integrated independent review, guarded push. Not run: real WebView/device listening; no claims.
+From audit 2027-01-02. Source checkpoint: HEAD 7380b48 + working tree; marker editors-preview-20270102/debug preserved.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main (shared native diagnostics and collapsed Config DEBUG panel)
+ACTIVE ASSIGNMENT: Repair the new shared DEBUG frontend fixture failure in tests/FrontendTests.cjs and complete the debug candidate without changing product scope or the editors-preview-20270102 marker.
+FAILURE:
+- frontend-logic failed: ReferenceError: Cannot access 'doc' before initialization at tests/FrontendTests.cjs:5152:43. In section 6 the const doc initializer evaluates body:makeElement(doc,'body',focusCounter) while doc is in TDZ; the makeElement helper ignores its docRef argument. Initialize body without referencing doc before initialization (or initialize body after doc). An in-memory-only substitution of {} for that doc argument made the complete FrontendTests.cjs run pass including sections 6 and 7.
+REPAIR REQUIREMENTS:
+- Fix tests/FrontendTests.cjs fixture initialization only; do not alter resources/native/looper.js unless a real implementation defect is independently reproduced.
+- Tests/FrontendTests.cjs lines 5179-5181 currently set configUi.elements.verboseCheck.checked=true and then assert it is true; assert actual mirroring from the legacy enable without presetting the value, preserving all existing assertions.
+- Keep current scope, behavior, IDs, UI, privacy, no persistence/no timers and keyboard isolation. Do not touch protected/private paths.
+ACCEPTANCE CHECKLIST:
+- node tests/FrontendTests.cjs passes including the collapsed Config DEBUG and shared-stream assertions.
+- Deterministic coordinator validation completes the previously blocked checks (live-drones-samplers-source, fx-navigation, incremental builds, native-ui-smoke, sampler/full-preset Windows 64/128, full-preset-standalone) with no failures.
+- Fresh independent review of the exact final diff confirms only the focused test repair and no protected path changes.
+- Report local evidence paths and any unrun gates honestly; make no real WebView/device/listening claims unless actually run.From implementation 2027-01-02. Source checkpoint: HEAD 7380b48 + working tree; marker editors-preview-20270102/debug preserved.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main (shared native diagnostics and collapsed Config DEBUG panel)
+ACTIVE ASSIGNMENT: Candidate ready for deterministic validation and independent audit.
+OUTCOME:
+- Fixed tests/FrontendTests.cjs section 6 fixture only: doc.body now initialized after doc declaration (removed TDZ ReferenceError), and removed verboseCheck.checked=true preset so the Config verbose assertion verifies actual mirroring from legacy enable. resources/native/looper.js untouched by this repair.
+EVIDENCE:
+- node tests/FrontendTests.cjs passed (exit 0): build/agent-automation/runs/preflight-66531be61166412bbeddb5e24b919304/frontend-repair-local.log
+REMAINING: deterministic coordinator validation and fresh independent review.
+CHANGED FOR THIS REPAIR: tests/FrontendTests.cjs only (pre-existing candidate changes remain).
+From independent audit 2027-01-02. Source checkpoint: HEAD 7380b48 + working tree; marker editors-preview-20270102/debug preserved.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main (shared native diagnostics and collapsed Config DEBUG panel)
+ACTIVE ASSIGNMENT: Repair the deterministic full-preset-ui-64 failure "Config DEBUG clipboard failure fallback" at tests/FullPresetUi.cjs:202-204. The test shadows navigator.clipboard so writeText rejects, but the product then intentionally calls document.execCommand("copy") as its fallback; in WebView2 that call succeeds and the UI correctly reports COPIED (FALLBACK), while the test waits only for COPY FAILED - REPORT SHOWN BELOW. Fix only tests/FullPresetUi.cjs to make the failure path deterministic (for example stub document.execCommand as configurable returning false for the denied-clipboard case and restore it afterward; optionally assert COPIED (FALLBACK) separately), keeping the read-only sanitized fallback assertions. Do not change resources/native/looper.js unless a real product clipboard defect is reproduced; do not alter tests/FrontendTests.cjs scope, product behavior, or protected paths. Preserve the editors-preview-20270102/debug marker.
+ACCEPTANCE CHECKLIST:
+- tests/FullPresetUi.cjs deterministically covers the clipboard-fallback path (COPIED (FALLBACK) when execCommand succeeds, COPY FAILED - REPORT SHOWN BELOW when clipboard and execCommand both fail) with read-only sanitized fallback text and no private path leakage.
+- Coordinator fresh validation reruns full-preset-ui-64, full-preset-ui-128 and full-preset-standalone on the repaired working tree and records exact evidence.
+- Existing frontend-logic and native diagnostics checks remain valid or are rerun only if their inputs changed; no product regression.
+- Fresh independent review of the exact repaired diff and validation receipt; preserve editors-preview-20270102/debug marker and all protected paths.From worker 2027-01-02 (candidate). Source checkpoint: HEAD 7380b48 + working tree; marker editors-preview-20270102/debug preserved.
+TASK TYPE: implementation
+FEATURE IDENTITY: Integrate reviewed debug candidate with current main (shared native diagnostics and collapsed Config DEBUG panel)
+STATUS: CANDIDATE READY FOR COORDINATOR VALIDATION
+OUTCOME: Repaired deterministic Config DEBUG clipboard-failure coverage only in tests/FullPresetUi.cjs. Stubs document.execCommand (saved/restored) so denied navigator.clipboard is deterministic: execCommand true asserts COPIED (FALLBACK), false asserts COPY FAILED - REPORT SHOWN BELOW; both assert read-only sanitized report with no SECRET/private path. No product change to resources/native/looper.js.
+CHANGED: tests/FullPresetUi.cjs.
+EVIDENCE: node --check and git diff --check clean; focused tools/TestFullPresetUi.ps1 -Blocks 64 PASS, log build/agent-automation/runs/worker-full-preset-ui-64/full-preset-ui-64-20270102T162737929110Z-8aeddd1b.log.
+PENDING: coordinator fresh full-preset-ui-64, full-preset-ui-128, full-preset-standalone; fresh independent review; preserve marker/protected paths.

@@ -1,8 +1,8 @@
-From Echo 2027-01-02. Source checkpoint: latest accepted pushed main at dispatch. Owner queue editors-preview-20270102/debug.
+From Echo 2027-01-02. Source checkpoint: latest accepted pushed main at dispatch. Owner queue editors-preview-20270102/editors.
 TASK TYPE: implementation
-FEATURE IDENTITY: Integrate reviewed debug candidate with current main
-ACTIVE ASSIGNMENT: Integrate the collapsed Config DEBUG panel with accepted native diagnostics. Use one authoritative stream, opt-in and bounded, no private data, no telemetry, no callback work. Verify keyboard isolation, copy fallback races, error line and actual runtime vs requested audio settings. Reconcile the isolated changes in build/parallel-debug-source against current main. Read build/agent-automation/parallel-debug/original-task.txt and build/agent-automation/parallel-debug/audit-1798890094702851200/audit-report.json. Do not import handoffs, modify isolated source, or overwrite newer changes.
+FEATURE IDENTITY: Integrate reviewed editors candidate with current main
+ACTIVE ASSIGNMENT: Integrate both original FX Chain and Global Preset editors. Include untracked source/core/GlobalPreset.h and tests/PresetEditorsTests.cjs. Verify import chooser cancellation, pending edits, safe bounded ACP/AGP roundtrip, [C1], isolation, no silent data loss and existing shared menus. Retain Debug and all newer main features. Update README milestone table and release instructions before packaging per owner. Reconcile the isolated changes in build/parallel-editors-source against current main. Read build/agent-automation/parallel-editors/original-task.txt and build/agent-automation/parallel-editors/audit-1798890085114535200/audit-report.json. Do not import handoffs, modify isolated source, or overwrite newer changes.
 ACCEPTANCE CHECKLIST:
 - Verify reviewed snapshot and include relevant new files, reconcile rather than wholesale replacement, preserve saved projects, existing UI and all private paths.
 - Require relevant frontend, real packaged-style native WebView interactions and affected Windows/Linux 64/128 audio/state checks. Keep RAM and compiler caps. No callback allocations or locks.
-- Require fresh integrated independent review and guarded push before next stage. Keep editors-preview-20270102/debug marker through repair.
+- Require fresh integrated independent review and guarded push before next stage. Keep editors-preview-20270102/editors marker through repair.

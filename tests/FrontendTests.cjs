@@ -4735,3 +4735,497 @@ globalThis.__scanState=()=>({results:pluginScanResults,performed:pluginScanPerfo
  }
  console.log('PASS: Config scan results hand off to Inputs & Plugins once per completion with truthful cancel/error/truncated status, stale-generation replacement and stable repeated renders');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Integrated DEBUG: collapsed Config DEBUG panel and preserved DEBUG CONSOLE
+// share one accepted native diagnostics stream. No bridge wrapper, second event
+// history, persistence, upload, timer in the Config view, unsafe DOM or raw
+// reply/error text reaches state or the DOM.
+(async()=>{
+ const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const nativeBegin=looper.indexOf('    // NATIVE_DIAGNOSTICS_BEGIN');
+ const nativeEnd=looper.indexOf('    // NATIVE_DIAGNOSTICS_END',nativeBegin);
+ const debugBegin=looper.indexOf('    // DEBUG_UI_BEGIN');
+ const debugEnd=looper.indexOf('    // DEBUG_UI_END',debugBegin);
+ assert(nativeBegin>=0&&nativeEnd>nativeBegin&&debugBegin>nativeEnd&&debugEnd>debugBegin,'locate shared native diagnostics and Config DEBUG factories');
+ const nativeCode=looper.slice(looper.indexOf('\n',nativeBegin)+1,nativeEnd);
+ const factoryCode=looper.slice(looper.indexOf('\n',debugBegin)+1,debugEnd);
+ const lib={};
+ vm.runInNewContext(nativeCode+'\n'+factoryCode+'\nglobalThis.createNativeDiagnostics=createNativeDiagnostics;globalThis.installNativeDiagnosticsUi=installNativeDiagnosticsUi;globalThis.createDebugUi=createDebugUi;',lib);
+ assert.equal(typeof lib.createNativeDiagnostics,'function');
+ assert.equal(typeof lib.createDebugUi,'function');
+ assert.equal(typeof lib.installNativeDiagnosticsUi,'function');
+ // Reconciliation and one-stream guarantees in production source.
+ assert(looper.includes("const rpc = window.AionNative?.request;"),'existing production rpc declaration retained for ExportWorkflow breakpoint');
+ assert(looper.includes('const nativeDiagnostics = createNativeDiagnostics({rpc, window});'),'one shared controller created for both DEBUG views');
+ assert(looper.includes('installNativeDiagnosticsUi({document, window, diagnostics: nativeDiagnostics})'),'legacy DEBUG CONSOLE uses the shared native stream');
+ assert(looper.includes('diagnostics: nativeDiagnostics'),'Config DEBUG panel uses the shared native stream');
+ assert(looper.includes('host: nativeConfigPanel'),'DEBUG section is appended at the bottom of existing Config');
+ assert(looper.includes('nativeDebug.observeSnapshot(reply)')&&looper.includes('nativeDebug.syncLocal()')&&looper.includes('nativeDebug?.observeAudioConfig('),'existing snapshot/audioConfig/local refresh paths feed the Config DEBUG view');
+ assert(!looper.includes('debugBridge')&&!looper.includes('observeOutcome'),'no second client-side bridge event stream');
+ assert(!looper.includes('Object.freeze({ ...nativeBridge'),'native bridge is never wrapped or replaced');
+ for(const forbidden of ['localStorage','sessionStorage','fetch(','XMLHttpRequest','sendBeacon','innerHTML','outerHTML','insertAdjacentHTML','document.write','setInterval','setTimeout','operation:'])
+  assert(!factoryCode.includes(forbidden),'Config DEBUG avoids persistence/upload/timers/rpc/unsafe DOM: '+forbidden);
+ assert.equal((nativeCode.match(/setInterval\(/g)||[]).length,1,'shared controller owns exactly one poll interval');
+ // Stateful fake native diagnostics owner used only to drive the production client.
+ const makeBackend=()=>{
+  let enabled=false,session=0,nextSeq=1,entries=[],dropped=0;
+  const calls=[];
+  const text=()=>'AION DIAGNOSTICS enabled='+(enabled?1:0)+' session='+session+' entries='+entries.length+' dropped='+dropped+' capacity=256\n'
+   +entries.map(e=>'#'+e.sequence+' t='+e.timestampMs+'ms ['+e.category+'] '+e.text+'\n').join('');
+  const add=(category,entryText)=>{
+   const entry={sequence:nextSeq++,timestampMs:1000+nextSeq*7,category,text:String(entryText)};
+   entries.push(entry);
+   if(entries.length>256){entries.shift();dropped++;}
+   return entry;
+  };
+  const state=()=>({ok:true,diagnostics:{enabled,session,capacity:256,maxMessageLength:280,count:entries.length,dropped,
+   nextSequence:nextSeq,redacted:true,telemetry:false,entries:entries.map(e=>({...e})),text:text()}});
+  const rpc=async request=>{
+   calls.push(request);
+   if(request.operation!=='diagnostics')return {ok:false,error:'unexpected request'};
+   if(request.action==='enable'){
+    if(!enabled){enabled=true;session++;entries=[];dropped=0;nextSeq=1;add('system','diagnostics enabled (local-only, redacted, no telemetry)');}
+   }else if(request.action==='disable'){
+    if(enabled){add('system','diagnostics disabled');enabled=false;}
+   }else if(request.action==='clear'){
+    entries=[];dropped=0;
+   }else if(request.action==='get'||request.action==='status'){
+   }else return {ok:false,error:'Unknown diagnostics action'};
+   if(request.action==='status'){const full=state().diagnostics;delete full.entries;delete full.text;return {ok:true,diagnostics:full};}
+   return state();
+  };
+  return {rpc,calls,add,get enabled(){return enabled;},get entries(){return entries;},get dropped(){return dropped;},get session(){return session;}};
+ };
+ const makeWindow=({clipboard=null}={})=>{
+  const intervals=new Map(),listeners={};let next=1;
+  const win={navigator:{clipboard},
+   setInterval:(fn,ms)=>{const id=next++;intervals.set(id,{fn,ms});return id;},
+   clearInterval:id=>{intervals.delete(id);},
+   addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);}};
+  return {win,intervals,firePagehide:()=>{for(const fn of listeners.pagehide||[])fn();}};
+ };
+ const makeElement=(docRef,tag,focusCounter)=>{
+  const classes=new Set();
+  const el={tagName:String(tag).toUpperCase(),children:[],parentNode:null,style:{},dataset:{},attrs:{},listeners:{},
+   id:'',className:'',textContent:'',value:'',checked:false,hidden:false,disabled:false,open:false,readOnly:false,tabIndex:0,selected:false,scrollTop:0,scrollHeight:0,
+   get firstChild(){return this.children[0]||null;},
+   get childElementCount(){return this.children.length;},
+   append(...nodes){for(const node of nodes){if(node&&typeof node==='object'){node.parentNode=this;this.children.push(node);}}},
+   appendChild(node){if(node&&typeof node==='object'){node.parentNode=this;this.children.push(node);}return node;},
+   removeChild(node){const i=this.children.indexOf(node);if(i>=0){this.children.splice(i,1);node.parentNode=null;}return node;},
+   replaceChildren(...nodes){this.children=[];for(const node of nodes){if(node&&typeof node==='object'){node.parentNode=this;this.children.push(node);}}},
+   setAttribute(name,value){this.attrs[name]=String(value);},
+   getAttribute(name){return Object.prototype.hasOwnProperty.call(this.attrs,name)?this.attrs[name]:null;},
+   addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);},
+   dispatch(type,event={}){for(const fn of this.listeners[type]||[])fn(event);},
+   select(){this.selected=true;},
+   focus(){focusCounter.count++;},
+   classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name),
+    toggle(name,force){if(force===undefined){if(classes.has(name))classes.delete(name);else classes.add(name);}else if(force)classes.add(name);else classes.delete(name);}}};
+  Object.defineProperty(el,'innerHTML',{set(){throw Error('unsafe innerHTML assignment');}});
+  Object.defineProperty(el,'outerHTML',{set(){throw Error('unsafe outerHTML assignment');}});
+  return el;
+ };
+ const makeFixture=({clipboard=null}={})=>{
+  const backend=makeBackend();
+  const {win,intervals,firePagehide}=makeWindow({clipboard});
+  const controller=lib.createNativeDiagnostics({rpc:backend.rpc,window:win});
+  const focusCounter={count:0};
+  const host=makeElement({},'div',focusCounter);
+  const doc={activeElement:null,createElement:tag=>makeElement(doc,tag,focusCounter),execCommand:()=>false};
+  let time=1000000;
+  const local={busy:false,errorPresent:false};
+  const ui=lib.createDebugUi({document:doc,window:win,host,readLocalStatus:()=>local,diagnostics:controller,now:()=>time});
+  const settle=async()=>{for(let i=0;i<8;++i)await Promise.resolve();};
+  return {ui,controller,backend,win,intervals,firePagehide,host,root:host.children[0],doc,local,settle,
+   setTime:value=>{time=value;},getTime:()=>time,focusCounter,el:ui.elements};
+ };
+
+ // 1. Collapsed initially; no report/event DOM until opened; no focus stealing;
+ // unavailable state is explicit and native stream metadata is shown.
+ {
+  const f=makeFixture();
+  await f.controller.refresh();await f.settle();
+  assert.equal(f.host.children.length,1,'one DEBUG section created');
+  assert.equal(f.root.tagName,'DETAILS','DEBUG section uses collapsed details element');
+  assert.equal(f.root.id,'native-debug-section');
+  assert.equal(f.root.open,false,'DEBUG starts collapsed');
+  assert.equal(f.el.summary.textContent,'DEBUG');
+  assert.equal(f.el.verboseCheck.checked,false,'verbose opt-in starts off');
+  assert.equal(f.el.report.textContent,'');
+  assert.equal(f.el.events.children.length,0);
+  assert.equal(f.el.fallback.hidden,true);
+  f.ui.observeSnapshot({audioReady:true,sampleRate:48000,tracks:[],masterRecordState:'idle',pluginScan:{active:false},exportBusy:false,reaperExportBusy:false,reaperExportState:'idle'});
+  assert.equal(f.el.report.textContent,'','collapsed section does not build/update report DOM');
+  assert.equal(f.focusCounter.count,0);
+  f.root.open=true;f.root.dispatch('toggle');await f.settle();
+  const report=f.el.report.textContent;
+  assert(report.includes('AION LOCAL DIAGNOSTICS'));
+  assert(report.includes('VERBOSE: OFF'));
+  assert(report.includes('DIAGNOSTICS STREAM: OFF | SESSION 0 | ENTRIES 0/256 | DROPPED 0'));
+  assert(report.includes('LAST ERROR: NONE'));
+  assert(report.includes('EVENT HISTORY: OFF 0/100'));
+  for(const line of ['RUNTIME BACKEND: UNKNOWN','DEVICE OPEN: UNKNOWN','ACTUAL SAMPLE RATE: UNKNOWN','ACTUAL BUFFER: UNKNOWN',
+   'REQUESTED SAMPLE RATE: UNKNOWN','REQUESTED BUFFER: UNKNOWN','ENGINE READY: YES','MASTER RECORDING: IDLE','PLUGIN SCAN: IDLE | CHOOSER UNKNOWN | ERROR UNKNOWN | TRUNCATED UNKNOWN','WAV EXPORT: IDLE','REAPER EXPORT: IDLE'])
+   assert(report.includes(line),'unavailable/default state explicit: '+line);
+  assert.equal(f.focusCounter.count,0,'opening DEBUG never steals focus');
+ }
+
+ // 2. Requested vs actual device data, never inferring actual buffer from setup;
+ // unavailable/unknown/stale values are explicit and raw fields never leak.
+ {
+  const f=makeFixture();f.root.open=true;f.root.dispatch('toggle');await f.settle();
+  f.ui.observeAudioConfig({standalone:true,asioEnabled:true,currentType:'ASIO',deviceOpen:true,currentRate:48000,currentBufferSize:256,
+   setup:{sampleRate:44100,bufferSize:512},status:'SECRET_STATUS',outputDeviceName:'SECRET_OUTPUT',inputDeviceName:'SECRET_INPUT',
+   projectName:'SECRET_PROJECT',pluginName:'SECRET_PLUGIN'});
+  f.ui.observeSnapshot({audioReady:true,sampleRate:48000,syncMode:2,syncBpm:120,syncBars:4,syncNum:3,syncDen:4,
+   tracks:[{state:'playing',name:'SECRET_TRACK'},{state:'stopped',name:'SECRET_TRACK_2'}],hostTransport:{available:true,project:'SECRET_HOST'},
+   masterRecordState:'recording',masterRecordSeconds:12.345,masterRecordBusy:true,masterRecordSaveOutcome:1,pluginScan:{active:true,chooserOpen:false,error:'SECRET_SCAN',truncated:true},
+   exportBusy:true,exportStatus:'Saving WAV',reaperExportBusy:true,reaperExportState:'writing',rejected:false,poolFull:true,audioReset:false,loadBusy:false});
+  let report=f.ui.getReport();
+  for(const expected of [
+   'RUNTIME BACKEND: STANDALONE','DRIVER TYPE: ASIO','ASIO BUILD: YES','DEVICE OPEN: YES','ENGINE READY: YES',
+   'ACTUAL SAMPLE RATE: 48000 Hz','ENGINE SAMPLE RATE: 48000 Hz','ACTUAL BUFFER: 256 samples',
+   'REQUESTED SAMPLE RATE: 44100 Hz','REQUESTED BUFFER: 512 samples',
+   'TRANSPORT: ACTIVE','TRACK STATES: playing=1, stopped=1','SYNC: MODE DYNAMIC | BPM 120 | BARS 4 | SIG 3/4','HOST TRANSPORT: YES',
+   'MASTER RECORDING: RECORDING','MASTER RECORD SECONDS: 12.35 s','MASTER RECORD BUSY: YES','MASTER SAVE OUTCOME: SAVING',
+   'MASTER SAVE BUSY: UNKNOWN','MASTER LOCAL FINALIZED: UNKNOWN','MASTER LOCAL TAKE: UNKNOWN',
+   'PLUGIN SCAN: ACTIVE | CHOOSER NO | ERROR YES | TRUNCATED YES',
+   'WAV EXPORT: BUSY | BUSY YES','REAPER EXPORT: WRITING | BUSY YES',
+   'ENGINE STATUS: REJECTED NO | POOL FULL YES | AUDIO RESET NO | LOAD BUSY NO'])assert(report.includes(expected),'DEBUG report shows '+expected);
+  assert(!report.includes('SECRET'),'raw status/error/device/plugin/project/track names never enter report');
+  f.ui.observeAudioConfig({standalone:true,asioEnabled:false,currentType:'ALSA',deviceOpen:false,setup:{sampleRate:44100,bufferSize:512}});
+  report=f.ui.getReport();
+  assert(report.includes('DEVICE OPEN: NO'));
+  assert(report.includes('ACTUAL SAMPLE RATE: UNAVAILABLE')&&report.includes('ACTUAL BUFFER: UNAVAILABLE'));
+  assert(report.includes('REQUESTED SAMPLE RATE: 44100 Hz')&&report.includes('REQUESTED BUFFER: 512 samples'));
+  assert(!report.includes('ACTUAL BUFFER: 512')&&!report.includes('ACTUAL SAMPLE RATE: 44100'),'closed device never infers actual rate/buffer');
+  f.ui.observeAudioConfig({standalone:true,deviceOpen:true,currentRate:48000,setup:{sampleRate:44100,bufferSize:512}});
+  report=f.ui.getReport();
+  assert(report.includes('ACTUAL SAMPLE RATE: 48000 Hz'));
+  assert(report.includes('ACTUAL BUFFER: UNKNOWN'),'missing actual buffer stays unknown');
+  assert(!report.includes('ACTUAL BUFFER: 512'));
+  f.ui.observeAudioConfigFailure();
+  report=f.ui.getReport();
+  assert(report.includes('CONFIG: STALE'));
+  assert(report.includes('ACTUAL SAMPLE RATE: 48000 Hz (STALE)')&&report.includes('REQUESTED BUFFER: 512 samples (STALE)'));
+  f.ui.observeSnapshotFailure();
+  report=f.ui.getReport();
+  assert(report.includes('SNAPSHOT: STALE'));
+  assert(report.includes('ENGINE READY: YES (STALE)')&&report.includes('ENGINE SAMPLE RATE: 48000 Hz (STALE)'));
+  f.ui.observeAudioConfig({standalone:true,currentType:'SECRET_DRIVER',deviceOpen:true,currentRate:48000,currentBufferSize:128,setup:{sampleRate:48000,bufferSize:128}});
+  f.ui.observeSnapshot({audioReady:true,sampleRate:48000,tracks:[{state:'SECRET_STATE'}],
+   masterRecordState:'SECRET_MASTER',exportBusy:false,exportStatus:'SECRET_WAV_STATUS',reaperExportBusy:false,reaperExportState:'SECRET_RPP',
+   pluginScan:{active:'SECRET_SCAN',chooserOpen:false,error:'SECRET_SCAN_ERR',truncated:false}});
+  report=f.ui.getReport();
+  assert(report.includes('DRIVER TYPE: OTHER')&&report.includes('TRACK STATES: other=1'));
+  assert(report.includes('MASTER RECORDING: OTHER')&&report.includes('WAV EXPORT: OTHER')&&report.includes('REAPER EXPORT: OTHER'));
+  assert(report.includes('PLUGIN SCAN: UNKNOWN | CHOOSER NO | ERROR YES | TRUNCATED NO'));
+  assert(!report.includes('SECRET'));
+  const empty=makeFixture();empty.root.open=true;empty.root.dispatch('toggle');await empty.settle();
+  let emptyReport=empty.ui.getReport();
+  assert(emptyReport.includes('SNAPSHOT: UNAVAILABLE | CONFIG: UNAVAILABLE'));
+  assert(emptyReport.includes('ACTUAL SAMPLE RATE: UNKNOWN')&&emptyReport.includes('ACTUAL BUFFER: UNKNOWN'));
+  empty.ui.observeAudioConfigFailure();
+  emptyReport=empty.ui.getReport();
+  assert(emptyReport.includes('CONFIG: STALE (no data)'));
+  const aged=makeFixture();aged.root.open=true;aged.root.dispatch('toggle');await aged.settle();
+  aged.ui.observeAudioConfig({standalone:true,deviceOpen:true,currentRate:48000,currentBufferSize:192,setup:{sampleRate:48000,bufferSize:192}});
+  aged.ui.observeSnapshot({audioReady:true,sampleRate:48000,tracks:[{state:'stopped'}],masterRecordState:'idle',pluginScan:{active:false},exportBusy:false,reaperExportBusy:false,reaperExportState:'idle'});
+  aged.setTime(aged.getTime()+20000);
+  const agedReport=aged.ui.getReport();
+  assert(agedReport.includes('SNAPSHOT: STALE')&&agedReport.includes('CONFIG: STALE'));
+  assert(agedReport.includes('ACTUAL BUFFER: 192 samples (STALE)')&&agedReport.includes('ENGINE READY: YES (STALE)'));
+  const plugin=makeFixture();plugin.root.open=true;plugin.root.dispatch('toggle');await plugin.settle();
+  plugin.ui.observeAudioConfig({standalone:false});
+  assert(plugin.ui.getReport().includes('RUNTIME BACKEND: NON-STANDALONE'));
+  const refused=makeFixture();refused.root.open=true;refused.root.dispatch('toggle');await refused.settle();
+  refused.ui.observeAudioConfig(null,false);
+  let refusedReport=refused.ui.getReport();
+  assert(refusedReport.includes('CONFIG: STALE (no data)')&&refusedReport.includes('RUNTIME BACKEND: UNKNOWN')&&refusedReport.includes('ACTUAL BUFFER: UNKNOWN'));
+  refused.ui.observeAudioConfig({standalone:true,deviceOpen:true,currentRate:48000,currentBufferSize:64,setup:{sampleRate:48000,bufferSize:64}});
+  refused.ui.observeAudioConfigFailure();
+  refusedReport=refused.ui.getReport();
+  assert(refusedReport.includes('CONFIG: STALE')&&refusedReport.includes('ACTUAL BUFFER: 64 samples (STALE)'));
+ }
+
+ // 3. Verbose opt-in is the native stream; one shared poll; native error line;
+ // bounded event history; clear/local sync; disable and pagehide stop polling.
+ {
+  const f=makeFixture();f.root.open=true;f.root.dispatch('toggle');await f.settle();
+  assert.equal(f.intervals.size,0,'disabled diagnostics adds no poll loop');
+  f.el.verboseCheck.checked=true;f.el.verboseCheck.dispatch('change');await f.settle();
+  assert.equal(f.backend.enabled,true,'Config VERBOSE enables the native diagnostics stream');
+  assert.equal(f.el.verboseCheck.checked,true);
+  assert.equal(f.intervals.size,1,'exactly one shared 500ms poll interval runs while enabled');
+  assert.equal([...f.intervals.values()][0].ms,500);
+  assert.equal(f.el.events.children.length,1,'native enable entry is mirrored once');
+  assert(f.el.events.children[0].textContent.includes('[system] #1 diagnostics enabled (local-only, redacted, no telemetry)'));
+  assert(!f.ui.getReport().includes('SYSTEM VERBOSE ON'),'no synthetic local verbose event');
+  let report=f.ui.getReport();
+  assert(report.includes('VERBOSE: ON'));
+  assert(report.includes('DIAGNOSTICS STREAM: ON | SESSION 1 | ENTRIES 1/256 | DROPPED 0'));
+  assert(report.includes('EVENT HISTORY: ON 1/100'));
+  // Native error entry with redacted private path becomes the sanitized error line.
+  const err=f.backend.add('error','request rejected operation=diagnosticsRedactionProbe action=<path> error=<redacted>');
+  await f.controller.refresh();await f.settle();
+  report=f.ui.getReport();
+  assert(report.includes('LAST ERROR: #'+err.sequence+' t='+err.timestampMs+'ms request rejected operation=diagnosticsRedactionProbe action=<path> error=<redacted>'),'native error line shown');
+  assert(report.includes('[t='+err.timestampMs+'ms] [error] #'+err.sequence+' request rejected'),'native error event shown');
+  assert.equal(f.el.events.children.length,2);
+  assert(f.el.events.children[1].textContent.includes('[error] #'+err.sequence));
+  const firstNode=f.el.events.children[0];
+  await f.controller.refresh();await f.settle();
+  assert.strictEqual(f.el.events.children[0],firstNode,'unchanged native stream does not rebuild event DOM');
+  // Native ring/history bounds: at most 100 displayed/reported events, no duplicates.
+  for(let i=0;i<300;++i)f.backend.add('timing','request timing operation=loop ok=1 duration='+i.toFixed(3)+'ms');
+  await f.controller.refresh();await f.settle();
+  report=f.ui.getReport();
+  assert(report.includes('ENTRIES 256/256 | DROPPED '+(f.backend.dropped)),'native stream capacity and exact dropped count shown');
+  assert(report.includes('EVENT HISTORY: ON 100/100'));
+  assert.equal(f.el.events.children.length,100,'Config event DOM is bounded');
+  const lines=report.split('\n').filter(line=>/^\[t=\d+ms\] \[(system|recording|routing|fx|preset|error|timing|command)\] #\d+ /.test(line));
+  assert.equal(lines.length,100,'report event history is bounded');
+  assert(lines.at(-1).includes('duration=299.000ms'),'newest native entry retained');
+  assert(!lines.some(line=>line.includes('#1 ')),'oldest entry evicted');
+  const seqs=[...f.el.events.children.map(n=>/#(\d+)/.exec(n.textContent)[1])];
+  assert.equal(new Set(seqs).size,seqs.length,'event DOM has no duplicate sequences');
+  // Local busy/error sync changes status only and does not inject local events.
+  f.local.busy=true;f.local.errorPresent=true;
+  assert.equal(f.ui.syncLocal(),true,'local busy/error transition syncs');
+  assert.equal(f.ui.syncLocal(),false,'unchanged local status does not re-render');
+  report=f.ui.getReport();
+  assert(report.includes('COMMAND BUSY: YES')&&report.includes('LOCAL ERROR: YES'));
+  assert.equal(f.el.events.children.length,100,'local status sync adds no stream entries');
+  f.local.busy=false;f.local.errorPresent=false;assert.equal(f.ui.syncLocal(),true);
+  // Clear deletes authoritative native entries and clears the view immediately.
+  f.ui.clear();await f.settle();
+  assert(f.backend.calls.some(call=>call.operation==='diagnostics'&&call.action==='clear'),'Config CLEAR reaches the native stream');
+  assert.equal(f.el.events.children.length,0);
+  assert.equal(f.el.actionStatus.textContent,'CLEARED');
+  report=f.ui.getReport();
+  assert(report.includes('LAST ERROR: NONE')&&report.includes('EVENT HISTORY: ON 0/100'));
+  // Disable stops the shared poll and retains no running interval.
+  f.el.verboseCheck.checked=false;f.el.verboseCheck.dispatch('change');await f.settle();
+  assert.equal(f.backend.enabled,false,'Config VERBOSE disables native diagnostics');
+  assert.equal(f.el.verboseCheck.checked,false);
+  assert.equal(f.intervals.size,0,'disabled diagnostics stops the shared poll');
+  report=f.ui.getReport();
+  assert(report.includes('VERBOSE: OFF')&&report.includes('DIAGNOSTICS STREAM: OFF'));
+  // pagehide disposal cancels any poll/controller work.
+  f.el.verboseCheck.checked=true;f.el.verboseCheck.dispatch('change');await f.settle();
+  assert.equal(f.intervals.size,1);
+  f.firePagehide();
+  assert.equal(f.intervals.size,0,'pagehide stops the shared diagnostics poll');
+  assert.equal(f.controller.getState().enabled,true,'disposed controller does not mutate state after pagehide');
+ }
+
+ // 4. Copy report includes the native stream/error line; clipboard failure uses
+ // a read-only selectable fallback; stale copy/clear races cannot mutate status.
+ {
+  let copied=null;
+  const clipboard={writeText:async value=>{copied=String(value);}};
+  const f=makeFixture({clipboard});
+  f.root.open=true;f.root.dispatch('toggle');await f.settle();
+  f.el.verboseCheck.checked=true;f.el.verboseCheck.dispatch('change');await f.settle();
+  const err=f.backend.add('error','request rejected operation=loop action=play error=<redacted>');
+  await f.controller.refresh();await f.settle();
+  await f.ui.copyReport();
+  assert(copied&&copied.includes('AION LOCAL DIAGNOSTICS')&&copied.includes('DIAGNOSTICS STREAM: ON'));
+  assert(copied.includes('LAST ERROR: #'+err.sequence+' '),'copied report includes native error line');
+  assert(copied.includes('[error] #'+err.sequence+' request rejected'),'copied report includes native event history');
+  assert.equal(f.el.actionStatus.textContent,'COPIED');
+  assert.equal(f.el.fallback.hidden,true);
+  assert.equal(f.focusCounter.count,0,'copy never calls focus() itself');
+  let selectCount=0;f.el.fallback.select=function(){this.selected=true;++selectCount;};
+  f.win.navigator.clipboard={writeText:async()=>{throw Error('SECRET_CLIPBOARD C:/private');}};
+  f.doc.execCommand=()=>false;
+  await f.ui.copyReport();
+  assert.equal(f.el.fallback.hidden,false,'clipboard failure reveals manual copy fallback');
+  assert(f.el.fallback.value.includes('AION LOCAL DIAGNOSTICS')&&f.el.fallback.value.includes('LAST ERROR: #'+err.sequence));
+  assert.equal(f.el.actionStatus.textContent,'COPY FAILED - REPORT SHOWN BELOW');
+  assert.equal(f.el.fallback.readOnly,true);
+  assert.equal(selectCount,1,'fallback text is selected for manual copy');
+  assert(!f.el.actionStatus.textContent.includes('SECRET')&&!f.el.fallback.value.includes('SECRET'));
+  f.doc.execCommand=()=>true;
+  await f.ui.copyReport();
+  assert.equal(f.el.actionStatus.textContent,'COPIED (FALLBACK)');
+  assert.equal(f.el.fallback.hidden,false);
+  f.win.navigator.clipboard=null;f.doc.execCommand=()=>false;
+  await f.ui.copyReport();
+  assert.equal(f.el.fallback.hidden,false);
+  assert.equal(f.el.actionStatus.textContent,'COPY FAILED - REPORT SHOWN BELOW');
+  // Slow stale clipboard rejection after a newer copy succeeded cannot reopen
+  // fallback, select text or overwrite the newer status.
+  let rejectOld=null,copyCalls=0;
+  f.win.navigator.clipboard={writeText:value=>{++copyCalls;return copyCalls===1?new Promise((resolve,reject)=>{rejectOld=reject;}):Promise.resolve();}};
+  f.doc.execCommand=()=>false;
+  const selectsBefore=selectCount;
+  const oldCopy=f.ui.copyReport();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(copyCalls,1,'older copy reached clipboard before newer copy');
+  const newCopy=f.ui.copyReport();
+  await newCopy;
+  assert.equal(f.el.actionStatus.textContent,'COPIED');
+  assert.equal(f.el.fallback.hidden,true);
+  rejectOld(new Error('SECRET_STALE_CLIPBOARD'));
+  await oldCopy;
+  assert.equal(f.el.actionStatus.textContent,'COPIED','stale clipboard rejection preserves newer success status');
+  assert.equal(f.el.fallback.hidden,true,'stale rejection never reopens manual fallback');
+  assert.equal(f.el.fallback.value,'','stale rejection leaves cleared fallback text unchanged');
+  assert.equal(selectCount,selectsBefore,'stale rejection never selects manual fallback');
+  assert(!f.el.fallback.value.includes('SECRET')&&!f.el.actionStatus.textContent.includes('SECRET'));
+  // Clear invalidates an in-flight copy so it cannot update status later.
+  f.ui.clear();await f.settle();
+  assert.equal(f.el.actionStatus.textContent,'CLEARED');
+  assert.equal(f.el.fallback.hidden,true);
+  let resolveLate=null;
+  f.win.navigator.clipboard={writeText:()=>new Promise(resolve=>{resolveLate=resolve;})};
+  const pending=f.ui.copyReport();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(resolveLate,'in-flight copy reached clipboard');
+  f.ui.clear();
+  resolveLate();
+  await pending;
+  assert.equal(f.el.actionStatus.textContent,'CLEARED','clear invalidates an older in-flight copy result');
+  assert.equal(f.el.fallback.hidden,true);
+  assert.equal(f.focusCounter.count,0,'copy/fallback never calls focus() itself');
+ }
+
+ // 5. Keyboard isolation: DEBUG descendants never reach global performance
+ // shortcuts (Space STOP ALL/Ctrl+Z), while native control default activation
+ // and outside shortcuts remain intact.
+ {
+  const controls={window:{}};
+  vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),controls);
+  const actions=[];
+  const keyboard=new controls.window.AionPerformance({track:()=>null,stop(){actions.push('stop');},history(){actions.push('history');}});
+  const f=makeFixture();f.root.open=true;f.root.dispatch('toggle');await f.settle();
+  const sendFrom=(target,key,code,extra={})=>{
+   const event={key,code,altKey:false,ctrlKey:false,metaKey:false,shiftKey:false,target,propagationStopped:false,defaultPrevented:false,
+    preventDefault(){this.defaultPrevented=true;},stopPropagation(){this.propagationStopped=true;}};
+   Object.assign(event,extra);
+   for(let node=target;node;node=node.parentNode){
+    for(const fn of node.listeners?.keydown||[])fn(event);
+    if(event.propagationStopped)break;
+   }
+   if(!event.propagationStopped)keyboard.down(event);
+   return event;
+  };
+  for(const target of [f.el.summary,f.el.verboseCheck,f.el.clearButton,f.el.copyButton,f.el.report,f.el.fallback]){
+   const event=sendFrom(target,' ','Space');
+   assert.equal(event.propagationStopped,true,'DEBUG keydown stops propagation from '+target.tagName);
+   assert.equal(event.defaultPrevented,false,'Space default control activation is not suppressed');
+   assert.equal(actions.length,0,'Space inside DEBUG never dispatches STOP ALL');
+   const undo=sendFrom(target,'z','KeyZ',{ctrlKey:true});
+   assert.equal(undo.propagationStopped,true,'Ctrl+Z inside DEBUG stops propagation from '+target.tagName);
+   assert.equal(undo.defaultPrevented,false);
+   assert.equal(actions.length,0,'Ctrl+Z inside DEBUG never dispatches loop history');
+  }
+  assert(f.el.root.listeners.keydown&&f.el.root.listeners.keydown.length===1,'scoped DEBUG keydown guard installed once');
+  const outside=sendFrom({tagName:'BODY',type:'',isContentEditable:false},' ','Space');
+  assert.equal(outside.propagationStopped,false);
+  assert.deepEqual(actions,['stop'],'Space outside DEBUG still dispatches STOP ALL');
+  const outsideUndo=sendFrom({tagName:'BODY',type:'',isContentEditable:false},'z','KeyZ',{ctrlKey:true});
+  assert.equal(outsideUndo.defaultPrevented,true);
+  assert.deepEqual(actions,['stop','history'],'Ctrl+Z outside DEBUG still dispatches history');
+ }
+
+ // 6. Preserved DEBUG CONSOLE and Config DEBUG share the same controller/stream,
+ // one poll, redacted copy, clear, keyboard guard and stale/invalid reply safety.
+ {
+  const backend=makeBackend();
+  let copied=null;
+  const {win,intervals}=makeWindow({clipboard:{writeText:async value=>{copied=String(value);}}});
+  const focusCounter={count:0};
+  const elements={};
+  for(const id of ['mod-debug','debug-status','debug-log'])elements[id]=makeElement({},'div',focusCounter);
+  const buttons=[];
+  for(const text of ['[ ENABLE VERBOSE DEBUG ]','SNAPSHOT','CLEAR LOG','COPY LOG','SAVE LOG']){
+   const b=makeElement({},'button',focusCounter);b.textContent=text;buttons.push(b);
+  }
+  elements['mod-debug'].querySelectorAll=selector=>selector==='.std-btn-grid button'?buttons:[];
+  elements['mod-debug'].addEventListener=elements['mod-debug'].addEventListener.bind(elements['mod-debug']);
+  elements['debug-toggle-btn']=buttons[0];
+  const created=[];
+  const doc={activeElement:null,getElementById:id=>elements[id]||null,createElement:tag=>{const e=makeElement(doc,tag,focusCounter);created.push(e);return e;},
+   execCommand:()=>false,body:null};
+  doc.body=makeElement(doc,'body',focusCounter);
+  const controller=lib.createNativeDiagnostics({rpc:backend.rpc,window:win});
+  const legacy=lib.installNativeDiagnosticsUi({document:doc,window:win,diagnostics:controller});
+  await controller.refresh();await new Promise(r=>setImmediate(r));
+  assert.equal(elements['debug-status'].textContent,'[OFF]');
+  assert.equal(elements['debug-log'].children.length,0);
+  // Enable from the legacy DEBUG CONSOLE.
+  buttons[0].dispatch('click',{});await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+  assert.equal(elements['debug-status'].textContent,'[ON]');
+  assert.equal(buttons[0].textContent,'[ DISABLE VERBOSE DEBUG ]');
+  assert.equal(intervals.size,1,'legacy enable starts one shared poll');
+  assert.equal(elements['debug-log'].children.length,1);
+  assert(elements['debug-log'].children[0].children[1].textContent.includes('[native:system] #1 diagnostics enabled'));
+  const err=backend.add('error','request rejected operation=diagnosticsRedactionProbe action=<path> error=<redacted>');
+  const poll=[...intervals.values()][0].fn;
+  await poll();await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+  const logText=elements['debug-log'].children.map(row=>row.children[1].textContent).join('\n');
+  assert(logText.includes('[native:error] #'+err.sequence)&&logText.includes('<path>'),'legacy log mirrors redacted native error');
+  assert(!logText.includes('jorge')&&!logText.includes('voice.wav'));
+  const seqs=[...logText.matchAll(/#(\d+)/g)].map(m=>m[1]);
+  assert.equal(new Set(seqs).size,seqs.length,'legacy log has no duplicate sequences after repeated poll');
+  const firstLogNode=elements['debug-log'].children[0];
+  await poll();await new Promise(r=>setImmediate(r));
+  assert.strictEqual(elements['debug-log'].children[0],firstLogNode,'unchanged poll does not rebuild legacy log');
+  // Config panel attaches to the same stream without adding another interval.
+  const host=makeElement({},'div',focusCounter);
+  const configUi=lib.createDebugUi({document:doc,window:win,host,readLocalStatus:()=>({busy:false,errorPresent:false}),diagnostics:controller});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(configUi.elements.verboseCheck.checked,true,'Config verbose mirrors shared native state');
+  assert.equal(intervals.size,1,'two DEBUG views still share one poll');
+  configUi.elements.root.open=true;configUi.elements.root.dispatch('toggle');await new Promise(r=>setImmediate(r));
+  assert(configUi.elements.report.textContent.includes('LAST ERROR: #'+err.sequence));
+  // Legacy copy uses redacted native entries and the same safe copy path.
+  buttons[3].dispatch('click',{});await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+  assert(copied&&copied.includes('[native:error] #'+err.sequence)&&copied.includes('<path>'));
+  assert(!copied.includes('jorge')&&!copied.includes('voice.wav'));
+  assert.equal(win.AionDiagnosticsUi.lastCopyText(),copied);
+  assert(win.AionDiagnosticsUi.state().lines,2);
+  // Legacy clear reaches native and empties both views.
+  buttons[2].dispatch('click',{});await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+  assert(backend.calls.some(call=>call.operation==='diagnostics'&&call.action==='clear'));
+  assert.equal(elements['debug-log'].children.length,0);
+  assert.equal(configUi.elements.events.children.length,0);
+  // Legacy keyboard guard stops propagation without preventing default.
+  let hostKeydown=null;elements['mod-debug'].listeners.keydown?.forEach(fn=>fn({stopPropagation(){hostKeydown=true;},preventDefault(){throw Error('must not prevent default');}}));
+  assert.equal(hostKeydown,true,'legacy DEBUG root installs keydown stopPropagation guard');
+  // Disable from Config checkbox stops poll and updates legacy indicator.
+  configUi.elements.verboseCheck.checked=false;configUi.elements.verboseCheck.dispatch('change');
+  await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));
+  assert.equal(elements['debug-status'].textContent,'[OFF]');
+  assert.equal(buttons[0].textContent,'[ ENABLE VERBOSE DEBUG ]');
+  assert.equal(intervals.size,0,'disabling through either DEBUG view stops the shared poll');
+ }
+ // 7. Controller robustness: malformed/error replies and synchronous throws do
+ // not mutate state or escape; notifications occur only for changed streams.
+ {
+  const calls=[];
+  let reply={ok:true,diagnostics:{enabled:false,session:0,count:0,dropped:0,capacity:256,maxMessageLength:280,nextSequence:0,entries:[],text:''}};
+  const {win,intervals}=makeWindow();
+  const controller=lib.createNativeDiagnostics({rpc:request=>{calls.push(request);if(reply==='throw')throw Error('SECRET_SYNC');return reply;},window:win});
+  let changes=0;const unsubscribe=controller.subscribe(()=>{changes++;});
+  await controller.refresh();assert.equal(changes,1,'first loaded state notifies once');
+  await controller.refresh();assert.equal(changes,1,'identical stream does not notify');
+  reply={ok:false,error:'SECRET_REJECT'};await controller.refresh();assert.equal(changes,1,'rejected reply leaves state unchanged');
+  reply={ok:true,diagnostics:{enabled:'SECRET',entries:'SECRET',session:'bad'}};await controller.refresh();
+  assert.equal(controller.getState().loaded,true,'malformed payload fields sanitized, not raw');
+  assert.equal(controller.getState().enabled,false,'non-boolean enabled never treated true');
+  assert.equal(controller.getState().entries.length,0);
+  assert.equal(changes,2);
+  reply='throw';await controller.refresh();assert.equal(changes,2,'synchronous bridge throw leaves state unchanged');
+  unsubscribe();
+  reply={ok:true,diagnostics:{enabled:true,session:1,count:1,dropped:0,capacity:256,maxMessageLength:280,nextSequence:2,entries:[{sequence:1,timestampMs:1,category:'SECRET_CAT',text:'safe'}],text:''}};
+  await controller.refresh();
+  assert.equal(controller.getState().entries[0].category,'system','unknown category falls back to fixed category');
+  assert.equal(intervals.size,1,'enabled state starts one poll');
+  controller.dispose();assert.equal(intervals.size,0,'dispose clears poll');
+ }
+ console.log('PASS: collapsed Config DEBUG panel and DEBUG CONSOLE share one bounded redacted native diagnostics stream with requested-vs-actual/stale device fields, sanitized native error line, opt-in single poll, keyboard isolation, copy fallback races and clear/dispose handling');
+})().catch(error=>{console.error(error);process.exitCode=1;});

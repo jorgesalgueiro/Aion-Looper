@@ -175,10 +175,80 @@ const repo=path.resolve(__dirname,'..');
         await wait(650);
         const mirrored=await evaluate(`(()=>{const log=document.getElementById('debug-log');const text=log?.textContent||'';const seqs=[...text.matchAll(/#(\\d+)/g)].map(m=>m[1]);return {text,seqs};})()`);
         assert(mirrored.seqs.length>0&&new Set(mirrored.seqs).size===mirrored.seqs.length,'diagnostics UI does not duplicate polled entries');
+        // Collapsed Config DEBUG panel consumes the same accepted native stream.
+        await untilDom(async()=>{
+            const s=await evaluate(`(()=>{const d=document.getElementById('native-debug-section');return {exists:!!d,tag:d?.tagName,open:d?.open,summary:d?.querySelector('summary')?.textContent||'',host:d?.parentElement?.id||'',count:document.querySelectorAll('#native-debug-section').length,checked:document.getElementById('native-debug-verbose')?.checked};})()`);
+            return s.exists&&s.tag==='DETAILS'&&s.open===false&&s.summary==='DEBUG'&&s.host==='native-config-extra'&&s.count===1&&s.checked===true;
+        },'Config DEBUG panel collapsed at bottom of Config and mirrors shared enabled state');
+        await evaluate(`(()=>{const d=document.getElementById('native-debug-section');d.open=true;d.dispatchEvent(new Event('toggle'));})()`);
+        await untilDom(async()=>{
+            const text=await evaluate(`document.getElementById('native-debug-report')?.textContent||''`);
+            const events=await evaluate(`document.getElementById('native-debug-events')?.childElementCount||0`);
+            return text.includes('AION LOCAL DIAGNOSTICS')&&text.includes('VERBOSE: ON')&&text.includes('LAST ERROR: #')&&events>0;
+        },'Config DEBUG report built from shared native stream');
+        const configReport=await evaluate(`document.getElementById('native-debug-report')?.textContent||''`);
+        for(const line of ['DIAGNOSTICS STREAM: ON','ACTUAL SAMPLE RATE:','ENGINE SAMPLE RATE:','ACTUAL BUFFER:','REQUESTED SAMPLE RATE:','REQUESTED BUFFER:',
+            'RUNTIME BACKEND:','DEVICE OPEN:','MASTER RECORDING:','EVENT HISTORY: ON'])
+            assert(configReport.includes(line),'Config DEBUG report includes '+line);
+        assert(configReport.includes('<path>')&&!configReport.includes('jorge')&&!configReport.includes('voice.wav')&&!configReport.includes('Users'),'Config DEBUG report shows redacted native error without private path');
+        await evaluate(`(()=>{window.__configDiagCopied=null;try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__configDiagCopied=String(text);}}});}catch(e){window.__configDiagClipboardOverride=String(e);}})()`);
+        await evaluate(`document.getElementById('native-debug-copy')?.click()`);
+        await untilDom(async()=>{const st=await evaluate(`document.getElementById('native-debug-status')?.textContent||''`);return ['COPIED','COPIED (FALLBACK)','COPY FAILED - REPORT SHOWN BELOW'].includes(st);},'Config DEBUG copy report status');
+        const configCopy=await evaluate(`({copied:typeof window.__configDiagCopied==='string'?window.__configDiagCopied:null,status:document.getElementById('native-debug-status')?.textContent||'',fallbackHidden:document.getElementById('native-debug-copy-fallback')?.hidden,fallbackValue:document.getElementById('native-debug-copy-fallback')?.value||''})`);
+        const configCopyText=configCopy.copied??configCopy.fallbackValue;
+        assert(configCopyText.includes('AION LOCAL DIAGNOSTICS')&&configCopyText.includes('LAST ERROR: #')&&configCopyText.includes('<path>'),'Config DEBUG copy report includes native error');
+        assert(!configCopyText.includes('jorge')&&!configCopyText.includes('voice.wav')&&!configCopyText.includes('Users'),'Config DEBUG copy contains no private path');
+        if(configCopy.copied!==null)assert.equal(configCopy.fallbackHidden,true,'successful Config copy keeps fallback hidden');
+        await evaluate(`(()=>{try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('SECRET_CLIPBOARD C:/private');}}});}catch(e){window.__configDiagClipboardOverride=String(e);}})()`);
+        // The product's documented fallback calls document.execCommand('copy').
+        // Stub it explicitly so WebView2's real clipboard command cannot make the
+        // denied-clipboard branch depend on host clipboard state.
+        await evaluate(`(()=>{
+            window.__configDiagExecHadOwn=Object.prototype.hasOwnProperty.call(document,'execCommand');
+            window.__configDiagExecOriginal=document.execCommand;
+            window.__configDiagExecCalls=[];
+            Object.defineProperty(document,'execCommand',{configurable:true,writable:true,value:cmd=>{window.__configDiagExecCalls.push(cmd);return true;}});
+        })()`);
+        await evaluate(`document.getElementById('native-debug-copy')?.click()`);
+        await untilDom(async()=>{const st=await evaluate(`document.getElementById('native-debug-status')?.textContent||''`);return st==='COPIED (FALLBACK)';},'Config DEBUG clipboard fallback copy succeeds');
+        const configFallbackCopy=await evaluate(`(()=>{const f=document.getElementById('native-debug-copy-fallback');return {calls:window.__configDiagExecCalls.slice(),hidden:f?.hidden,readOnly:f?.readOnly,value:f?.value||''};})()`);
+        assert.deepEqual(configFallbackCopy.calls,['copy'],'Config fallback invokes document.execCommand copy once');
+        assert.equal(configFallbackCopy.hidden,false,'Config fallback visible after clipboard denial and execCommand fallback');
+        assert.equal(configFallbackCopy.readOnly,true,'Config fallback is read-only');
+        assert(configFallbackCopy.value.includes('AION LOCAL DIAGNOSTICS')&&configFallbackCopy.value.includes('<path>')
+            &&!configFallbackCopy.value.includes('SECRET')&&!configFallbackCopy.value.includes('jorge')&&!configFallbackCopy.value.includes('voice.wav'),'Config fallback exposes sanitized report only');
+        await evaluate(`(()=>{Object.defineProperty(document,'execCommand',{configurable:true,writable:true,value:cmd=>{window.__configDiagExecCalls.push(cmd);return false;}});})()`);
+        await evaluate(`document.getElementById('native-debug-copy')?.click()`);
+        await untilDom(async()=>{const st=await evaluate(`document.getElementById('native-debug-status')?.textContent||''`);return st==='COPY FAILED - REPORT SHOWN BELOW';},'Config DEBUG clipboard failure fallback');
+        const configFallback=await evaluate(`(()=>{const f=document.getElementById('native-debug-copy-fallback');return {calls:window.__configDiagExecCalls.slice(),hidden:f?.hidden,readOnly:f?.readOnly,value:f?.value||''};})()`);
+        assert.deepEqual(configFallback.calls,['copy','copy'],'Config copy failure invokes document.execCommand copy after denial');
+        assert.equal(configFallback.hidden,false,'Config fallback visible after clipboard denial');
+        assert.equal(configFallback.readOnly,true,'Config fallback is read-only');
+        assert(configFallback.value.includes('AION LOCAL DIAGNOSTICS')&&configFallback.value.includes('<path>')
+            &&!configFallback.value.includes('SECRET')&&!configFallback.value.includes('jorge')&&!configFallback.value.includes('voice.wav'),'Config fallback exposes sanitized report only');
+        await evaluate(`(()=>{if(window.__configDiagExecHadOwn)Object.defineProperty(document,'execCommand',{configurable:true,writable:true,value:window.__configDiagExecOriginal});else delete document.execCommand;delete window.__configDiagExecHadOwn;delete window.__configDiagExecOriginal;delete window.__configDiagExecCalls;})()`);
+        // Real keyboard isolation in both DEBUG roots: Space inside DEBUG does not
+        // reach document performance shortcuts; outside keys still do.
+        const debugFocus=await evaluate(`(()=>{
+            window.__debugKeySeen=[];
+            window.__debugKeyListener=e=>window.__debugKeySeen.push({key:e.key,id:e.target?.id||e.target?.tagName});
+            document.addEventListener('keydown',window.__debugKeyListener);
+            const log=document.getElementById('debug-log');log.tabIndex=0;log.focus();
+            return document.activeElement===log;
+        })()`);
+        assert(debugFocus,'legacy DEBUG log focus for real key isolation check');
+        await key(' ','Space',32);
+        assert.deepEqual(await evaluate(`window.__debugKeySeen.slice()`),[],'Space inside DEBUG root does not reach document shortcuts');
+        await evaluate(`(()=>{document.body.tabIndex=-1;document.body.focus();})()`);
+        await key('F1','F1',112);
+        const outsideSeen=await evaluate(`window.__debugKeySeen.slice()`);
+        assert(outsideSeen.some(e=>e.key==='F1'),'document keydown still receives real keys outside DEBUG');
+        await evaluate(`(()=>{if(window.__debugKeyListener)document.removeEventListener('keydown',window.__debugKeyListener);})()`);
         await click('#mod-debug [data-diag-action="clear"]');
         await untilDom(async()=>{const r=await nativeDiag('status');return r.ok&&r.diagnostics.enabled&&r.diagnostics.count===0;},'diagnostics UI clear reaches native');
         await click('#debug-toggle-btn');
         await untilDom(async()=>{const r=await nativeDiag('status');return r.ok&&!r.diagnostics.enabled&&await evaluate(`document.getElementById('debug-status')?.textContent==='[OFF]'`);},'diagnostics UI disable');
+        assert.equal(await evaluate(`document.getElementById('native-debug-verbose')?.checked`),false,'Config VERBOSE mirrors shared disabled state');
         const disabled=await nativeDiag('status');
         assert.equal(disabled.diagnostics.count,1,'disable retains its single disabled event');
     };
