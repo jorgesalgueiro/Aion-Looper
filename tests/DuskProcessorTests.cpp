@@ -1344,6 +1344,65 @@ static void droneExportTests(int block){
     check(overwriteDone["exportStatus"].toString()=="WAV saved","overwrite export saved");
     check(readDroneExportFile(overwriteWet)==alternateWet&&readDroneExportFile(overwriteDry)==alternateDry,
           "overwrite replaces both pair files with exact new WAV bytes");
+    // Read-only pre-existing pair destinations are fully replaced with exact
+    // bytes and leave no temporary or backup files.
+    const auto readOnlyDir=tempDir.getChildFile("readonly");
+    check(readOnlyDir.createDirectory().wasOk(),"readonly export fixture directory");
+    const auto readOnlyWet=readOnlyDir.getChildFile("ReadOnly.wav");
+    const auto readOnlyDry=readOnlyDir.getChildFile("ReadOnly.dry.wav");
+    check(readOnlyWet.replaceWithText("old-wet")&&readOnlyDry.replaceWithText("old-dry"),
+          "readonly export markers");
+    check(readOnlyWet.setReadOnly(true)&&readOnlyDry.setReadOnly(true),
+          "readonly export read-only attributes");
+    check(static_cast<bool>(p->request({exportRequest(0,"ReadOnly.wav")})["ok"]),
+          "readonly overwrite export admitted");
+    auto readOnlyChoice=waitChoice("readonly overwrite chooser timeout");
+    readOnlyChoice.complete(readOnlyWet);
+    const auto readOnlyDone=waitExportDone("readonly overwrite completion timeout");
+    check(readOnlyDone["exportStatus"].toString()=="WAV saved",
+          "readonly overwrite export saved");
+    check(readDroneExportFile(readOnlyWet)==alternateWet
+          &&readDroneExportFile(readOnlyDry)==alternateDry,
+          "readonly overwrite replaces both pair files with exact bytes");
+    check(readOnlyDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+          &&readOnlyDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+          &&readOnlyDir.getNumberOfChildFiles(juce::File::findFiles)==2,
+          "readonly overwrite leaves only the exact pair");
+    // A post-publication backup deletion failure keeps the exact published pair
+    // and reports an explicit cleanup recovery status naming the leftover.
+    const auto cleanupDir=tempDir.getChildFile("backup-cleanup");
+    check(cleanupDir.createDirectory().wasOk(),"backup cleanup export fixture directory");
+    const auto cleanupWet=cleanupDir.getChildFile("Cleanup.wav");
+    const auto cleanupDry=cleanupDir.getChildFile("Cleanup.dry.wav");
+    check(cleanupWet.replaceWithText("old-wet")&&cleanupDry.replaceWithText("old-dry"),
+          "backup cleanup export markers");
+    p->injectDroneExportFailureForTest(1);
+    check(static_cast<bool>(p->request({exportRequest(0,"Cleanup.wav")})["ok"]),
+          "backup cleanup export admitted");
+    auto cleanupChoice=waitChoice("backup cleanup chooser timeout");
+    cleanupChoice.complete(cleanupWet);
+    const auto cleanupDone=waitExportDone("backup cleanup completion timeout");
+    const auto cleanupStatus=cleanupDone["exportStatus"].toString();
+    const auto cleanupLeftovers=cleanupDir.findChildFiles(
+        juce::File::findFiles,false,"*aion-backup*");
+    check(cleanupStatus.containsIgnoreCase("cleanup recovery")
+          &&cleanupStatus.containsIgnoreCase("backup")
+          &&cleanupStatus!="WAV saved",
+          "backup cleanup failure reports explicit recovery status");
+    check(readDroneExportFile(cleanupWet)==alternateWet
+          &&readDroneExportFile(cleanupDry)==alternateDry,
+          "backup cleanup failure keeps exact published pair");
+    check(cleanupLeftovers.size()==1
+          &&cleanupStatus.contains(cleanupLeftovers[0].getFileName())
+          &&cleanupDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty(),
+          "backup cleanup failure names the surviving backup and leaves no temporaries");
+    if(cleanupLeftovers.size()==1){
+        check(cleanupLeftovers[0].loadFileAsString()=="old-wet",
+              "backup cleanup failure leaves the staged prior wet file");
+        check(cleanupLeftovers[0].deleteFile()
+              &&cleanupDir.getNumberOfChildFiles(juce::File::findFiles)==2,
+              "backup cleanup failure fixture cleanup");
+    }
     // A broken dry target must fail without overwriting the existing wet file.
     const auto keepWet=tempDir.getChildFile("Keep_Old.wav");
     const auto keepDry=tempDir.getChildFile("Keep_Old.dry.wav");

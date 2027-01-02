@@ -528,6 +528,7 @@ public:
     void setMasterRecordLocalStorageForTest(juce::File root) {masterRecordLocalStorageOverride=std::move(root);}
     void injectMasterRecordFailureForTest(int failure) noexcept {masterRecordFailureInjection.store(failure,std::memory_order_release);}
     void injectMasterRecordSaveFailureForTest(int failure) noexcept {masterRecordSaveFailureInjection.store(failure,std::memory_order_release);}
+    void injectDroneExportFailureForTest(int failure) noexcept {droneExportFailureInjection.store(failure,std::memory_order_release);}
     MasterRecordState masterRecordStateForTest() const noexcept {return masterRecordState;}
     std::uint64_t masterRecordFramesForTest() const noexcept {return masterRecordFrames;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
@@ -776,6 +777,10 @@ private:
     std::unique_ptr<juce::FileChooser> exportChooser;
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
+    // Post-publication drone pair backup cleanup warning; written before the
+    // terminal write result release and consumed by the message owner.
+    std::shared_ptr<juce::String> exportWriteWarning=std::make_shared<juce::String>();
+    std::atomic<int> droneExportFailureInjection{0};
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
     enum class WavExportOwner : std::uint8_t {none,loopClip,drone};
     WavExportOwner exportOwner=WavExportOwner::none;

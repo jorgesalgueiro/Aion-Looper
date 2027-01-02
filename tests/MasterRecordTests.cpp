@@ -6001,6 +6001,7 @@ static void localMasterRecordProcessorTests(int block){
     auto* secondStems=secondSaved.getProperty("masterRecordStems",{}).getArray();
     masterCheck(secondStems&&secondStems->size()==2,"second local take has aligned stems");
     const auto localDryStem=juce::File((*secondStems)[0].getProperty("path",{}).toString());
+    const auto localWetStem=juce::File((*secondStems)[1].getProperty("path",{}).toString());
     // Explicit save/export after stop: copies the complete set transactionally and
     // leaves the completed local take available for recovery/retry.
     const auto exportTarget=root.getChildFile("exported-master.wav");
@@ -6064,6 +6065,78 @@ static void localMasterRecordProcessorTests(int block){
         &&readMasterFile(exportTarget)==readMasterFile(secondMaster)
         &&readMasterFile(exportDry)==readMasterFile(localDryStem),
         "authorized save overwrite publishes the complete replacement set");
+    // Read-only pre-existing save destinations are fully replaced with exact
+    // bytes and leave no temporary or backup files.
+    const auto readOnlySaveDir=root.getChildFile("readonly-save");
+    masterCheck(readOnlySaveDir.createDirectory().wasOk(),"readonly save directory");
+    const auto roSaveTarget=readOnlySaveDir.getChildFile("readonly-save.wav");
+    const auto roSaveDry=readOnlySaveDir.getChildFile("readonly-save.input0-dry.wav");
+    const auto roSaveWet=readOnlySaveDir.getChildFile("readonly-save.input0-wet.wav");
+    masterCheck(roSaveTarget.replaceWithText("old-ro-master")
+        &&roSaveDry.replaceWithText("old-ro-dry")&&roSaveWet.replaceWithText("old-ro-wet")
+        &&roSaveTarget.setReadOnly(true)&&roSaveDry.setReadOnly(true)&&roSaveWet.setReadOnly(true),
+        "readonly save fixtures");
+    auto roSaveReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",roSaveTarget.getFullPathName());
+        object.setProperty("overwrite",true);
+    });
+    masterCheck(static_cast<bool>(roSaveReply.getProperty("ok",{})),
+        roSaveReply.getProperty("error",{}).toString().toRawUTF8());
+    const auto roSettled=waitSave(static_cast<juce::int64>(roSaveReply.getProperty("saveId",0)));
+    masterCheck(static_cast<int>(roSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&roSettled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("saved")
+        &&!roSettled.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("cleanup recovery"),
+        "readonly save overwrite saved cleanly");
+    masterCheck(readMasterFile(roSaveTarget)==readMasterFile(secondMaster)
+        &&readMasterFile(roSaveDry)==readMasterFile(localDryStem)
+        &&readMasterFile(roSaveWet)==readMasterFile(localWetStem),
+        "readonly save overwrite publishes exact master and stems");
+    masterCheck(readOnlySaveDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+        &&readOnlySaveDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+        &&readOnlySaveDir.getNumberOfChildFiles(juce::File::findFiles)==3,
+        "readonly save overwrite leaves only exact published files");
+    // An injected post-publication backup deletion failure keeps the exact
+    // published set and reports recovery instead of an unqualified save.
+    const auto cleanupSaveDir=root.getChildFile("cleanup-save");
+    masterCheck(cleanupSaveDir.createDirectory().wasOk(),"save backup cleanup directory");
+    const auto csTarget=cleanupSaveDir.getChildFile("cleanup-save.wav");
+    const auto csDry=cleanupSaveDir.getChildFile("cleanup-save.input0-dry.wav");
+    const auto csWet=cleanupSaveDir.getChildFile("cleanup-save.input0-wet.wav");
+    masterCheck(csTarget.replaceWithText("old-cs-master")
+        &&csDry.replaceWithText("old-cs-dry")&&csWet.replaceWithText("old-cs-wet"),
+        "save backup cleanup fixtures");
+    p->injectMasterRecordSaveFailureForTest(3);
+    auto csReply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","save");
+        object.setProperty("output",csTarget.getFullPathName());
+        object.setProperty("overwrite",true);
+    });
+    masterCheck(static_cast<bool>(csReply.getProperty("ok",{})),
+        csReply.getProperty("error",{}).toString().toRawUTF8());
+    const auto csSettled=waitSave(static_cast<juce::int64>(csReply.getProperty("saveId",0)));
+    const auto csStatus=csSettled.getProperty("masterRecordStatus",{}).toString();
+    const auto csLeftovers=cleanupSaveDir.findChildFiles(
+        juce::File::findFiles,false,"*aion-backup*");
+    masterCheck(static_cast<int>(csSettled.getProperty("masterRecordSaveOutcome",0))==2
+        &&csStatus.containsIgnoreCase("cleanup recovery")
+        &&csStatus.containsIgnoreCase("backup")
+        &&csLeftovers.size()==1&&csStatus.contains(csLeftovers[0].getFileName()),
+        "save backup cleanup failure reports explicit recovery status naming backup");
+    masterCheck(readMasterFile(csTarget)==readMasterFile(secondMaster)
+        &&readMasterFile(csDry)==readMasterFile(localDryStem)
+        &&readMasterFile(csWet)==readMasterFile(localWetStem),
+        "save backup cleanup failure keeps exact published master and stems");
+    if(csLeftovers.size()==1){
+        masterCheck(csLeftovers[0].loadFileAsString()=="old-cs-master",
+            "save backup cleanup failure leaves injected staged backup");
+        masterCheck(csLeftovers[0].deleteFile()
+            &&cleanupSaveDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+            &&cleanupSaveDir.getNumberOfChildFiles(juce::File::findFiles)==3,
+            "save backup cleanup fixture cleanup");
+    }
     // Save chooser cancel/failure keeps the completed local take recoverable.
     auto chooserCb=std::make_shared<std::function<void(juce::File)>>();
     p->setMasterRecordDestinationForTest([chooserCb](const juce::String&,std::function<void(juce::File)> complete){
@@ -6584,6 +6657,89 @@ static void masterRecordRepairProcessorTests(int block){
     const auto playable=snapshot();
     masterCheck(stateOf(playable)=="saved"&&juce::File(longPath).existsAsFile(),
         "recorded local take remains available after prepare recovery");
+    // Direct export overwrite: read-only destinations are fully replaced with
+    // exact bytes and leave no temporary or backup files; an injected backup
+    // deletion failure still publishes the exact set while reporting recovery.
+    {
+        auto directTake=[&](const juce::File& target){
+            auto reply=call([&](juce::DynamicObject& object){
+                object.setProperty("operation","masterRecord");
+                object.setProperty("action","start");
+                object.setProperty("output",target.getFullPathName());
+                object.setProperty("overwrite",true);
+                object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            });
+            masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+                reply.getProperty("error",{}).toString().toRawUTF8());
+            waitState("recording","direct overwrite take records",true);
+            recordFrames(block*2,true);
+            return stopTake();
+        };
+        const auto directDir=root.getChildFile("direct-overwrite");
+        masterCheck(directDir.createDirectory().wasOk(),"direct overwrite directory");
+        const auto plainTarget=directDir.getChildFile("plain.wav");
+        const auto plainDry=directDir.getChildFile("plain.input0-dry.wav");
+        const auto plainWet=directDir.getChildFile("plain.input0-wet.wav");
+        const auto plainSaved=directTake(plainTarget);
+        masterCheck(stateOf(plainSaved)=="saved"&&plainTarget.existsAsFile()
+            &&plainDry.existsAsFile()&&plainWet.existsAsFile(),
+            "plain direct export publishes complete set");
+        const auto plainMasterBytes=readMasterFile(plainTarget);
+        const auto plainDryBytes=readMasterFile(plainDry);
+        const auto plainWetBytes=readMasterFile(plainWet);
+        masterCheck(plainMasterBytes.size()>44&&plainDryBytes.size()>44&&plainWetBytes.size()>44,
+            "plain direct export publishes nonempty WAV files");
+        const auto roDir=root.getChildFile("direct-readonly");
+        masterCheck(roDir.createDirectory().wasOk(),"direct readonly directory");
+        const auto roTarget=roDir.getChildFile("direct-ro.wav");
+        const auto roDry=roDir.getChildFile("direct-ro.input0-dry.wav");
+        const auto roWet=roDir.getChildFile("direct-ro.input0-wet.wav");
+        masterCheck(roTarget.replaceWithText("old-direct-master")
+            &&roDry.replaceWithText("old-direct-dry")&&roWet.replaceWithText("old-direct-wet")
+            &&roTarget.setReadOnly(true)&&roDry.setReadOnly(true)&&roWet.setReadOnly(true),
+            "direct readonly overwrite fixtures");
+        const auto roSaved=directTake(roTarget);
+        const auto roStatus=roSaved.getProperty("masterRecordStatus",{}).toString();
+        masterCheck(stateOf(roSaved)=="saved"&&roStatus.containsIgnoreCase("saved")
+            &&!roStatus.containsIgnoreCase("cleanup recovery"),
+            "direct readonly overwrite saved cleanly");
+        masterCheck(readMasterFile(roTarget)==plainMasterBytes
+            &&readMasterFile(roDry)==plainDryBytes&&readMasterFile(roWet)==plainWetBytes,
+            "direct readonly overwrite publishes exact take and stems");
+        masterCheck(roDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+            &&roDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+            &&roDir.getNumberOfChildFiles(juce::File::findFiles)==3,
+            "direct readonly overwrite leaves only exact published files");
+        const auto failDir=root.getChildFile("direct-cleanup-failure");
+        masterCheck(failDir.createDirectory().wasOk(),"direct backup cleanup directory");
+        const auto failTarget=failDir.getChildFile("direct-fail.wav");
+        const auto failDry=failDir.getChildFile("direct-fail.input0-dry.wav");
+        const auto failWet=failDir.getChildFile("direct-fail.input0-wet.wav");
+        masterCheck(failTarget.replaceWithText("old-direct-master")
+            &&failDry.replaceWithText("old-direct-dry")&&failWet.replaceWithText("old-direct-wet"),
+            "direct backup cleanup fixtures");
+        p->injectMasterRecordFailureForTest(13);
+        const auto failSaved=directTake(failTarget);
+        const auto failStatus=failSaved.getProperty("masterRecordStatus",{}).toString();
+        const auto failLeftovers=failDir.findChildFiles(
+            juce::File::findFiles,false,"*aion-backup*");
+        masterCheck(stateOf(failSaved)=="saved"
+            &&failStatus.containsIgnoreCase("cleanup recovery")
+            &&failStatus.containsIgnoreCase("backup")
+            &&failLeftovers.size()==1&&failStatus.contains(failLeftovers[0].getFileName()),
+            "direct export backup cleanup failure reports explicit recovery status naming backup");
+        masterCheck(readMasterFile(failTarget)==plainMasterBytes
+            &&readMasterFile(failDry)==plainDryBytes&&readMasterFile(failWet)==plainWetBytes,
+            "direct export backup cleanup failure keeps exact published take and stems");
+        if(failLeftovers.size()==1){
+            masterCheck(failLeftovers[0].loadFileAsString()=="old-direct-master",
+                "direct export backup cleanup leaves injected staged backup");
+            masterCheck(failLeftovers[0].deleteFile()
+                &&failDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+                &&failDir.getNumberOfChildFiles(juce::File::findFiles)==3,
+                "direct export backup cleanup fixture cleanup");
+        }
+    }
     p->setMasterRecordDestinationForTest({});
     p->setMasterRecordLocalStorageForTest({});
     p.reset();

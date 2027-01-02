@@ -2567,14 +2567,45 @@ bool AionProcessor::takeClipFloatForTest(unsigned track,aion::WavExport& out){
 }
 namespace {
 constexpr std::uint64_t maxDroneExportFrames=8ull*1024ull*1024ull;
+// Shared post-publication cleanup for overwrite backups. A replaced read-only
+// destination inherits its read-only attribute when staged as a backup, so it
+// is cleared only after publication commits (rollback restores the previous
+// file unchanged). Any still-undeletable backup is named for the caller.
+bool cleanupStagedBackups(std::span<juce::File> backups,std::span<char> backedUp,
+                          bool injectFailure,juce::String& failures){
+    if(backups.size()!=backedUp.size())return false;
+    bool all=true,injected=false;
+    for(std::size_t i=0;i<backups.size();++i){
+        if(!backedUp[i])continue;
+        bool removed=false;
+        if(injectFailure&&!injected){
+            injected=true;
+        }else if(!backups[i].exists()){
+            removed=true;
+        }else{
+            (void)backups[i].setReadOnly(false);
+            removed=backups[i].deleteFile()||!backups[i].exists();
+        }
+        if(removed){
+            backedUp[i]=0;
+        }else{
+            all=false;
+            if(failures.isNotEmpty())failures+=", ";
+            failures+=backups[i].getFileName();
+        }
+    }
+    return all;
+}
 bool writeDroneWavPair(const juce::File& wet,const juce::File& dry,
                        const std::shared_ptr<std::vector<std::uint8_t>>& wetBytes,
-                       const std::shared_ptr<std::vector<std::uint8_t>>& dryBytes){
+                       const std::shared_ptr<std::vector<std::uint8_t>>& dryBytes,
+                       bool injectBackupCleanupFailure,juce::String& cleanupFailures){
     const juce::File targets[2]{wet,dry};
     const std::shared_ptr<std::vector<std::uint8_t>> data[2]{wetBytes,dryBytes};
     std::unique_ptr<juce::TemporaryFile> temps[2];
-    juce::File backups[2];
-    bool backedUp[2]{false,false},published[2]{false,false};
+    std::array<juce::File,2> backups;
+    std::array<char,2> backedUp{0,0};
+    std::array<bool,2> published{false,false};
     const auto rollback=[&]{
         for(unsigned i=0;i<2;++i)if(published[i]){
             (void)targets[i].deleteFile();published[i]=false;
@@ -2606,7 +2637,10 @@ bool writeDroneWavPair(const juce::File& wet,const juce::File& dry,
             if(!temps[i]->overwriteTargetFileWithTemporary()){rollback();return false;}
             published[i]=true;temps[i].reset();
         }
-        for(unsigned i=0;i<2;++i)if(backedUp[i]){(void)backups[i].deleteFile();backedUp[i]=false;}
+        cleanupFailures.clear();
+        if(!cleanupStagedBackups(std::span<juce::File>(backups),std::span<char>(backedUp),
+                injectBackupCleanupFailure,cleanupFailures)&&cleanupFailures.isEmpty())
+            cleanupFailures="backup cleanup state is inconsistent";
         return true;
     }catch(...) {
         rollback();
@@ -3401,9 +3435,13 @@ void AionProcessor::publishMasterRecordSave(){
         published[i]=1;
         out.temp.reset();
     }
-    for(std::size_t i=0;i<count;++i)if(backedUp[i]){
-        (void)backups[i].deleteFile();backedUp[i]=0;
-    }
+    juce::String cleanupFailures;
+    const bool injectBackupCleanup=masterRecordSaveFailureInjection.load(
+        std::memory_order_acquire)==3;
+    if(injectBackupCleanup)masterRecordSaveFailureInjection.store(0,std::memory_order_release);
+    if(!cleanupStagedBackups(std::span<juce::File>(backups),std::span<char>(backedUp),
+            injectBackupCleanup,cleanupFailures)&&cleanupFailures.isEmpty())
+        cleanupFailures="backup cleanup state is inconsistent";
     masterRecordExportPath=masterRecordSaveOutputs[0].target.getFullPathName();
     masterRecordExportStems.clear();
     for(std::size_t i=1;i<masterRecordOutputs.size()&&i<masterRecordSaveOutputs.size();++i)
@@ -3418,6 +3456,9 @@ void AionProcessor::publishMasterRecordSave(){
     if(masterRecordSamplerTrackCount)status+=juce::String(" + ")+juce::String(static_cast<int>(masterRecordSamplerTrackCount))
         +" sampler DRY/WET stem pairs";
     status+="; completed take kept in local storage)";
+    if(cleanupFailures.isNotEmpty())
+        status+="; backup cleanup recovery required: could not remove staged backup file(s): "
+            +cleanupFailures;
     masterRecordSaveOutputs.clear();
     masterRecordSaveIndex=0;
     masterRecordSaveBuffer.clear();
@@ -3889,7 +3930,13 @@ void AionProcessor::finishMasterRecordWriter(){
         published[i]=1;
         output.temp.reset();
     }
-    for(std::size_t i=0;i<backups.size();++i)if(backedUp[i])backups[i].deleteFile();
+    juce::String cleanupFailures;
+    const bool injectBackupCleanup=masterRecordFailureInjection.load(
+        std::memory_order_acquire)==13;
+    if(injectBackupCleanup)masterRecordFailureInjection.store(0,std::memory_order_release);
+    if(!cleanupStagedBackups(std::span<juce::File>(backups),std::span<char>(backedUp),
+            injectBackupCleanup,cleanupFailures)&&cleanupFailures.isEmpty())
+        cleanupFailures="backup cleanup state is inconsistent";
     if(masterRecordLocalTake)masterRecordLocalFinalized=true;
     discardMasterRecordOutputs();
     engine.retireMasterRecordStems(masterRecordToken);
@@ -3901,16 +3948,21 @@ void AionProcessor::finishMasterRecordWriter(){
             +" drone DRY/WET stem pairs":"")
         +(masterRecordSamplerTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordSamplerTrackCount))
             +" sampler DRY/WET stem pairs":"");
+    const juce::String cleanupWarning=cleanupFailures.isNotEmpty()
+        ?"; backup cleanup recovery required: could not remove staged backup file(s): "
+            +cleanupFailures
+        :juce::String();
     if(masterRecordLocalTake){
         masterRecordStatus=(masterRecordLimitReached?
             "RECORD MASTER saved locally (unmastered, take length limit reached): ":
             "RECORD MASTER saved locally (unmastered): ")
             +masterRecordOutputs[masterOutput].path+stemSummary
-            +"; completed take kept in local storage (save/export to choose a destination)";
+            +"; completed take kept in local storage (save/export to choose a destination)"
+            +cleanupWarning;
     }else{
         masterRecordStatus=(masterRecordLimitReached?"RECORD MASTER saved (unmastered, take length limit reached): ":
             "RECORD MASTER saved (unmastered): ")+masterRecordOutputs[masterOutput].target.getFileName()
-            +stemSummary;
+            +stemSummary+cleanupWarning;
     }
     if(masterRecordLocalTake)storeCompletedLocalTake();
     masterRecordCancelRequested=false;
@@ -4658,30 +4710,10 @@ bool AionProcessor::admitReaperMasterExport(const juce::File& requested,
                 // (rollback must restore the previous file unchanged), then remove
                 // the backup; report any still-undeletable backup to the owner.
                 bool cleanupBackups(bool injectFailure,juce::String& failures){
-                    bool all=true;
                     if(backedUp.size()!=targets.size()||backups.size()!=targets.size())
                         return false;
-                    bool injected=false;
-                    for(std::size_t i=0;i<targets.size();++i){
-                        if(!backedUp[i])continue;
-                        bool removed=false;
-                        if(injectFailure&&!injected){
-                            injected=true;
-                        }else if(!backups[i].exists()){
-                            removed=true;
-                        }else{
-                            (void)backups[i].setReadOnly(false);
-                            removed=backups[i].deleteFile()||!backups[i].exists();
-                        }
-                        if(removed){
-                            backedUp[i]=0;
-                        }else{
-                            all=false;
-                            if(failures.isNotEmpty())failures+=", ";
-                            failures+=backups[i].getFileName();
-                        }
-                    }
-                    return all;
+                    return cleanupStagedBackups(std::span<juce::File>(backups),
+                        std::span<char>(backedUp),injectFailure,failures);
                 }
                 void restoreBackups(){
                     if(backedUp.size()!=targets.size()||backups.size()!=targets.size())return;
@@ -8883,9 +8915,17 @@ bool AionProcessor::validateProjectArchiveFile(const juce::File& file,juce::Stri
 void AionProcessor::serviceWavExport(){
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){
+        juce::String cleanupFailures;
+        if(written==1&&exportWriteWarning)cleanupFailures=*exportWriteWarning;
+        if(exportWriteWarning)exportWriteWarning->clear();
         exportWriteResult->store(0,std::memory_order_release);
         exportBusy=false;exportOwner=WavExportOwner::none;
-        exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";
+        exportStatus=written==1
+            ?(cleanupFailures.isNotEmpty()
+                ?juce::String("WAV saved; backup cleanup recovery required: could not remove staged backup file(s): ")
+                    +cleanupFailures
+                :juce::String("WAV saved"))
+            :"WAV export failed: could not write the selected file";
         if(written!=1){exportDryPath.clear();exportWetPath.clear();}
     }
     if(exportOwner==WavExportOwner::drone){
@@ -8946,11 +8986,19 @@ void AionProcessor::serviceWavExport(){
                     exportStatus="WAV export failed: dry destination exists; choose another filename";return;
                 }
                 exportDryPath=dry.getFullPathName();exportWetPath=wet.getFullPathName();
-                exportStatus="Saving WAV";exportWriteResult->store(-1,std::memory_order_release);
+                exportStatus="Saving WAV";exportWriteWarning->clear();
+                exportWriteResult->store(-1,std::memory_order_release);
+                const bool injectBackupCleanup=droneExportFailureInjection.exchange(
+                    0,std::memory_order_acq_rel)==1;
                 try {
-                    exportWriter.addJob([wet,dry,dryData,wetData,state=exportWriteResult]{
+                    exportWriter.addJob([wet,dry,dryData,wetData,state=exportWriteResult,
+                                         warning=exportWriteWarning,injectBackupCleanup]{
+                        juce::String cleanupFailures;
                         bool ok=false;
-                        try{ok=writeDroneWavPair(wet,dry,wetData,dryData);}catch(...){ok=false;}
+                        try{ok=writeDroneWavPair(wet,dry,wetData,dryData,
+                            injectBackupCleanup,cleanupFailures);}
+                        catch(...){ok=false;cleanupFailures.clear();}
+                        *warning=ok?cleanupFailures:juce::String();
                         state->store(ok?1:2,std::memory_order_release);
                     });
                 }catch(...){exportWriteResult->store(2,std::memory_order_release);}
@@ -9001,7 +9049,8 @@ void AionProcessor::serviceWavExport(){
         if(file==juce::File{}){
             exportBusy=false;exportOwner=WavExportOwner::none;exportStatus="WAV export cancelled";return;
         }
-        exportStatus="Saving WAV";exportWriteResult->store(-1);
+        exportStatus="Saving WAV";if(exportWriteWarning)exportWriteWarning->clear();
+        exportWriteResult->store(-1);
         try {exportWriter.addJob([file,data,state=exportWriteResult]{
             bool ok=false;
             try {
