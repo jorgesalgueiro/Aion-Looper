@@ -1,11 +1,9 @@
 AUTHOR: Independent audit, 2 January 2027.
+SOURCE CHECKPOINT: 91e58591a533ac7129292e6cff49250fbc7ad07d + accepted read-only metadata overwrite candidate.
 TASK TYPE: implementation
-FEATURE IDENTITY: Read-only overwrite safety for the remaining single-file user settings writes (recent-project pointer and hosted plugin scan folders)
-ACTIVE ASSIGNMENT: Apply the accepted staged-backup transactional overwrite pattern to the remaining single-file user settings/metadata publication paths: RecentProjectPointer::persist in source/plugin/Processor.h and AionProcessor::savePluginScanFolders in source/plugin/ProcessorHostedEffects.cpp. Both currently call juce::TemporaryFile::overwriteTargetFileWithTemporary directly, so an existing read-only destination fails on Windows and the recent-project update is silently lost. Reproduce the actual Windows behavior first, then replace read-only destinations with valid updated JSON, restore the previous file on failure, report surviving backup cleanup by name through the existing return/error path, and leave no temporary or backup files on success. Keep metadata best-effort semantics, JSON formats, plugin folder add/remove/load flow and shared GUI/CLI ownership unchanged, and make no audio callback changes.
+FEATURE IDENTITY: Native Config plugin-folder actions surface backup cleanup recovery warnings in the existing UI status
+ACTIVE ASSIGNMENT: In resources/native/looper.js, surface the existing pluginLibrary addPath/removePath reply "warning" field in the existing configPluginStatus element when the folder change succeeds, preserving current success text, error handling, folder rendering, scan state and layout. Do not change native DSP, state schemas, visible layout, controls or protected files.
 ACCEPTANCE CHECKLIST:
-- Reproduce read-only existing recent-project metadata and hosted plugin scan folder settings writes on Windows and retain failing evidence or show a path already succeeds before editing.
-- Replace authorized read-only destinations with exact valid updated JSON and leave no *_temp* or *.aion-backup-* siblings on success for both paths.
-- Preserve the previous file unchanged on write or publication failure, and report explicit backup cleanup recovery naming any surviving backup if post-publication deletion fails.
-- Preserve recent-project best-effort behavior, project save/open outcomes, plugin scan folder add/remove/duplicate/settings flow, JSON and saved-state compatibility and shared GUI/CLI ownership with no audio callback changes.
-- Add focused deterministic 64/128 tests for read-only overwrite, failure rollback, cleanup recovery naming, exact content and temporary cleanup, and run affected Windows/Linux checks reusing unchanged passing evidence.
-- Fresh independent state/concurrency review before guarded commit and push, preserving protected files and raw handoff archiving.
+- AddPath and removePath success replies carrying a cleanup-recovery warning show that warning in configPluginStatus while normal success stays warning-free.
+- Existing plugin folder add/remove/browse/scan, reload and error behavior remains unchanged.
+- Frontend syntax and focused contract checks pass and fresh independent state/UI review confirms no layout, schema or ownership regression.

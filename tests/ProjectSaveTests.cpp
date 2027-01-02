@@ -1462,6 +1462,128 @@ int projectRecentProcessorTests(int block){
             "unwritable metadata restarts safely after failed forget");
     }
 
+    // Read-only existing recent-project metadata is replaced transactionally with
+    // exact valid updated JSON; write/publication failures restore the previous
+    // read-only file, and cleanup recovery names any surviving backup.
+    {
+        const auto readonlyDir=root.getChildFile("recent-readonly-settings");
+        loadCheck(readonlyDir.createDirectory().wasOk(),"readonly recent fixture directory");
+        const auto readonlyMeta=readonlyDir.getChildFile("recent.json");
+        const auto oldArchive=root.getChildFile("readonly-old.aionp");
+        const auto newArchive=root.getChildFile("readonly-new.aionp");
+        const auto expectedRecent=[&](const juce::String& chosen){
+            auto* document=new juce::DynamicObject();
+            document->setProperty("format","aion-project-recent");
+            document->setProperty("version",1);
+            document->setProperty("path",chosen);
+            return juce::JSON::toString(juce::var(document),false);
+        };
+        const auto noSettingsLeftovers=[&]{
+            return readonlyDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+                &&readonlyDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty()
+                &&readonlyDir.getNumberOfChildFiles(juce::File::findFiles)==1;
+        };
+        RecentHarness readonlyHarness(readonlyMeta,block);
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(oldArchive,2000),
+            "readonly recent initial remember");
+        loadCheck(readonlyMeta.loadFileAsString()==expectedRecent(oldArchive.getFullPathName()),
+            "recent metadata initial exact JSON");
+        loadCheck(readonlyMeta.setReadOnly(true),"readonly recent metadata marked read-only");
+        // Read-only overwrite publishes exact new JSON and cleans up.
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(newArchive,2001),
+            "readonly recent update admitted");
+        loadCheck(readonlyMeta.loadFileAsString()==expectedRecent(newArchive.getFullPathName())
+            &&readonlyMeta.hasWriteAccess()&&noSettingsLeftovers(),
+            "read-only recent metadata overwrite writes exact valid updated JSON and cleans up");
+        // A write failure restores/preserves the read-only previous file and
+        // reports failure through the existing forget error path.
+        loadCheck(readonlyMeta.setReadOnly(true),"recent write failure target read-only");
+        const auto writeFailureBefore=readonlyMeta.loadFileAsString();
+        readonlyHarness.processor->injectProjectRecentFailureForTest(
+            aion::ProjectRecentStore::InjectedFailure::write);
+        auto writeFailedForget=readonlyHarness.send(object({{"operation","project"},{"action","forget"}}));
+        loadCheck(!writeFailedForget["ok"]
+            &&writeFailedForget["error"].toString().containsIgnoreCase("could not")
+            &&readonlyMeta.loadFileAsString()==writeFailureBefore
+            &&!readonlyMeta.hasWriteAccess()&&noSettingsLeftovers(),
+            "recent metadata write failure preserves previous read-only file and reports failure");
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(oldArchive,2002)
+            &&readonlyMeta.loadFileAsString()==expectedRecent(oldArchive.getFullPathName()),
+            "recent metadata recovers by overwriting the read-only target");
+        // A publication failure after staging restores the previous read-only
+        // metadata and leaves no temporary or backup; forget reports the error.
+        loadCheck(readonlyMeta.setReadOnly(true),"recent publication failure target read-only");
+        const auto publicationBefore=readonlyMeta.loadFileAsString();
+        readonlyHarness.processor->injectProjectRecentFailureForTest(
+            aion::ProjectRecentStore::InjectedFailure::publication);
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(newArchive,2003)
+            &&readonlyMeta.loadFileAsString()==publicationBefore
+            &&!readonlyMeta.hasWriteAccess()&&noSettingsLeftovers(),
+            "recent metadata publication failure restores previous read-only file");
+        readonlyHarness.processor->injectProjectRecentFailureForTest(
+            aion::ProjectRecentStore::InjectedFailure::publication);
+        auto publicationFailedForget=readonlyHarness.send(object({{"operation","project"},{"action","forget"}}));
+        loadCheck(!publicationFailedForget["ok"]
+            &&publicationFailedForget["error"].toString().containsIgnoreCase("could not")
+            &&readonlyMeta.loadFileAsString()==publicationBefore
+            &&!readonlyMeta.hasWriteAccess()&&noSettingsLeftovers(),
+            "recent metadata publication failure via forget reports failure and preserves previous file");
+        // A post-publication backup cleanup failure keeps the exact new JSON and
+        // reports explicit recovery naming the surviving read-only backup.
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(newArchive,2004)
+            &&readonlyMeta.loadFileAsString()==expectedRecent(newArchive.getFullPathName())
+            &&readonlyMeta.setReadOnly(true),"recent cleanup failure target read-only");
+        const auto cleanupPrevious=readonlyMeta.loadFileAsString();
+        readonlyHarness.processor->injectProjectRecentFailureForTest(
+            aion::ProjectRecentStore::InjectedFailure::backupCleanup);
+        auto cleanupForget=readonlyHarness.send(object({{"operation","project"},{"action","forget"}}));
+        const auto cleanupStatus=readonlyHarness.pump();
+        const auto recentBackups=readonlyDir.findChildFiles(juce::File::findFiles,false,
+            "recent.json.aion-backup*");
+        loadCheck(cleanupForget["ok"]&&static_cast<bool>(cleanupForget["forgotten"])
+            &&cleanupForget["warning"].toString().containsIgnoreCase("backup cleanup recovery")
+            &&cleanupForget["warning"].toString().containsIgnoreCase("backup")
+            &&cleanupStatus["projectReopenForgetStatus"].toString().containsIgnoreCase("backup cleanup recovery")
+            &&!static_cast<bool>(cleanupStatus["projectReopenAvailable"]),
+            "recent metadata backup cleanup failure reports explicit recovery status");
+        loadCheck(readonlyMeta.loadFileAsString()==expectedRecent(juce::String{})
+            &&readonlyDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+            &&recentBackups.size()==1
+            &&cleanupStatus["projectReopenForgetStatus"].toString().contains(recentBackups[0].getFileName())
+            &&recentBackups[0].loadFileAsString()==cleanupPrevious,
+            "recent metadata cleanup failure keeps exact published JSON and names surviving backup");
+        if(recentBackups.size()==1){
+            (void)recentBackups[0].setReadOnly(false);
+            loadCheck(recentBackups[0].deleteFile()&&noSettingsLeftovers(),
+                "recent metadata cleanup failure fixture cleanup");
+        }
+        // Remember path also reports cleanup recovery by name and leaves only
+        // the exact updated metadata after fixture cleanup.
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(oldArchive,2005)
+            &&readonlyMeta.setReadOnly(true),"recent remember cleanup fixture");
+        const auto rememberCleanupPrevious=readonlyMeta.loadFileAsString();
+        readonlyHarness.processor->injectProjectRecentFailureForTest(
+            aion::ProjectRecentStore::InjectedFailure::backupCleanup);
+        loadCheck(readonlyHarness.processor->rememberProjectRecentForTest(newArchive,2006),
+            "recent remember cleanup update admitted");
+        const auto rememberBackups=readonlyDir.findChildFiles(juce::File::findFiles,false,
+            "recent.json.aion-backup*");
+        const auto rememberWarning=readonlyHarness.processor->projectRecentWarningForTest();
+        loadCheck(readonlyMeta.loadFileAsString()==expectedRecent(newArchive.getFullPathName())
+            &&rememberBackups.size()==1
+            &&rememberWarning.containsIgnoreCase("backup cleanup recovery")
+            &&rememberWarning.contains(rememberBackups[0].getFileName())
+            &&readonlyDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty(),
+            "recent remember cleanup failure keeps exact JSON and names surviving backup");
+        if(rememberBackups.size()==1){
+            loadCheck(rememberBackups[0].loadFileAsString()==rememberCleanupPrevious,
+                "recent remember cleanup failure leaves staged previous metadata");
+            (void)rememberBackups[0].setReadOnly(false);
+            loadCheck(rememberBackups[0].deleteFile()&&noSettingsLeftovers(),
+                "recent remember cleanup failure fixture cleanup");
+        }
+    }
+
     // Admission identity orders completions: a late older result is refused.
     {
         RecentHarness harness(projectRecentTestFile("ordering"),block);

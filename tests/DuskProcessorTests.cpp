@@ -7642,6 +7642,116 @@ int liveWorkflowBatchTests(int block){
         auto finalCheck=makeProcessor();
         paths=pluginCall(*finalCheck,"getPaths");
         check(static_cast<bool>(paths["ok"])&&paths["folders"].size()==0,"removed plugin roots persist across restart");
+        // Focused plugin scan-folder settings publication: read-only overwrite,
+        // write/publication rollback, cleanup recovery naming and temporary cleanup.
+        {
+            const auto readonlyRoot=root.getChildFile("plugin-folder-settings");
+            check(readonlyRoot.createDirectory().wasOk(),"plugin folder settings fixture root");
+            const auto folderA=readonlyRoot.getChildFile("folder-a");
+            const auto folderB=readonlyRoot.getChildFile("folder-b");
+            const auto folderC=readonlyRoot.getChildFile("folder-c");
+            const auto folderD=readonlyRoot.getChildFile("folder-d");
+            check(folderA.createDirectory().wasOk()&&folderB.createDirectory().wasOk()
+                &&folderC.createDirectory().wasOk()&&folderD.createDirectory().wasOk(),
+                "plugin folder settings fixture directories");
+            const auto folderFile=configDir.getChildFile("plugin-scan-folders.json");
+            check(folderFile.existsAsFile(),"plugin folder settings file exists before focused checks");
+            auto folderProcessor=makeProcessor();
+            const auto expectedFolders=[&](const std::vector<juce::String>& folders){
+                juce::Array<juce::var> array;
+                for(const auto& folder:folders)array.add(folder);
+                return juce::JSON::toString(juce::var(array),true);
+            };
+            const auto noFolderLeftovers=[&]{
+                return configDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty()
+                    &&configDir.findChildFiles(juce::File::findFiles,false,"*aion-backup*").isEmpty();
+            };
+            auto addFolder=[&](const juce::File& folder){
+                return pluginCall(*folderProcessor,"addPath",[&](juce::DynamicObject& o){
+                    o.setProperty("path",folder.getFullPathName());});
+            };
+            auto removeFolder=[&](const juce::File& folder){
+                return pluginCall(*folderProcessor,"removePath",[&](juce::DynamicObject& o){
+                    o.setProperty("path",folder.getFullPathName());});
+            };
+            auto firstAdd=addFolder(folderA);
+            check(static_cast<bool>(firstAdd["ok"])&&firstAdd["folders"].size()==1
+                &&folderFile.loadFileAsString()==expectedFolders({folderA.getFullPathName()})
+                &&noFolderLeftovers(),"plugin folder settings initial exact JSON");
+            auto secondAdd=addFolder(folderB);
+            check(static_cast<bool>(secondAdd["ok"])&&secondAdd["folders"].size()==2
+                &&folderFile.loadFileAsString()==expectedFolders({folderA.getFullPathName(),
+                    folderB.getFullPathName()}),"plugin folder settings second add exact JSON");
+            check(folderFile.setReadOnly(true),"plugin folder settings marked read-only");
+            auto readOnlyAdd=addFolder(folderC);
+            check(static_cast<bool>(readOnlyAdd["ok"])&&readOnlyAdd["folders"].size()==3
+                &&folderFile.loadFileAsString()==expectedFolders({folderA.getFullPathName(),
+                    folderB.getFullPathName(),folderC.getFullPathName()})
+                &&noFolderLeftovers(),
+                "read-only plugin scan folder settings overwrite writes exact valid JSON and cleans up");
+            // Write failure on add preserves the previous read-only JSON and restores the folder list.
+            const auto beforeWriteFailure=folderFile.loadFileAsString();
+            check(folderFile.setReadOnly(true),"plugin folder write failure target read-only");
+            folderProcessor->injectPluginScanFolderFailureForTest(
+                AionProcessor::PluginScanFolderInjectedFailure::write);
+            auto writeFailedAdd=addFolder(folderD);
+            check(!static_cast<bool>(writeFailedAdd["ok"])
+                &&writeFailedAdd["error"].toString().containsIgnoreCase("write")
+                &&folderFile.loadFileAsString()==beforeWriteFailure
+                &&!folderFile.hasWriteAccess()&&noFolderLeftovers()
+                &&snapOf(*folderProcessor)["pluginScanFolders"].size()==3,
+                "plugin folder write failure preserves previous read-only file and folder list");
+            // Publication failure on remove restores the previous read-only JSON
+            // and rolls back the in-memory removal.
+            folderProcessor->injectPluginScanFolderFailureForTest(
+                AionProcessor::PluginScanFolderInjectedFailure::publication);
+            auto publicationFailedRemove=removeFolder(folderC);
+            check(!static_cast<bool>(publicationFailedRemove["ok"])
+                &&publicationFailedRemove["error"].toString().containsIgnoreCase("publish")
+                &&folderFile.loadFileAsString()==beforeWriteFailure
+                &&!folderFile.hasWriteAccess()&&noFolderLeftovers()
+                &&snapOf(*folderProcessor)["pluginScanFolders"].size()==3,
+                "plugin folder publication failure restores previous read-only file and remove flow");
+            // Post-publication backup cleanup failure keeps exact new JSON,
+            // reports explicit recovery naming the surviving read-only backup,
+            // and leaves no temporary file.
+            folderProcessor->injectPluginScanFolderFailureForTest(
+                AionProcessor::PluginScanFolderInjectedFailure::backupCleanup);
+            auto cleanupAdd=addFolder(folderD);
+            const auto folderBackups=configDir.findChildFiles(juce::File::findFiles,false,
+                "plugin-scan-folders.json.aion-backup*");
+            const auto cleanupWarning=cleanupAdd["warning"].toString();
+            check(static_cast<bool>(cleanupAdd["ok"])&&cleanupAdd["folders"].size()==4
+                &&folderFile.loadFileAsString()==expectedFolders({folderA.getFullPathName(),
+                    folderB.getFullPathName(),folderC.getFullPathName(),folderD.getFullPathName()}),
+                "plugin folder cleanup failure keeps exact updated JSON");
+            check(folderBackups.size()==1
+                &&cleanupWarning.containsIgnoreCase("backup cleanup recovery")
+                &&cleanupWarning.containsIgnoreCase("backup")
+                &&cleanupWarning.contains(folderBackups[0].getFileName())
+                &&configDir.findChildFiles(juce::File::findFiles,false,"*_temp*").isEmpty(),
+                "plugin folder cleanup failure reports explicit recovery naming surviving backup");
+            if(folderBackups.size()==1){
+                check(folderBackups[0].loadFileAsString()==beforeWriteFailure,
+                    "plugin folder cleanup failure leaves staged previous settings");
+                (void)folderBackups[0].setReadOnly(false);
+                check(folderBackups[0].deleteFile()&&noFolderLeftovers(),
+                    "plugin folder cleanup failure fixture cleanup");
+            }
+            auto normalRemove=removeFolder(folderD);
+            check(static_cast<bool>(normalRemove["ok"])&&normalRemove["folders"].size()==3
+                &&normalRemove["warning"].toString().isEmpty()
+                &&folderFile.loadFileAsString()==expectedFolders({folderA.getFullPathName(),
+                    folderB.getFullPathName(),folderC.getFullPathName()})
+                &&noFolderLeftovers(),"plugin folder normal remove after cleanup recovery");
+            folderProcessor.reset();
+            auto reloadedFolderProcessor=makeProcessor();
+            auto reloadedPaths=pluginCall(*reloadedFolderProcessor,"getPaths");
+            check(static_cast<bool>(reloadedPaths["ok"])&&reloadedPaths["folders"].size()==3
+                &&reloadedPaths["folders"][0].toString()==folderA.getFullPathName()
+                &&reloadedPaths["folders"][2].toString()==folderC.getFullPathName(),
+                "plugin folder exact JSON reloads after read-only overwrite");
+        }
         std::cout<<"PASS live workflow batch at "<<block<<": curated full/chain presets, default 11-slot input processing, "
             "explicit/missing state, concurrent input tempo/Arp handoff, zero-allocation Arp/Overdrive, "
             "persistent VST3/LV2 recursive scan/dedupe/invalid/failure"

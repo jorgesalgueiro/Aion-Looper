@@ -1566,13 +1566,23 @@ bool AionProcessor::savePluginScanFolders(juce::String& error) const {
     juce::Array<juce::var> array;
     for(const auto& folder:pluginScanFolders)array.add(folder);
     const auto text=juce::JSON::toString(juce::var(array),true);
+    const auto injected=pluginScanFolderFailureInjection.exchange(0,std::memory_order_acq_rel);
     juce::TemporaryFile temporary(file);
-    if(!temporary.getFile().replaceWithText(text)){
+    if(injected==static_cast<int>(PluginScanFolderInjectedFailure::write)
+        ||!temporary.getFile().replaceWithText(text)){
+        temporary.deleteTemporaryFile();
         error="Could not write plugin scan folder settings";return false;
     }
-    if(!temporary.overwriteTargetFileWithTemporary()){
+    juce::String cleanupFailures;
+    if(!aion::publishSingleFileWithBackup(temporary,file,
+            injected==static_cast<int>(PluginScanFolderInjectedFailure::backupCleanup),
+            injected==static_cast<int>(PluginScanFolderInjectedFailure::publication),cleanupFailures)){
+        temporary.deleteTemporaryFile();
         error="Could not publish plugin scan folder settings";return false;
     }
+    if(cleanupFailures.isNotEmpty())
+        error="Plugin scan folder settings saved; backup cleanup recovery required: could not remove staged backup file(s): "
+            +cleanupFailures;
     return true;
 }
 juce::String AionProcessor::pluginScanFolderKey(const juce::String& path){
@@ -1814,6 +1824,7 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         if(!value.isString())return fail("Expected plugin scan folder path");
         juce::String error;
         if(!addPluginScanFolder(value.toString(),error))return fail(error);
+        if(error.isNotEmpty())result.setProperty("warning",error);
         result.setProperty("folders",foldersValue());
         result.setProperty("scanState",pluginScanStateValue());
         return true;
@@ -1823,6 +1834,7 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
         if(!value.isString())return fail("Expected plugin scan folder path");
         juce::String error;
         if(!removePluginScanFolder(value.toString(),error))return fail(error);
+        if(error.isNotEmpty())result.setProperty("warning",error);
         result.setProperty("folders",foldersValue());
         result.setProperty("scanState",pluginScanStateValue());
         return true;
@@ -1845,7 +1857,8 @@ bool AionProcessor::pluginLibraryRequest(const juce::var& request,juce::DynamicO
                 }
                 juce::String error;
                 if(addPluginScanFolder(resultFile.getFullPathName(),error))
-                    pluginScanChooserStatus="Added plugin folder: "+resultFile.getFullPathName();
+                    pluginScanChooserStatus="Added plugin folder: "+resultFile.getFullPathName()
+                        +(error.isNotEmpty()?"; "+error:juce::String());
                 else pluginScanChooserStatus=error;
             });
         result.setProperty("chooserOpen",true);

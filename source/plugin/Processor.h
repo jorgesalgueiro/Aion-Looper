@@ -14,6 +14,7 @@
 #include "plugin/Vst3ProgramRouting.h"
 #include "plugin/LoopMeterClearDispatcher.h"
 #include "plugin/ProcessorMessageLifetime.h"
+#include "plugin/TransactionalFileWrite.h"
 #include <array>
 #include <mutex>
 #include <thread>
@@ -57,10 +58,18 @@ public:
     juce::String getFileName() const {
         return path.isEmpty()?juce::String{}:juce::File(path).getFileName();
     }
+    enum class InjectedFailure : int {none=0,write=1,publication=2,backupCleanup=3};
+    void injectFailureForTest(InjectedFailure failure) noexcept {
+        injectedFailure=static_cast<int>(failure);
+    }
+    // Explicit post-publication cleanup recovery message naming any surviving
+    // staged backup; empty on normal success or failure.
+    const juce::String& lastWarning() const noexcept {return lastCleanupWarning;}
     // A metadata failure must not invalidate the archive or the current
     // session: the in-memory choice advances regardless and only the restart
     // copy is lost. Returns whether the bounded atomic write succeeded.
     bool remember(const juce::String& absolutePath){
+        lastCleanupWarning.clear();
         if(!validPath(absolutePath))return false;
         path=absolutePath;
         return persist();
@@ -70,6 +79,7 @@ public:
     // an empty versioned choice. A failed write is reported to the caller but
     // never revives or mutates the archive/session.
     bool forget(){
+        lastCleanupWarning.clear();
         const bool hadChoice=available();
         path={};
         if(!hadChoice&&!file.existsAsFile())return true;
@@ -107,6 +117,7 @@ private:
         } catch(...) { path={}; }
     }
     bool persist() const {
+        lastCleanupWarning.clear();
         try {
             if(file==juce::File{})return false;
             const auto parent=file.getParentDirectory();
@@ -119,19 +130,40 @@ private:
             const auto text=juce::JSON::toString(root,false);
             const auto bytes=text.getNumBytesAsUTF8();
             if(bytes<=0||bytes>maxMetadataBytes)return false;
+            const auto injected=injectedFailure;
+            injectedFailure=static_cast<int>(InjectedFailure::none);
             juce::TemporaryFile temporary(file);
+            bool written=false;
             {
                 juce::FileOutputStream stream(temporary.getFile());
-                if(!stream.openedOk())return false;
-                if(!stream.write(text.toRawUTF8(),bytes))return false;
-                stream.flush();
-                if(stream.getStatus().failed())return false;
+                if(stream.openedOk()
+                    &&injected!=static_cast<int>(InjectedFailure::write)
+                    &&stream.write(text.toRawUTF8(),bytes)){
+                    stream.flush();
+                    written=!stream.getStatus().failed();
+                }
             }
-            return temporary.overwriteTargetFileWithTemporary();
+            if(!written){
+                temporary.deleteTemporaryFile();
+                return false;
+            }
+            juce::String cleanupFailures;
+            if(!publishSingleFileWithBackup(temporary,file,
+                    injected==static_cast<int>(InjectedFailure::backupCleanup),
+                    injected==static_cast<int>(InjectedFailure::publication),cleanupFailures)){
+                temporary.deleteTemporaryFile();
+                return false;
+            }
+            if(cleanupFailures.isNotEmpty())
+                lastCleanupWarning="backup cleanup recovery required: could not remove staged backup file(s): "
+                    +cleanupFailures;
+            return true;
         } catch(...) { return false; }
     }
     juce::File file;
     juce::String path;
+    mutable juce::String lastCleanupWarning;
+    mutable int injectedFailure=static_cast<int>(InjectedFailure::none);
 };
 }
 // Native diagnostics, never an IPC meter level or proof of audible playback.
@@ -462,7 +494,11 @@ public:
     bool rememberProjectRecentForTest(const juce::File& file,std::uint64_t intent){
         return rememberProjectRecent(file,intent);
     }
+    void injectProjectRecentFailureForTest(aion::ProjectRecentStore::InjectedFailure failure) noexcept {
+        projectRecent.injectFailureForTest(failure);
+    }
     juce::String projectRecentPathForTest() const {return projectRecent.getPath();}
+    juce::String projectRecentWarningForTest() const {return projectRecent.lastWarning();}
     // D2b20 native picker lifetime hooks. They drive the same completion path as
     // the OS dialog and never replace a dialog-visible test.
     unsigned beginLoadChooserForTest(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation);
@@ -530,6 +566,10 @@ public:
     void injectMasterRecordSaveFailureForTest(int failure) noexcept {masterRecordSaveFailureInjection.store(failure,std::memory_order_release);}
     void injectDroneExportFailureForTest(int failure) noexcept {droneExportFailureInjection.store(failure,std::memory_order_release);}
     void injectLoopExportFailureForTest(int failure) noexcept {loopExportFailureInjection.store(failure,std::memory_order_release);}
+    enum class PluginScanFolderInjectedFailure : int {none=0,write=1,publication=2,backupCleanup=3};
+    void injectPluginScanFolderFailureForTest(PluginScanFolderInjectedFailure failure) noexcept {
+        pluginScanFolderFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
     MasterRecordState masterRecordStateForTest() const noexcept {return masterRecordState;}
     std::uint64_t masterRecordFramesForTest() const noexcept {return masterRecordFrames;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
@@ -683,6 +723,7 @@ private:
     // Persistent user plugin scan folders (application settings beside the
     // recent-project metadata, never audio). Multiple recursive VST3/LV2 roots.
     std::vector<juce::String> pluginScanFolders;
+    mutable std::atomic<int> pluginScanFolderFailureInjection{0};
     juce::File pluginScanFoldersFile() const;
     bool loadPluginScanFolders();
     bool savePluginScanFolders(juce::String& error) const;

@@ -31,6 +31,8 @@
 #include "plugin/HostedInstrumentHost.h"
 #include "plugin/ProcessorHostedEffects.h"
 using namespace aion::hosted_detail;
+using aion::cleanupStagedBackups;
+using aion::publishSingleFileWithBackup;
 static bool droneFxFromFactoryFullPreset(std::string_view name,aion::DroneFxSettings& out);
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
@@ -321,60 +323,6 @@ bool publishProjectArchiveWithoutReplace(const juce::TemporaryFile& temporary,
    #endif
     error="project save failed: destination cannot be published atomically without replacing a file";
     return false;
-}
-bool cleanupStagedBackups(std::span<juce::File> backups,std::span<char> backedUp,
-                          bool injectFailure,juce::String& failures);
-// Transactional single-file replacement shared by WAV export and project
-// archive publication. An existing destination is staged as a unique sibling
-// backup before the completed temporary is published; this lets an authorized
-// overwrite replace a read-only destination on Windows (ReplaceFile refuses
-// it) and restores the previous file unchanged when publication fails. Any
-// backup surviving post-publication cleanup is reported by file name.
-bool publishSingleFileWithBackup(juce::TemporaryFile& temporary,const juce::File& target,
-                                 bool injectBackupCleanupFailure,bool injectPublishFailure,
-                                 juce::String& cleanupFailures){
-    cleanupFailures.clear();
-    if(target.getFileName().isEmpty()||target.isDirectory())return false;
-    if(!temporary.getFile().existsAsFile())return false;
-    juce::File backup;
-    bool backedUp=false,published=false;
-    const auto restore=[&]{
-        if(published){
-            (void)target.setReadOnly(false);
-            (void)target.deleteFile();
-            published=false;
-        }
-        if(backedUp&&backup.moveFileTo(target))backedUp=false;
-    };
-    try {
-        if(target.existsAsFile()){
-            backup=target.getSiblingFile(target.getFileName()+".aion-backup-"+juce::Uuid().toString());
-            if(!target.moveFileTo(backup))return false;
-            backedUp=true;
-        }else if(target.exists()){
-            return false;
-        }
-        if(injectPublishFailure||!temporary.overwriteTargetFileWithTemporary()){
-            restore();
-            return false;
-        }
-        published=true;
-    }catch(...){
-        restore();
-        throw;
-    }
-    if(!backedUp)return true;
-    juce::File backupList[1]{backup};
-    char backedUpFlags[1]{1};
-    try {
-        if(!cleanupStagedBackups(std::span<juce::File>(backupList,1),
-                std::span<char>(backedUpFlags,1),injectBackupCleanupFailure,cleanupFailures)
-            &&cleanupFailures.isEmpty())
-            cleanupFailures="backup cleanup state is inconsistent";
-    }catch(...){
-        cleanupFailures=backup.getFileName();
-    }
-    return true;
 }
 // Returns false with a bounded message on every I/O, encode, rename or
 // cancellation failure. The caller additionally checks the injected failure
@@ -2632,35 +2580,6 @@ bool AionProcessor::takeClipFloatForTest(unsigned track,aion::WavExport& out){
 }
 namespace {
 constexpr std::uint64_t maxDroneExportFrames=8ull*1024ull*1024ull;
-// Shared post-publication cleanup for overwrite backups. A replaced read-only
-// destination inherits its read-only attribute when staged as a backup, so it
-// is cleared only after publication commits (rollback restores the previous
-// file unchanged). Any still-undeletable backup is named for the caller.
-bool cleanupStagedBackups(std::span<juce::File> backups,std::span<char> backedUp,
-                          bool injectFailure,juce::String& failures){
-    if(backups.size()!=backedUp.size())return false;
-    bool all=true,injected=false;
-    for(std::size_t i=0;i<backups.size();++i){
-        if(!backedUp[i])continue;
-        bool removed=false;
-        if(injectFailure&&!injected){
-            injected=true;
-        }else if(!backups[i].exists()){
-            removed=true;
-        }else{
-            (void)backups[i].setReadOnly(false);
-            removed=backups[i].deleteFile()||!backups[i].exists();
-        }
-        if(removed){
-            backedUp[i]=0;
-        }else{
-            all=false;
-            if(failures.isNotEmpty())failures+=", ";
-            failures+=backups[i].getFileName();
-        }
-    }
-    return all;
-}
 bool writeDroneWavPair(const juce::File& wet,const juce::File& dry,
                        const std::shared_ptr<std::vector<std::uint8_t>>& wetBytes,
                        const std::shared_ptr<std::vector<std::uint8_t>>& dryBytes,
@@ -6336,7 +6255,8 @@ void AionProcessor::serviceProjectSave(){
         if(result==1){
             // D2b35: only an archive that actually published is remembered. A
             // cancelled/failed/older completion never reaches this point.
-            rememberProjectRecent(projectSaveJob->target,projectSaveJob->recentIntent);
+            const bool recentAccepted=rememberProjectRecent(projectSaveJob->target,
+                projectSaveJob->recentIntent);
             // An explicit save is an intended owner update only while the revision
             // pinned at admission (including chooser admission) is still current.
             // The archive always keeps the admitted name.
@@ -6350,8 +6270,11 @@ void AionProcessor::serviceProjectSave(){
                 ?"; backup cleanup recovery required: could not remove staged backup file(s): "
                     +projectSaveJob->writeWarning
                 :juce::String();
+            const auto recentWarning=recentAccepted&&projectRecent.lastWarning().isNotEmpty()
+                ?"; "+projectRecent.lastWarning()
+                :juce::String();
             finishProjectSave(ProjectSaveState::saved,
-                "Project saved: "+projectSaveJob->target.getFileName()+cleanupWarning);
+                "Project saved: "+projectSaveJob->target.getFileName()+cleanupWarning+recentWarning);
         }
         else if(result==3)finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");
         else finishProjectSave(ProjectSaveState::failed,
@@ -6735,15 +6658,19 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         // touched; a metadata write failure is reported without reviving it.
         projectRecentAcceptedIntent=std::max(projectRecentAcceptedIntent,projectRecentIntent);
         const bool forgotten=projectRecent.forget();
+        const auto recentWarning=projectRecent.lastWarning();
         projectReopenForgetSucceeded=forgotten;
         projectReopenForgetStatus=forgotten
             ?"Forgot the recently saved or opened project"
             :"Could not clear the recent project metadata";
+        if(recentWarning.isNotEmpty())
+            projectReopenForgetStatus+="; "+recentWarning;
         if(!forgotten){
             result.setProperty("error",projectReopenForgetStatus);
             publish();
             return false;
         }
+        if(recentWarning.isNotEmpty())result.setProperty("warning",recentWarning);
         result.setProperty("forgotten",true);
         publish();
         return true;
@@ -8535,8 +8462,10 @@ void AionProcessor::serviceProjectOpenConfirming(){
         // REOPEN LAST may use. A cancelled/failed open never reaches this point.
         // D2b36: the fixed recovery archive is never remembered as a project
         // choice even though it opened through the same transaction.
-        if(projectOpenJob&&!projectOpenRecovery)
-            rememberProjectRecent(projectOpenJob->target,projectOpenJob->recentIntent);
+        if(projectOpenJob&&!projectOpenRecovery
+            &&rememberProjectRecent(projectOpenJob->target,projectOpenJob->recentIntent)
+            &&projectRecent.lastWarning().isNotEmpty())
+            projectOpenStatus+="; "+projectRecent.lastWarning();
         finishProjectOpen(ProjectOpenState::opened,projectOpenStatus);
     }
 }
