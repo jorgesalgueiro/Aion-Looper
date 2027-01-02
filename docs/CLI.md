@@ -1502,8 +1502,89 @@ python tools/aion.py plugins unload --key 2 --placement-id 2
 python tools/aion.py plugins remove --key 1
 ```
 
+### Persistent plugin scan folders and asynchronous folder scans
+
+The same native `pluginLibrary` owner exposes the Inputs & Plugins Config
+workspace's persistent plugin scan folders and asynchronous folder scan without
+adding a second discovery path, visible UI change, DSP work or saved-state
+schema. Folder commands reuse the existing app-level Config metadata file
+`plugin-scan-folders.json` (beside recent-project metadata, or under
+`AION_STANDALONE_SETTINGS_DIR` when set), never the project archive or
+autosave. The native bounds and validation are unchanged: at most 32 folders,
+existing directories only, canonical duplicate paths rejected and unknown
+removal rejected. Successful folder replies carry the authoritative `folders`,
+`scanState` and optional `warning` (for example backup cleanup recovery)
+returned natively. Folder add/remove and folder scans are Config-level
+operations, not durable project edits or autosave triggers. `get-paths`,
+`scan-state` and `scan-result` are direct native reads; `cancel-scan` is a direct
+native cancellation request; `add-path`, `remove-path` and `scan-folders` attach
+the current snapshot `generation` and a fresh `expiresAt` like other mutating
+plugin requests.
+
+```sh
+python tools/aion.py plugins get-paths
+python tools/aion.py plugins add-path "C:/Plugins"
+python tools/aion.py plugins remove-path "C:/Plugins"
+python tools/aion.py plugins scan-folders
+python tools/aion.py plugins scan-folders --no-wait
+python tools/aion.py plugins scan-folders --timeout 30
+python tools/aion.py plugins scan-state
+python tools/aion.py plugins cancel-scan
+python tools/aion.py plugins scan-result
+```
+
+Argparse aliases `paths`/`folders`/`getPaths`, `add-folder`/`addPath`,
+`remove-folder`/`removePath`, `scanFolders`, `cancelScan`, `scanState` and
+`scanResult` issue the same native requests. `scan-state`, `scan-result`,
+`get-paths`, folder-change successes and `cancel-scan` add a derived `state`
+field beside the native raw fields. Its values are `idle`, `active`,
+`completed`, `cancelled`, `failed`, `failed-start` (a scan serial was assigned
+but never completed or the worker could not start) and `stale-generation` (the
+scan state's serial/completed relationship is inconsistent). `scan-result`
+keeps the native read-request `ok` status, so callers must check `state` before
+treating `plugins` as a completed scan. Partial or empty plugin arrays from
+cancelled or failed scans are not completed discovery results.
+
+`scan-folders` starts the native asynchronous `scanFolders` worker (scanning
+the default VST3/LV2 plugin locations when no Config folders are configured) and,
+without `--no-wait`, polls the shared `snapshot` `pluginScan` state (50 ms interval)
+until that exact started serial completes, then reads the native `scanResult`.
+Completed scans return `ok: true`, `state: "completed"` and the native
+`plugins`, `truncated`, `status`, `error`, `completedSerial`, `scanState` and
+`folders`. Cancelled, failed and failed-start scans return `ok: false` with
+their truthful `state`, error and observed state rather than fabricating
+results. `--no-wait` returns immediately after start with `state: "active"`.
+`--timeout SECONDS` bounds the wait (default 120; 0 polls once); an expired wait
+returns `ok: false`, `state: "active"` with the last observed `scanState` and
+does not cancel the scan. If the snapshot already reports an active scan,
+`scan-folders` returns `ok: false`, `state: "active"` without issuing a second
+start; a racing native already-running rejection is reported the same way. If
+the audio `generation` changes while waiting or the native scan serial is
+superseded, it returns `ok: false`, `state: "stale-generation"` with the
+observed state and never fabricates a completion. The native scan may still be
+running after timeout, stale-generation or `cancel-scan`; inspect it with
+`scan-state`/`scan-result` or request cancellation instead of starting another
+scan. `cancel-scan` reports the immediate native state (for example `active`
+with "Cancelling plugin scan..."), not an already-finished cancellation.
+
+Honest limits: these commands expose only the existing native Config folder and
+scan state (no `browsePath` UI chooser); `scan` remains the synchronous
+explicit-path discovery command, and `scan-folders` runs the persistent Config
+folders through the existing off-audio worker. When that Config folder list is
+empty, the native start request falls back to scanning the default VST3/LV2
+plugin locations (`Scanning default VST3/LV2 plugin locations...`), matching
+the native Inputs & Plugins folder scan instead of completing with no discovery.
+As with `scan`, discovery
+is only C++ exception-isolated and can execute native VST3/LV2 plugin code
+in-process; the CLI does not isolate a hard crash. `scan-result` is the last
+native scan state only (cleared when a new scan starts), not per-serial
+history. Cancellation, timeout and stale-generation are asynchronous and do not
+promise immediate worker termination. No visible UI, saved-state schema, DSP
+or new discovery path is added.
+
 Snapshots expose `pluginLibrary.entries` with reference, name, format, type,
-status, error, stable key and active-effect flags; `hostedInstrument` remains
+status, error, stable key and active-effect flags, plus `pluginScanFolders` and
+`pluginScan` for the persistent Config folder and scan state; `hostedInstrument` remains
 the active InputId 0 instrument snapshot and `hostedEffect` exposes the insert
 identity, status, bypass, state byte count and reported `latencySamples` /
 `latencyCompensated`; `hostedEffectChain` and `hostedInstrument` also report

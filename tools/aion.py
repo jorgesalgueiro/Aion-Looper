@@ -855,6 +855,201 @@ def invoke(endpoint, request, timeout=5):
             time.sleep(.01)
         raise RuntimeError('CLI reply timed out; command may have executed. Inspect state before retrying')
 
+PLUGIN_SCAN_POLL_SECONDS = 0.05
+PLUGIN_FOLDER_ACTIONS = {
+    'get-paths': 'getPaths',
+    'add-path': 'addPath',
+    'remove-path': 'removePath',
+    'scan-folders': 'scanFolders',
+    'cancel-scan': 'cancelScan',
+    'scan-state': 'scanState',
+    'scan-result': 'scanResult',
+}
+PLUGIN_ACTION_ALIASES = {
+    'paths': 'get-paths', 'folders': 'get-paths', 'getPaths': 'get-paths',
+    'add-folder': 'add-path', 'addPath': 'add-path',
+    'remove-folder': 'remove-path', 'removePath': 'remove-path',
+    'scanFolders': 'scan-folders',
+    'cancelScan': 'cancel-scan',
+    'scanState': 'scan-state',
+    'scanResult': 'scan-result',
+}
+
+def plugin_scan_number(value):
+    return value if type(value) is int else 0
+
+def plugin_scan_state_from(reply):
+    if not isinstance(reply, dict):
+        return {}
+    state = reply.get('scanState')
+    if not isinstance(state, dict):
+        state = reply.get('pluginScan')
+    return state if isinstance(state, dict) else {}
+
+def classify_plugin_scan(scan_state, status=None, error=None):
+    state = scan_state if isinstance(scan_state, dict) else {}
+    text = str((status if status is not None else state.get('status', '')) or '')
+    error_text = str((error if error is not None else state.get('error', '')) or '')
+    if bool(state.get('active')):
+        return 'active'
+    serial = plugin_scan_number(state.get('serial'))
+    completed = plugin_scan_number(state.get('completedSerial'))
+    if serial > completed:
+        return 'failed-start'
+    if serial and completed and serial < completed:
+        return 'stale-generation'
+    lowered = text.strip().lower()
+    # Native terminal statuses are authoritative. Successful completed scans
+    # append discovery warnings that may include a folder path containing
+    # "cancel", and failed scans may mention cancellation in their detail.
+    if lowered.startswith('scan cancelled'):
+        return 'cancelled'
+    if lowered.startswith('scan failed') or lowered.startswith('failed'):
+        return 'failed'
+    if lowered.startswith('scan complete'):
+        return 'completed'
+    if 'cancel' in lowered:
+        return 'cancelled'
+    if 'fail' in lowered:
+        return 'failed'
+    if error_text and lowered not in ('', 'idle'):
+        return 'failed'
+    if serial == 0 and completed == 0:
+        return 'idle'
+    if lowered in ('', 'idle'):
+        return 'idle'
+    return 'unknown'
+
+def plugin_scan_reply_state(reply):
+    status = reply.get('status') if isinstance(reply, dict) and 'status' in reply else None
+    error = reply.get('error') if isinstance(reply, dict) and 'error' in reply else None
+    return classify_plugin_scan(plugin_scan_state_from(reply), status=status, error=error)
+
+def plugin_scan_result_reply(reply):
+    scan_state = plugin_scan_state_from(reply)
+    state = plugin_scan_reply_state(reply)
+    result = dict(reply, state=state)
+    if state == 'completed':
+        return result
+    result['ok'] = False
+    message = (reply.get('error') or scan_state.get('error')
+               or reply.get('status') or scan_state.get('status'))
+    if state == 'cancelled':
+        message = message or 'Plugin scan cancelled'
+    elif state == 'failed-start':
+        message = message or 'Plugin scan failed to start'
+    elif state == 'failed':
+        message = message or 'Plugin scan failed'
+        result['state'] = 'failed'
+    elif state == 'active':
+        result['state'] = 'failed'
+        message = message or 'Plugin scan did not complete'
+    else:
+        message = message or 'Plugin scan did not complete'
+        if state in ('idle', 'unknown'):
+            result['state'] = 'failed'
+    result['error'] = str(message)
+    return result
+
+def plugin_scan_start_failure(reply):
+    error_text = str(reply.get('error', '') or '')
+    lowered = error_text.lower()
+    if 'already running' in lowered:
+        return dict(reply, state='active')
+    if 'could not start' in lowered or lowered.startswith('scan failed'):
+        return dict(reply, state='failed-start')
+    return dict(reply, state='failed')
+
+def wait_plugin_scan_folders(endpoint, args, request, reply):
+    started_state = plugin_scan_state_from(reply)
+    started_serial = plugin_scan_number(started_state.get('serial'))
+    started_generation = request.get('generation')
+    if started_serial <= 0:
+        return {'ok': False, 'state': 'failed-start',
+                'error': 'Plugin scan did not report an active scan serial',
+                'scanState': started_state}
+    deadline = time.monotonic() + max(0.0, float(args.timeout))
+    while True:
+        observed = invoke(endpoint, {'operation': 'snapshot'})
+        if not observed.get('ok'):
+            return dict(observed, state='failed', scanState=started_state,
+                        startedGeneration=started_generation)
+        current_generation = observed.get('generation')
+        observed_scan = observed.get('pluginScan')
+        if not isinstance(observed_scan, dict):
+            return {'ok': False, 'state': 'failed',
+                    'error': 'Plugin scan state unavailable',
+                    'generation': current_generation,
+                    'scanState': started_state}
+        if started_generation is not None and current_generation != started_generation:
+            result = {'ok': False, 'state': 'stale-generation',
+                      'error': 'Audio generation changed before the plugin folder scan completed; '
+                               'inspect with plugins scan-state or plugins scan-result',
+                      'generation': current_generation,
+                      'startedGeneration': started_generation,
+                      'scanState': observed_scan}
+            if isinstance(observed.get('pluginScanFolders'), list):
+                result['folders'] = observed['pluginScanFolders']
+            return result
+        serial = plugin_scan_number(observed_scan.get('serial'))
+        completed = plugin_scan_number(observed_scan.get('completedSerial'))
+        active = bool(observed_scan.get('active'))
+        if serial != started_serial:
+            result = {'ok': False, 'state': 'stale-generation',
+                      'error': 'Plugin scan state changed before this scan completed; '
+                               'inspect with plugins scan-state or plugins scan-result',
+                      'generation': current_generation,
+                      'startedGeneration': started_generation,
+                      'startedSerial': started_serial,
+                      'scanState': observed_scan}
+            if isinstance(observed.get('pluginScanFolders'), list):
+                result['folders'] = observed['pluginScanFolders']
+            return result
+        if not active:
+            if completed == started_serial:
+                result_reply = invoke(endpoint, {'operation': 'pluginLibrary', 'action': 'scanResult'})
+                if not result_reply.get('ok'):
+                    return dict(result_reply, state='failed')
+                result_state = plugin_scan_state_from(result_reply)
+                if (plugin_scan_number(result_state.get('serial')) != started_serial
+                        or bool(result_state.get('active'))
+                        or plugin_scan_number(result_state.get('completedSerial')) < started_serial):
+                    return {'ok': False, 'state': 'stale-generation',
+                            'error': 'Plugin scan result no longer matches this scan; '
+                                     'inspect with plugins scan-state or plugins scan-result',
+                            'generation': current_generation,
+                            'startedGeneration': started_generation,
+                            'startedSerial': started_serial,
+                            'scanState': result_state or observed_scan}
+                return plugin_scan_result_reply(result_reply)
+            if completed < started_serial:
+                status_text = str(observed_scan.get('status', '') or '')
+                error_text = (str(observed_scan.get('error', '') or '')
+                              or status_text or 'Plugin scan did not complete after starting')
+                return {'ok': False, 'state': 'failed-start', 'error': error_text,
+                        'status': status_text,
+                        'generation': current_generation,
+                        'startedGeneration': started_generation,
+                        'startedSerial': started_serial,
+                        'scanState': observed_scan}
+            return {'ok': False, 'state': 'stale-generation',
+                    'error': 'Plugin scan completion serial does not match this scan; '
+                             'inspect with plugins scan-state or plugins scan-result',
+                    'generation': current_generation,
+                    'startedGeneration': started_generation,
+                    'startedSerial': started_serial,
+                    'scanState': observed_scan}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {'ok': False, 'state': 'active',
+                    'error': 'Plugin folder scan is still active; '
+                             'inspect with plugins scan-state or plugins scan-result',
+                    'generation': current_generation,
+                    'startedGeneration': started_generation,
+                    'startedSerial': started_serial,
+                    'scanState': observed_scan}
+        time.sleep(min(PLUGIN_SCAN_POLL_SECONDS, remaining))
+
 def track(value):
     number = int(value)
     if not 1 <= number <= 20:
@@ -1118,6 +1313,27 @@ def main(argv=None):
     plugins_unload = plugins_commands.add_parser('unload', help='Unload a loaded library effect insert from InputId 0')
     plugins_unload.add_argument('--key', type=int, required=True)
     plugins_unload.add_argument('--placement-id', type=int, help='Optional durable hosted placement ID')
+    plugins_commands.add_parser('get-paths', aliases=('paths', 'folders', 'getPaths'),
+                                help='List persistent Config plugin scan folders and current scan state')
+    plugins_add_path = plugins_commands.add_parser('add-path', aliases=('add-folder', 'addPath'),
+                                                   help='Add a persistent Config plugin scan folder')
+    plugins_add_path.add_argument('path', help='Existing plugin folder path')
+    plugins_remove_path = plugins_commands.add_parser('remove-path', aliases=('remove-folder', 'removePath'),
+                                                      help='Remove a persistent Config plugin scan folder')
+    plugins_remove_path.add_argument('path', help='Configured plugin folder path')
+    plugins_scan_folders = plugins_commands.add_parser('scan-folders', aliases=('scanFolders',),
+                                                       help='Start an asynchronous scan of persistent Config plugin folders '
+                                                            '(native default VST3/LV2 locations when none are configured)')
+    plugins_scan_folders.add_argument('--no-wait', action='store_true',
+                                      help='Return the active scan state immediately after starting')
+    plugins_scan_folders.add_argument('--timeout', type=float, default=120.0,
+                                      help='Seconds to wait for completion (default 120, 0 polls once)')
+    plugins_commands.add_parser('cancel-scan', aliases=('cancelScan',),
+                                help='Request cancellation of the active plugin scan')
+    plugins_commands.add_parser('scan-state', aliases=('scanState',),
+                                help='Report the current plugin scan state')
+    plugins_commands.add_parser('scan-result', aliases=('scanResult',),
+                                help='Report the current plugin scan results and state')
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1800,14 +2016,17 @@ def main(argv=None):
             if placement_id is not None:
                 request['placementId'] = placement_id
     elif args.command == 'plugins':
-        action = args.plugins_action
+        action = PLUGIN_ACTION_ALIASES.get(args.plugins_action, args.plugins_action)
         if action == 'list':
             request = {'operation': 'pluginLibrary', 'action': 'list'}
+        elif action in ('get-paths', 'scan-state', 'scan-result', 'cancel-scan'):
+            request = {'operation': 'pluginLibrary', 'action': PLUGIN_FOLDER_ACTIONS[action]}
         else:
             status = invoke(endpoint, {'operation': 'snapshot'})
             if not status.get('ok'):
                 return status
-            request = {'operation': 'pluginLibrary', 'action': action,
+            request = {'operation': 'pluginLibrary',
+                       'action': PLUGIN_FOLDER_ACTIONS.get(action, action),
                        'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
             if action == 'scan' and args.paths:
@@ -1827,6 +2046,17 @@ def main(argv=None):
             elif action == 'rename':
                 request['key'] = args.key
                 request['reference'] = args.reference
+            elif action in ('add-path', 'remove-path'):
+                request['path'] = args.path
+            elif action == 'scan-folders':
+                active = status.get('pluginScan') if isinstance(status.get('pluginScan'), dict) else {}
+                if bool(active.get('active')):
+                    result = {'ok': False, 'state': 'active',
+                              'error': 'A plugin scan is already running',
+                              'scanState': active}
+                    if isinstance(status.get('pluginScanFolders'), list):
+                        result['folders'] = status['pluginScanFolders']
+                    return result
     elif args.command == 'chainpreset':
         action = args.chain_preset_action
         if action == 'list':
@@ -2440,6 +2670,27 @@ def main(argv=None):
                 break  # Another controller's later outcome cannot prove ours.
             time.sleep(.01)
         return dict(reply, ok=False, error='Command outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'plugins':
+        canonical = PLUGIN_ACTION_ALIASES.get(args.plugins_action, args.plugins_action)
+        if canonical == 'scan-folders':
+            if not isinstance(reply, dict) or not reply.get('ok'):
+                result = plugin_scan_start_failure(reply if isinstance(reply, dict) else {'ok': False})
+                if result.get('state') == 'active' and not isinstance(result.get('scanState'), dict):
+                    observed = invoke(endpoint, {'operation': 'pluginLibrary', 'action': 'scanState'})
+                    if observed.get('ok'):
+                        result['scanState'] = observed.get('scanState')
+                        if isinstance(observed.get('folders'), list):
+                            result['folders'] = observed['folders']
+                        if isinstance(observed.get('scanState'), dict):
+                            result['state'] = classify_plugin_scan(observed['scanState'])
+                return result
+            if getattr(args, 'no_wait', False):
+                return dict(reply, state=plugin_scan_reply_state(reply))
+            return wait_plugin_scan_folders(endpoint, args, request, reply)
+        if canonical in ('get-paths', 'add-path', 'remove-path', 'scan-state', 'scan-result', 'cancel-scan'):
+            if reply.get('ok'):
+                return dict(reply, state=plugin_scan_reply_state(reply))
+            return reply
     return reply
 
 if __name__ == '__main__':

@@ -1,10 +1,9 @@
-AUTHOR: Independent audit, 2 January 2027.
-SOURCE CHECKPOINT: accepted candidate on 19e6f45.
 TASK TYPE: implementation
-FEATURE IDENTITY: Running-app CLI access to persistent plugin scan folders, folder scans, scan state/results and cancellation.
-ACTIVE ASSIGNMENT: Extend tools/aion.py plugins commands to reuse the existing native pluginLibrary getPaths/addPath/removePath/scanFolders/cancelScan/scanState/scanResult operations for persistent Config folders and asynchronous folder scans, with no new discovery path, DSP, state schema or visible UI. Keep existing plugins scan/list/add/rename/open/bypass/unload/remove behavior compatible and document the new commands in docs/CLI.md.
+FEATURE IDENTITY: Running-app CLI asynchronous explicit-path plugin scan
+ACTIVE ASSIGNMENT: Extend tools/aion.py `plugins scan --path ...` to use the existing native pluginLibrary `scan` async contract (`async: true`, explicit paths) with the shared snapshot wait, scan-state classification and bounded timeout semantics used by `plugins scan-folders` (optional `--no-wait`/`--timeout`), preserving the synchronous default behavior, existing plugin library results and aliases; document exact behavior and limits in docs/CLI.md and add focused CliDiscoveryTests coverage.
 ACCEPTANCE CHECKLIST:
-- New CLI subcommands route through the shared running-app request layer and report active, completed, cancelled, failed, failed-start and stale-generation scan states truthfully without fabricating results or starting a second scan.
-- Focused deterministic tests cover folder add/remove persistence, folder-scan polling/results, cancellation, failure and stale state, and existing plugin library CLI tests remain passing.
-- Actual running-app CLI validation confirms folder configuration and scan completion against the shared native state and docs/CLI.md documents exact commands and honest limits.
-- Fresh independent UI/CLI/state review confirms no visible UI change, saved-state schema change or protected-file modification.
+- Asynchronous explicit-path scan starts once through the shared native plug-in scan owner and returns completed results or truthful cancelled/failed/failed-start/stale-generation/active-timeout states without fabricating results or issuing a second scan.
+- Existing synchronous `plugins scan` behavior and all existing plugin library commands/tests remain unchanged and compatible, with no new discovery path, DSP, visible UI or saved-state schema.
+- Focused CliDiscoveryTests and deterministic configured validation pass, and docs/CLI.md plus argparse help document the new options and honest limits.
+- Fresh independent state/CLI review confirms only task files are staged and all protected owner paths remain untouched.
+AUTHOR/DATE: Independent audit, 2027-01-02.
