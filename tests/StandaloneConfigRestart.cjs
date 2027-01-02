@@ -371,6 +371,12 @@ async function configureAudioAndVerifyFailure(app){
    await app2.evaluate(`document.getElementById('native-config-plugin-scan').click()`);
    await app2.wait(`document.getElementById('native-config-plugin-status').textContent.includes('Scan complete')`,'restarted visible Config SCAN FOLDERS completes');
    await app2.wait(`(async()=>{const r=await AionNative.request({operation:'pluginLibrary',action:'scanResult'});return r.ok&&!r.scanState.active&&(r.plugins||[]).some(p=>p.name==='Config Nested LV2')&&(r.plugins||[]).some(p=>p.name==='Config Nested VST3');})()`,'restarted visible Config scan discovers persisted fixtures');
+   // Completed Config folder scan hands its authoritative discoveries to the
+   // existing Inputs & Plugins scan-results list and ADD control, with no second scan.
+   await app2.wait(`(()=>{const rows=[...document.querySelectorAll('#native-plugin-scan-results .native-plugin-scan-row')];const status=document.getElementById('native-plugins-status')?.textContent||'';return rows.length===2&&rows.some(r=>r.textContent.includes('Config Nested LV2'))&&rows.some(r=>r.textContent.includes('Config Nested VST3'))&&rows.every(r=>{const b=r.querySelector('button');return b&&b.textContent==='ADD'&&!b.disabled;})&&status.includes('Scan complete')&&status.includes('2 plugins');})()`,'restarted Config scan results hand off to Inputs & Plugins scan-results list');
+   await app2.edit('#native-plugin-add-reference','cfg1','input');
+   await app2.evaluate(`(()=>{const row=[...document.querySelectorAll('#native-plugin-scan-results .native-plugin-scan-row')].find(r=>r.textContent.includes('Config Nested LV2'));if(!row)throw Error('Missing handed-off Config scan row');row.querySelector('button').click();})()`);
+   await app2.wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return s.pluginLibrary.entries.some(e=>e.reference==='CFG1'&&e.instrument&&e.format==='LV2');})()`,'handed-off Config scan ADD creates library entry through existing control');
    console.log('PASS: visible Standalone Config changed supported non-ASIO driver/output/input/rate/buffer selection ('+JSON.stringify(finalAudio)+'), rejected unavailable devices honestly, persisted audio and recursive VST3/LV2 scan folders across a real process restart, and visible SCAN FOLDERS/CANCEL; ASIO build flags reported, physical ASIO hardware not opened or tested');
   } finally {
    await app2.close();

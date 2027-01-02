@@ -23513,3 +23513,25 @@ OUTCOME: implemented in resources/native/looper.js and tests/FrontendTests.cjs. 
 CHANGED FILES: resources/native/looper.js, tests/FrontendTests.cjs.
 EVIDENCE: node --check resources/native/looper.js; node tests/FrontendTests.cjs -> build/frontend-focused.log (both CONFIG assertions pass).
 REMAINING: coordinator configured syntax/frontend/build and applicable Windows/Linux 64/128 validation; fresh independent UI/state audit. No protected files changed.
+AUTHOR: Independent audit, 2 January 2027.
+SOURCE CHECKPOINT: accepted candidate on d10479fc77a5eced3a3b93bbd7192ff703b0241e (after guarded commit of the Config chooser completion / authoritative folder reply task).
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config persistent-folder scan results are shared with the existing Inputs & Plugins scan-results workspace.
+ACTIVE ASSIGNMENT: Hand off completed native Config persistent-folder scan results to the existing Inputs & Plugins scan-results list so users can add discovered VST3/LV2 instruments/effects through the existing ADD controls without running a second scan. Reuse the existing scanResult payload (plugins/truncated/error/status/scanState) and existing controls/layout; keep Config folder add/remove/browse, chooser completion, warning and active-scan precedence intact.
+ACCEPTANCE CHECKLIST:
+- After a Config folder scan completes, the existing Inputs & Plugins scan-results list shows the authoritative discovered plugins with truthful count/truncated/error/cancel status, without a second discovery scan.
+- Cancelled, failed, superseded or still-active scans never present stale discoveries as current; busy/workspace-switch and repeated-poll behavior remain coherent with existing scan status precedence.
+- Existing SCAN/ADD/OPEN/RENAME/REMOVE, library state, Config persistence/reload, saved schema, native DSP, ownership and visible layout/controls remain unchanged.
+- Add focused frontend assertions for completion handoff, cancel/error/truncated/stale-generation replacement and repeated renders; run syntax/frontend checks and applicable Windows validation including actual WebView2 at 64/128.
+- Fresh independent UI/state review confirms protected files untouched and guarded commit/push follows acceptance.AUTHOR: Implementation worker, 2 January 2027.
+SOURCE CHECKPOINT: working-tree candidate on 19e6f45; changed resources/native/looper.js, tests/FrontendTests.cjs, tests/StandaloneConfigRestart.cjs.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native Config persistent-folder scan results shared with Inputs & Plugins scan-results workspace.
+OUTCOME: Completed Config scans hand authoritative scanResult plugins/truncated/error/status/scanState to the existing list and ADD controls without another discovery scan. Active, cancelled, failed, failed-start, superseded and stale-generation results never present prior discoveries as current; repeated polls/renders dedupe. Config add/remove/browse, chooser, warning and active-scan precedence and existing SCAN/ADD/OPEN/RENAME/REMOVE, state/schema/DSP/layout remain unchanged.
+EVIDENCE (build/agent-automation/direct-checks/):
+- scan-handoff-final-frontend-20270102T091357114737Z-2a0f253c.log (FrontendTests PASS)
+- scan-handoff-final-jscheck-20270102T091357115335Z-00534f60.log (syntax)
+- scan-handoff-final-configrestart-20270102T091443571702Z-3c7ae302.log (actual WebView2 Config handoff+ADD PASS; negotiated buffer 192)
+- scan-handoff-final-pluginlibui-20270102T091522770379Z-874bee6b.log (actual WebView2 existing Inputs plugin scan/add/rename/remove PASS)
+- scan-handoff-final-build-standalone-20270102T091406464570Z-76793883.log (Standalone build PASS)
+REMAINING: coordinator deterministic validation including applicable Windows/Linux 64/128; fresh independent UI/state audit; guarded commit/push. Protected files untouched.

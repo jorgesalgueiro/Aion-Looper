@@ -979,6 +979,81 @@ body.aion-manual-page-open #native-manual-page{display:block}
             scan=scan||{};
             return [!!scan.active,!!scan.chooserOpen,Number(scan.serial??0),Number(scan.completedSerial??0),String(scan.status??''),String(scan.error??'')].join('\u0001');
         }
+        // Config persistent-folder scans and the Inputs & Plugins workspace share
+        // the single native plugin scan state. Completed scanResult payloads are
+        // handed to the existing scan-results list without starting another scan.
+        let pluginScanResults=[],pluginScanPerformed=false,pluginScanKey='';
+        let pluginScanAppliedSerial=0,pluginScanActiveSerial=0,pluginScanFetchSerial=0,pluginScanEmptyNote='';
+        function pluginScanResultText(status,count,truncated,error){
+            return `${status}: ${count} plugin${count===1?'':'s'}${truncated?' (results truncated)':''}${error?` (${error})`:''}`;
+        }
+        function pluginScanEmptyMessage(status){
+            const text=String(status||'');
+            if(/cancel/i.test(text))return 'Scan cancelled; no plugins were added to the current results.';
+            if(/fail/i.test(text))return 'Scan failed; no plugins were added to the current results.';
+            return 'Scan found no plugins in the selected/default locations.';
+        }
+        function beginPluginScanActive(scan){
+            scan=scan||{};
+            if(!scan.active)return false;
+            const serial=Number(scan.serial??0);
+            if(!Number.isFinite(serial)||serial<=0||serial<=pluginScanAppliedSerial||serial===pluginScanActiveSerial)return false;
+            pluginScanActiveSerial=serial;
+            // Retire old rows while the new scan is active; stale discoveries stop
+            // looking like the current scan result until authoritative completion.
+            pluginScanResults=[];pluginScanPerformed=false;pluginScanKey='';pluginScanEmptyNote='';
+            if(typeof setPluginStatus==='function')setPluginStatus(String(scan.status||'Scanning plugin metadata...'));
+            if(typeof renderPluginScanResults==='function')renderPluginScanResults();
+            return true;
+        }
+        function applyPluginScanResult(reply,fallbackState){
+            if(!reply||reply.ok===false)return false;
+            const state=reply.scanState||fallbackState||{};
+            if(state.active)return false;
+            const topSerial=reply.completedSerial,stateSerial=state.completedSerial;
+            const completed=Number(topSerial??stateSerial??0);
+            if(!Number.isFinite(completed)||completed<=0)return false;
+            if(completed!==Number(stateSerial??topSerial??completed))return false;
+            if(completed<=pluginScanAppliedSerial)return false;
+            if(pluginScanActiveSerial>completed)return false;
+            const plugins=Array.isArray(reply.plugins)?reply.plugins:[];
+            const truncated=!!(reply.truncated||state.truncated);
+            const error=String(reply.error??state.error??'');
+            const status=String(reply.status??state.status??'Scan complete');
+            pluginScanActiveSerial=0;pluginScanFetchSerial=0;pluginScanAppliedSerial=completed;
+            pluginScanResults=plugins;pluginScanPerformed=true;pluginScanKey='';
+            pluginScanEmptyNote=pluginScanEmptyMessage(status);
+            if(typeof setPluginStatus==='function')setPluginStatus(pluginScanResultText(status,plugins.length,truncated,error));
+            return true;
+        }
+        function reconcilePluginScanSnapshot(scan){
+            if(!scan)return false;
+            if(scan.active)return beginPluginScanActive(scan);
+            const serial=Number(scan.serial??0),completed=Number(scan.completedSerial??0);
+            if(Number.isFinite(serial)&&serial>completed&&serial>pluginScanAppliedSerial){
+                if(pluginScanActiveSerial===serial)return false;
+                // An assigned serial that never completed (worker start failure)
+                // also retires stale discoveries instead of presenting them.
+                pluginScanActiveSerial=serial;
+                pluginScanResults=[];pluginScanPerformed=true;pluginScanKey='';
+                pluginScanEmptyNote='Scan failed; no plugins were added to the current results.';
+                if(typeof setPluginStatus==='function')setPluginStatus(pluginScanResultText(String(scan.status||'Scan failed'),0,false,String(scan.error||'')));
+                return true;
+            }
+            if(!Number.isFinite(completed)||completed<=0)return false;
+            if(completed<=pluginScanAppliedSerial||completed<pluginScanActiveSerial)return false;
+            if(completed===pluginScanFetchSerial)return false;
+            pluginScanFetchSerial=completed;
+            Promise.resolve(rpc({operation:'pluginLibrary',action:'scanResult'})).then(reply=>{
+                if(pluginScanFetchSerial!==completed)return;
+                pluginScanFetchSerial=0;
+                if(!reply||!reply.ok)return;
+                const state=reply.scanState||{};
+                if(state.active){beginPluginScanActive(state);return;}
+                if(applyPluginScanResult(reply,state)&&typeof refresh==='function')refresh();
+            }).catch(()=>{if(pluginScanFetchSerial===completed)pluginScanFetchSerial=0;});
+            return true;
+        }
         let configPluginChooserFeedback=null,configPluginChooserSeenStatus='';
         function configPluginFolderFeedback(prefix,warning){
             return prefix+(warning?` (${String(warning)})`:'');
@@ -1098,7 +1173,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 if(!reply.ok){const error=reply.error||'Plugin scan could not start';configPluginStatus.textContent=error;notify(error);}
                 else{
                     let state=reply.scanState||{active:true,status:'Scanning...'};
-                    const startedSerial=Number(state.serial??0);
+                    beginPluginScanActive(state);
                     configPluginStatus.textContent=String(state.status||'Scanning...');
                     for(let n=0;n<1200;++n){
                         await new Promise(resolve=>setTimeout(resolve,100));
@@ -1106,8 +1181,11 @@ body.aion-manual-page-open #native-manual-page{display:block}
                         if(!statusReply.ok)break;
                         state=statusReply.scanState||state;
                         configPluginStatus.textContent=String(state.status||statusReply.status||'Scanning...')+(state.error?` (${state.error})`:'');
-                        if(!state.active||Number(state.completedSerial??0)>=startedSerial&&Number(state.serial??startedSerial)===startedSerial&&!state.active)break;
-                        if(!state.active)break;
+                        if(!state.active){
+                            applyPluginScanResult(statusReply,state);
+                            break;
+                        }
+                        beginPluginScanActive(state);
                     }
                 }
             }catch(e){configPluginStatus.textContent=String(e?.message||e);notify(e.message);}
@@ -2740,7 +2818,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         const pluginLibraryEl=document.getElementById('native-plugin-library');
         const pluginScanResultsEl=document.getElementById('native-plugin-scan-results');
         const pluginRows=new Map();
-        let pluginRowKey='',pluginScanResults=[],pluginScanButtons=[],pluginScanKey='',pluginScanPerformed=false,pluginBusy=false;
+        let pluginRowKey='',pluginScanButtons=[],pluginBusy=false;
         let pluginStatusText=pluginStatusLine?.textContent||'';
         function pluginEntryByKey(key){
             const entries=snapshot?.pluginLibrary?.entries;
@@ -2825,7 +2903,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
             }
         }
         function renderPluginScanResults(){
-            const key=JSON.stringify(pluginScanResults.map(plugin=>[plugin.format||'',plugin.identifier||'',plugin.uniqueId||0,!!plugin.isInstrument]));
+            const key=`${pluginScanPerformed?1:0}:${pluginScanEmptyNote}|`+JSON.stringify(pluginScanResults.map(plugin=>[plugin.format||'',plugin.identifier||'',plugin.uniqueId||0,!!plugin.isInstrument]));
             if(key!==pluginScanKey){
                 pluginScanKey=key;pluginScanResultsEl.replaceChildren();pluginScanButtons=[];
                 if(!pluginScanPerformed){
@@ -2834,7 +2912,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     pluginScanResultsEl.append(note);
                 }else if(!pluginScanResults.length){
                     const note=document.createElement('p');note.className='plugin-note';
-                    note.textContent='Scan found no plugins in the selected/default locations.';
+                    note.textContent=pluginScanEmptyNote||'Scan found no plugins in the selected/default locations.';
                     pluginScanResultsEl.append(note);
                 }
                 pluginScanResults.forEach((plugin,index)=>{
@@ -2868,6 +2946,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
                 const reply=await rpc(payload);
                 if(!reply.ok)throw Error(reply.error||'Plugin scan could not start');
                 let state=reply.scanState||{active:true,status:'Scanning plugin metadata...'};
+                beginPluginScanActive(state);
                 setPluginStatus(String(state.status||'Scanning plugin metadata...'));
                 for(let n=0;n<2400;++n){
                     await new Promise(resolve=>setTimeout(resolve,50));
@@ -2875,13 +2954,10 @@ body.aion-manual-page-open #native-manual-page{display:block}
                     if(!statusReply.ok)throw Error(statusReply.error||'Plugin scan status unavailable');
                     state=statusReply.scanState||state;
                     if(!state.active){
-                        pluginScanResults=Array.isArray(statusReply.plugins)?statusReply.plugins:[];
-                        pluginScanPerformed=true;pluginScanKey='';
-                        const count=pluginScanResults.length;
-                        const warning=statusReply.error?` (${statusReply.error})`:'';
-                        setPluginStatus(`${statusReply.status||state.status||'Scan complete'}: ${count} plugin${count===1?'':'s'}${state.truncated?' (results truncated)':''}${warning}`);
+                        applyPluginScanResult(statusReply,state);
                         break;
                     }
+                    beginPluginScanActive(state);
                     setPluginStatus(String(state.status||'Scanning plugin metadata...'));
                 }
             }catch(e){notify(e.message);setPluginStatus(e.message);}
@@ -2945,6 +3021,7 @@ body.aion-manual-page-open #native-manual-page{display:block}
         pluginScanPath?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();scanPlugins();}});
         function refreshPlugins(){
             const s=snapshot;if(!s)return;
+            reconcilePluginScanSnapshot(s.pluginScan);
             const entries=Array.isArray(s.pluginLibrary?.entries)?s.pluginLibrary.entries:[];
             const canMutate=pluginCanMutate();
             if(pluginScanButton){

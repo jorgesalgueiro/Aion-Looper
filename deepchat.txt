@@ -1,11 +1,10 @@
 AUTHOR: Independent audit, 2 January 2027.
-SOURCE CHECKPOINT: accepted candidate on d10479fc77a5eced3a3b93bbd7192ff703b0241e (after guarded commit of the Config chooser completion / authoritative folder reply task).
+SOURCE CHECKPOINT: accepted candidate on 19e6f45.
 TASK TYPE: implementation
-FEATURE IDENTITY: Native Config persistent-folder scan results are shared with the existing Inputs & Plugins scan-results workspace.
-ACTIVE ASSIGNMENT: Hand off completed native Config persistent-folder scan results to the existing Inputs & Plugins scan-results list so users can add discovered VST3/LV2 instruments/effects through the existing ADD controls without running a second scan. Reuse the existing scanResult payload (plugins/truncated/error/status/scanState) and existing controls/layout; keep Config folder add/remove/browse, chooser completion, warning and active-scan precedence intact.
+FEATURE IDENTITY: Running-app CLI access to persistent plugin scan folders, folder scans, scan state/results and cancellation.
+ACTIVE ASSIGNMENT: Extend tools/aion.py plugins commands to reuse the existing native pluginLibrary getPaths/addPath/removePath/scanFolders/cancelScan/scanState/scanResult operations for persistent Config folders and asynchronous folder scans, with no new discovery path, DSP, state schema or visible UI. Keep existing plugins scan/list/add/rename/open/bypass/unload/remove behavior compatible and document the new commands in docs/CLI.md.
 ACCEPTANCE CHECKLIST:
-- After a Config folder scan completes, the existing Inputs & Plugins scan-results list shows the authoritative discovered plugins with truthful count/truncated/error/cancel status, without a second discovery scan.
-- Cancelled, failed, superseded or still-active scans never present stale discoveries as current; busy/workspace-switch and repeated-poll behavior remain coherent with existing scan status precedence.
-- Existing SCAN/ADD/OPEN/RENAME/REMOVE, library state, Config persistence/reload, saved schema, native DSP, ownership and visible layout/controls remain unchanged.
-- Add focused frontend assertions for completion handoff, cancel/error/truncated/stale-generation replacement and repeated renders; run syntax/frontend checks and applicable Windows validation including actual WebView2 at 64/128.
-- Fresh independent UI/state review confirms protected files untouched and guarded commit/push follows acceptance.
+- New CLI subcommands route through the shared running-app request layer and report active, completed, cancelled, failed, failed-start and stale-generation scan states truthfully without fabricating results or starting a second scan.
+- Focused deterministic tests cover folder add/remove persistence, folder-scan polling/results, cancellation, failure and stale state, and existing plugin library CLI tests remain passing.
+- Actual running-app CLI validation confirms folder configuration and scan completion against the shared native state and docs/CLI.md documents exact commands and honest limits.
+- Fresh independent UI/CLI/state review confirms no visible UI change, saved-state schema change or protected-file modification.

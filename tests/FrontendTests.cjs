@@ -4529,3 +4529,203 @@ ${looper.slice(titleStart,titleEnd)}
  assert.equal(notices.length,0);
  console.log('PASS: CONFIG chooser completion and authoritative add/remove reply state stay coherent with scan status and cleanup feedback');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Completed Config persistent-folder scans hand authoritative scanResult state
+// to the existing Inputs & Plugins scan-results list without another discovery
+// scan; active/cancel/error/truncated/stale-generation and repeated renders stay coherent.
+(async()=>{
+ const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const configFrom=looper.indexOf('        function pluginScanStatusKey(scan){');
+ const configTo=looper.indexOf('        loadNativeAudioConfig();',configFrom);
+ const renderFrom=looper.indexOf('        function renderPluginScanResults(){');
+ const renderTo=looper.indexOf('        async function scanPlugins(){',renderFrom);
+ assert(configFrom>=0&&configTo>configFrom&&renderFrom>=0&&renderTo>renderFrom,'Locate shared scan-result handoff and renderer');
+ const makeEl=id=>{const el={id,style:{},dataset:{},attributes:{},children:[],textContent:'',value:'',disabled:false,_listeners:{},_replaced:0,
+  addEventListener(type,fn){(this._listeners[type]??=[]).push(fn);},
+  async emit(type,event={}){for(const fn of this._listeners[type]||[])await fn({preventDefault(){},...event});},
+  append(...nodes){this.children.push(...nodes);},
+  replaceChildren(){this.children=[];this._replaced++;},
+  setAttribute(name,value){this.attributes[name]=value;},
+  getAttribute(name){return this.attributes[name]??null;}};return el;};
+ const makeHarness=()=>{
+  const elements=Object.fromEntries(['native-config-plugin-path','native-config-plugin-add','native-config-plugin-browse','native-config-plugin-scan','native-config-plugin-cancel','native-config-plugin-list','native-config-plugin-status'].map(id=>[id,makeEl(id)]));
+  const pluginScanResultsEl=makeEl('native-plugin-scan-results');
+  const status={text:''},notices=[],calls=[],added=[],refreshStates=[];
+  let replies={};
+  const context={
+   document:{getElementById:id=>elements[id],createElement:tag=>makeEl(tag)},
+   configPluginPath:elements['native-config-plugin-path'],configPluginAdd:elements['native-config-plugin-add'],
+   configPluginBrowse:elements['native-config-plugin-browse'],configPluginScan:elements['native-config-plugin-scan'],
+   configPluginCancel:elements['native-config-plugin-cancel'],configPluginList:elements['native-config-plugin-list'],
+   configPluginStatus:elements['native-config-plugin-status'],
+   configPluginFoldersKey:'',configPluginActionBusy:false,configPluginFeedback:null,configPluginChooserFeedback:null,configPluginChooserSeenStatus:'',
+   snapshot:{pluginScanFolders:['/base'],pluginScan:{active:false,serial:0,completedSerial:0,status:'Idle',error:'',chooserOpen:false,chooserStatus:''}},
+   pluginScanResultsEl,
+   setPluginStatus:message=>{status.text=String(message??'');},
+   addPlugin:plugin=>{added.push(plugin);},
+   notify:message=>notices.push(message),
+   rpc:async request=>{calls.push(request);if(Object.prototype.hasOwnProperty.call(replies,request.action))return replies[request.action](request);throw Error('Unexpected rpc '+request.action);},
+   setTimeout:fn=>{fn();},
+  };
+  context.refresh=()=>{refreshStates.push(context.__scanState?.());context.__renderConfig?.();context.__renderScan?.();};
+  vm.runInNewContext(looper.slice(configFrom,configTo)+'\n'+looper.slice(renderFrom,renderTo)+`
+var pluginScanButtons=[];
+globalThis.__renderConfig=renderNativeConfigPluginState;
+globalThis.__renderScan=renderPluginScanResults;
+globalThis.__applyScan=applyPluginScanResult;
+globalThis.__beginScan=beginPluginScanActive;
+globalThis.__reconcileScan=reconcilePluginScanSnapshot;
+globalThis.__scanState=()=>({results:pluginScanResults,performed:pluginScanPerformed,key:pluginScanKey,applied:pluginScanAppliedSerial,active:pluginScanActiveSerial,fetching:pluginScanFetchSerial,empty:pluginScanEmptyNote});
+`,context);
+  return {context,elements,pluginScanResultsEl,status,notices,calls,added,refreshStates,setReplies:r=>{replies=r;},emitClick:async el=>{for(const fn of el._listeners.click||[])await fn({preventDefault(){}});}};
+ };
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ // 1. Config folder scan completion hands off the authoritative plugins and status
+ //    to the existing scan-results list and ADD control without an Inputs SCAN.
+ {
+  const h=makeHarness();
+  h.context.__renderScan();
+  assert.equal(h.pluginScanResultsEl.children.length,1);
+  assert.equal(h.pluginScanResultsEl.children[0].textContent,'No scan results yet. Use SCAN to read installed VST3/LV2 plugin metadata.');
+  const serial=9;
+  const pluginA={format:'LV2',identifier:'http://aion.invalid/handoff/lv2',name:'Handoff LV2',manufacturer:'Aion',uniqueId:11,isInstrument:true};
+  const pluginB={format:'VST3',identifier:'handoff.vst3',name:'Handoff VST3',manufacturer:'Aion',uniqueId:22,isInstrument:false};
+  const activeState={active:true,serial,completedSerial:8,status:'Scanning 2 plugin folders...',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  const completeState={active:false,serial,completedSerial:serial,status:'Scan complete: 2 plugins discovered',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  let polls=0;
+  h.setReplies({
+   scanFolders:()=>({ok:true,scanning:true,scanState:activeState}),
+   scanResult:()=>{
+    polls++;
+    if(polls===1)return {ok:true,scanState:{...activeState,status:'Scanning 2 plugin folders...'},plugins:[],truncated:false,error:'',status:'Scanning 2 plugin folders...',completedSerial:8};
+    return {ok:true,scanState:completeState,plugins:[pluginA,pluginB],truncated:false,error:'',status:completeState.status,completedSerial:serial};
+   },
+  });
+  await h.emitClick(h.elements['native-config-plugin-scan']);
+  assert.equal(polls,2,'Config scanning loop polls to authoritative completion');
+  assert.equal(h.calls.filter(call=>call.action==='scanFolders').length,1,'Config folder scan started exactly once');
+  assert.equal(h.calls.some(call=>call.action==='scan'),false,'no second Inputs & Plugins discovery scan is started');
+  assert.equal(h.status.text,'Scan complete: 2 plugins discovered: 2 plugins','Inputs & Plugins status reports authoritative count');
+  assert.equal(h.elements['native-config-plugin-status'].textContent,'Scan complete: 2 plugins discovered','Config status keeps its own scan text');
+  let scan=h.context.__scanState();
+  assert(scan.performed&&scan.applied===serial&&scan.active===0&&scan.results.length===2,'handoff applies authoritative plugins and generation');
+  assert.equal(scan.results[0].name,'Handoff LV2');assert.equal(scan.results[1].name,'Handoff VST3');
+  assert.equal(h.pluginScanResultsEl.children.length,2,'scan-results list shows both discovered plugins');
+  const [rowA,rowB]=h.pluginScanResultsEl.children;
+  assert.equal(rowA.id,'native-plugin-scan-row-0');assert.equal(rowA.dataset.format,'LV2');assert.equal(rowA.dataset.type,'instrument');
+  assert(rowA.children[0].textContent.includes('Handoff LV2')&&rowA.children[2].textContent==='ADD','existing row/name/meta/ADD markup is reused');
+  assert.equal(rowB.id,'native-plugin-scan-row-1');assert.equal(rowB.dataset.format,'VST3');assert.equal(rowB.dataset.type,'effect');
+  const beforeRows=h.pluginScanResultsEl.children.slice();
+  const beforeReplaced=h.pluginScanResultsEl._replaced;
+  h.context.__renderScan();h.context.__renderScan();h.context.refresh();h.context.__renderScan();
+  assert.deepEqual(h.pluginScanResultsEl.children,beforeRows,'repeated renders reuse the same row elements');
+  assert.equal(h.pluginScanResultsEl._replaced,beforeReplaced,'repeated renders do not rebuild the list DOM');
+  assert.equal(h.status.text,'Scan complete: 2 plugins discovered: 2 plugins','repeated renders keep the truthful completed status');
+  await h.emitClick(rowA.children[2]);
+  assert.equal(h.added.length,1);assert.equal(h.added[0].name,'Handoff LV2','existing ADD control adds the handed-off plugin');
+  const stale={ok:true,scanState:{active:false,serial:8,completedSerial:8,status:'Scan complete: 1 plugins discovered',error:'',truncated:false},plugins:[pluginB],truncated:false,error:'',status:'Scan complete: 1 plugins discovered',completedSerial:8};
+  assert.equal(h.context.__applyScan(stale,stale.scanState),false,'older completedSerial is rejected as stale');
+  assert.equal(JSON.stringify(h.context.__scanState().results),JSON.stringify(scan.results),'stale completion cannot replace applied results');
+  assert.equal(h.status.text,'Scan complete: 2 plugins discovered: 2 plugins','stale completion cannot overwrite applied status');
+  assert.equal(h.notices.length,0);
+ }
+ // 2. Active scans clear stale discoveries; cancel/error/truncated/superseded
+ //    completions stay truthful and never restore older rows or status.
+ {
+  const h=makeHarness();
+  const firstPlugin={format:'LV2',identifier:'http://aion.invalid/first',name:'First',uniqueId:1,isInstrument:true};
+  const completeFirst={ok:true,scanState:{active:false,serial:10,completedSerial:10,status:'Scan complete: 1 plugins discovered',error:'',truncated:false},plugins:[firstPlugin],truncated:false,error:'',status:'Scan complete: 1 plugins discovered',completedSerial:10};
+  assert.equal(h.context.__applyScan(completeFirst,completeFirst.scanState),true);
+  h.context.__renderScan();
+  assert.equal(h.pluginScanResultsEl.children.length,1);
+  const activeState={active:true,serial:11,completedSerial:10,status:'Scanning 2 plugin folders...',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  assert.equal(h.context.__beginScan(activeState),true,'new active scan begins');
+  assert.equal(h.context.__beginScan(activeState),false,'repeated active poll for same serial is idempotent');
+  h.context.__renderScan();
+  assert.equal(h.context.__scanState().results.length,0,'active scan retires stale discoveries');
+  assert.equal(h.context.__scanState().performed,false,'active scan does not present stale performed results');
+  assert.equal(h.pluginScanResultsEl.children.length,1);
+  assert(h.pluginScanResultsEl.children[0].textContent.startsWith('No scan results yet'),'active scan cannot show stale rows as current');
+  assert.equal(h.status.text,'Scanning 2 plugin folders...','active scan status replaces stale completion');
+  const stillActive={ok:true,scanState:{...activeState},plugins:[firstPlugin],truncated:false,error:'',status:'Scanning 2 plugin folders...',completedSerial:10};
+  assert.equal(h.context.__applyScan(stillActive,stillActive.scanState),false,'still-active reply never applies stale discoveries');
+  assert.equal(h.context.__scanState().results.length,0,'still-active reply cannot populate results');
+  const cancelled={ok:true,scanState:{active:false,serial:11,completedSerial:11,status:'Scan cancelled',error:'Plugin scan cancelled',truncated:false},plugins:[],truncated:false,error:'Plugin scan cancelled',status:'Scan cancelled',completedSerial:11};
+  assert.equal(h.context.__applyScan(cancelled,cancelled.scanState),true);
+  assert.equal(h.status.text,'Scan cancelled: 0 plugins (Plugin scan cancelled)','cancel status is truthful');
+  assert.equal(h.context.__scanState().results.length,0,'cancelled scan retains no stale discoveries');
+  assert.equal(h.context.__scanState().empty,'Scan cancelled; no plugins were added to the current results.');
+  h.context.__renderScan();
+  assert.equal(h.pluginScanResultsEl.children[0].textContent,'Scan cancelled; no plugins were added to the current results.');
+  assert.equal(h.context.__applyScan(cancelled,cancelled.scanState),false,'repeated cancelled completion is ignored');
+  assert.equal(h.status.text,'Scan cancelled: 0 plugins (Plugin scan cancelled)','repeated cancel poll keeps truthful status');
+  assert.equal(h.context.__beginScan({...activeState,serial:12,status:'Scanning 1 plugin folder...'}),true);
+  const failed={ok:true,scanState:{active:false,serial:12,completedSerial:12,status:'Scan failed: Hosted plugin discovery failed',error:'Hosted plugin discovery failed',truncated:false},plugins:[],truncated:false,error:'Hosted plugin discovery failed',status:'Scan failed: Hosted plugin discovery failed',completedSerial:12};
+  assert.equal(h.context.__applyScan(failed,failed.scanState),true);
+  assert.equal(h.status.text,'Scan failed: Hosted plugin discovery failed: 0 plugins (Hosted plugin discovery failed)','failure status includes error');
+  assert.equal(h.context.__scanState().empty,'Scan failed; no plugins were added to the current results.');
+  assert.equal(h.context.__beginScan({...activeState,serial:13,status:'Scanning 2 plugin folders...'}),true);
+  const truncatedState={active:false,serial:13,completedSerial:13,status:'Scan complete: 3 plugins discovered (truncated)',error:'',truncated:true,chooserOpen:false,chooserStatus:''};
+  const truncatedReply={ok:true,scanState:truncatedState,plugins:[firstPlugin,{format:'VST3',identifier:'trunc.vst3',name:'Truncated',uniqueId:2,isInstrument:false}],truncated:true,error:'',status:truncatedState.status,completedSerial:13};
+  assert.equal(h.context.__applyScan(truncatedReply,truncatedReply.scanState),true);
+  assert.equal(h.status.text,'Scan complete: 3 plugins discovered (truncated): 2 plugins (results truncated)','truncated count and status are truthful');
+  assert.equal(h.context.__scanState().results.length,2);
+  assert.equal(h.context.__applyScan(truncatedReply,truncatedReply.scanState),false,'repeated truncated completion is ignored');
+  assert.equal(h.context.__beginScan({...activeState,serial:14,status:'Scanning 3 plugin folders...'}),true);
+  assert.equal(h.status.text,'Scanning 3 plugin folders...');
+  assert.equal(h.context.__applyScan(truncatedReply,truncatedReply.scanState),false,'superseded completion is rejected while newer scan is active');
+  assert.equal(h.context.__scanState().results.length,0,'superseded completion cannot restore results');
+  assert.equal(h.status.text,'Scanning 3 plugin folders...','superseded completion cannot overwrite newer active status');
+  assert.equal(h.notices.length,0);
+ }
+ // 3. Snapshot fallback fetches the cached scanResult once per completed serial,
+ //    ignores repeated polls/stale active snapshots and refreshes the list.
+ {
+  const h=makeHarness();
+  const serial=21;
+  const plugin={format:'VST3',identifier:'snapshot.vst3',name:'From Snapshot',manufacturer:'Aion',uniqueId:5,isInstrument:false};
+  const doneState={active:false,serial,completedSerial:serial,status:'Scan complete: 1 plugins discovered',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  let fetches=0;
+  h.setReplies({scanResult:()=>{fetches++;return {ok:true,scanState:doneState,plugins:[plugin],truncated:false,error:'',status:doneState.status,completedSerial:serial};}});
+  const snapshotDone={active:false,serial,completedSerial:serial,status:doneState.status,error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  assert.equal(h.context.__reconcileScan(snapshotDone),true,'completed snapshot triggers cached result handoff');
+  assert.equal(h.context.__reconcileScan(snapshotDone),false,'repeated poll while fetch is in flight does not refetch');
+  assert.equal(h.context.__reconcileScan(snapshotDone),false);
+  assert.equal(fetches,1,'snapshot fallback requests scanResult only once');
+  await settle();
+  assert.equal(h.context.__scanState().applied,serial);
+  assert.equal(h.context.__scanState().results.length,1);
+  assert.equal(h.status.text,'Scan complete: 1 plugins discovered: 1 plugin');
+  assert.equal(h.pluginScanResultsEl.children.length,1,'fallback handoff renders the existing list');
+  assert.equal(h.pluginScanResultsEl.children[0].children[0].textContent,'From Snapshot');
+  assert.equal(h.context.__reconcileScan(snapshotDone),false,'applied completed serial is never refetched');
+  assert.equal(fetches,1);
+  const activeState={active:true,serial:22,completedSerial:serial,status:'Scanning 1 plugin folders...',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  assert.equal(h.context.__reconcileScan(activeState),true,'new active snapshot retires stale discoveries');
+  assert.equal(h.context.__reconcileScan(activeState),false,'repeated active snapshot polls stay idempotent');
+  assert.equal(h.context.__scanState().results.length,0,'active snapshot retires stale discoveries');
+  assert.equal(h.status.text,'Scanning 1 plugin folders...');
+  assert.equal(fetches,1,'active snapshot polling never scans or fetches stale results');
+  const staleActive={active:true,serial:22,completedSerial:serial,status:'Scanning 1 plugin folders...',error:'',truncated:false};
+  const done22State={active:false,serial:22,completedSerial:22,status:'Scan complete: 2 plugins discovered',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  h.setReplies({scanResult:()=>({ok:true,scanState:done22State,plugins:[plugin,{format:'LV2',identifier:'later.lv2',name:'Later',uniqueId:6,isInstrument:true}],truncated:false,error:'',status:done22State.status,completedSerial:22})});
+  const snapshot22={active:false,serial:22,completedSerial:22,status:done22State.status,error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  assert.equal(h.context.__reconcileScan(snapshot22),true);
+  await settle();
+  assert.equal(h.context.__scanState().applied,22);
+  assert.equal(h.context.__scanState().results.length,2);
+  assert.equal(h.status.text,'Scan complete: 2 plugins discovered: 2 plugins');
+  assert.equal(h.context.__reconcileScan(staleActive),false,'stale active snapshot cannot clear newer completed results');
+  assert.equal(h.context.__scanState().results.length,2,'completed rows survive stale active snapshot');
+  assert.equal(h.notices.length,0);
+  // A failed scan start (assigned serial that never completed) also retires stale rows.
+  const failedStart={active:false,serial:23,completedSerial:22,status:'Scan failed: could not start discovery worker',error:'',truncated:false,chooserOpen:false,chooserStatus:''};
+  assert.equal(h.context.__reconcileScan(failedStart),true,'failed scan start retires stale discoveries');
+  assert.equal(h.context.__scanState().results.length,0,'failed scan start leaves no stale rows');
+  assert.equal(h.status.text,'Scan failed: could not start discovery worker: 0 plugins','failed scan start status is truthful');
+  h.context.__renderScan();
+  assert.equal(h.pluginScanResultsEl.children[0].textContent,'Scan failed; no plugins were added to the current results.');
+  assert.equal(h.context.__reconcileScan(failedStart),false,'repeated failed scan snapshot stays retired');
+ }
+ console.log('PASS: Config scan results hand off to Inputs & Plugins once per completion with truthful cancel/error/truncated status, stale-generation replacement and stable repeated renders');
+})().catch(error=>{console.error(error);process.exitCode=1;});
