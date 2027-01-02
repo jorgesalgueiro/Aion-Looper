@@ -1,10 +1,9 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Hosted InputId 0 plugin-reported latency compensation for performed input, loop capture, monitoring and stem/master export
-ACTIVE ASSIGNMENT: Implement D6 latency compensation now that hosted VST3/LV2 InputId 0 hosting is established: use the runtime's prepared plugin latency to delay-compensate only the hosted input path so DRY/WET, armed-loop capture, monitor, master take and EXP INPUT/ALL stems remain sample-aligned with native zero-latency sources, keeping MIDI timing, bypass/failure behavior, saved schemas and callback allocation/I/O contracts intact.
-AUTHOR/DATE: independent audit, 2027-01-01. Starting point c13802c4b571456b7b7d5b7ea1101ae4c9c9168e plus the accepted hosted state-recapture candidate.
-OUTCOME: Accepted candidate provides safe off-audio live state recapture on host/project save and allocation-free post-commit project-open adoption.
+FEATURE IDENTITY: Standalone REAPER project export for a completed performance
+ACTIVE ASSIGNMENT: Add a bounded, offline REAPER .RPP project export from the existing standalone session/master performance data: write aligned stereo WAV media for the performed master mix and the saved EXP INPUT/MASTER/ALL stem set, emit a deterministic .RPP that references those exact files at sample 0, and expose it through the existing shared native/CLI export command layer. Reuse existing decoded/saved take and stem PCM, stable IDs and transactional export patterns; do not change DSP, state schemas, visible UI or add live DAW/CLAP integration.
 ACCEPTANCE CHECKLIST:
-- Verify nonzero plugin latency alignment at 64/128 with exact stereo PCM for DRY/WET, loop capture, performed master, monitor and aligned stems, including unchanged zero-latency native paths.
-- Preserve bounded preparation-time delay storage and zero audio-callback allocation/free/I/O/locks, fail-closed silence for missing or failed plugins, and HostedInstrumentState v1/MixerState compatibility.
-- Cover rapid load/unload/setState/prepare latency changes, save recapture interaction and project/host state restore, with retained failure evidence for stale or mismatched latency.
-- Obtain fresh independent audio/state/concurrency review and focused Windows 64/128 plus applicable deterministic checks before guarded commit/push.
+- Deterministic 64/128 tests verify exported .RPP structure, media URLs/paths, exact frame counts, sample rate, channel layout and sample-0 item alignment for master and stems.
+- Export is transactional off-audio: bounded temp-file write/flush/replace, explicit overwrite conflict handling, cancellation/stale-picker/editor-close cleanup and no partial project/media publication on failure.
+- Zero callback allocation/free/locks or audio-thread disk work; existing master recording, stem, loop/sampler/drone and project-open behavior remain unchanged.
+- CLI and docs cover the new export operation and honestly state that live REAPER host integration, MIDI clock and external DAW validation are not implied.
+- Focused Windows/Linux 64/128 checks pass and a fresh independent audio/state/concurrency audit approves before guarded commit and push of only the task files.

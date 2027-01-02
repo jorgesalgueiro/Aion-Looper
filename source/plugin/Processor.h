@@ -702,6 +702,9 @@ private:
     juce::var hostedInstrumentSnapshot(bool includeState);
     juce::var hostedEffectSnapshot(bool includeState);
     juce::var hostedEffectChainSnapshot(bool includeState);
+    int hostedEffectChainReportedLatencyLocked() const noexcept;
+    int hostedStageReportedLatencyLocked(const HostedChainStage& stage) const noexcept;
+    bool hostedCombinedLatencyWithinBoundLocked(int instrumentLatency) const noexcept;
     juce::var pluginLibrarySnapshot();
     bool hostedEffectRequest(const juce::var&,juce::DynamicObject&);
     bool loadHostedEffectLocked(const aion::HostedPluginIdentity&,const std::vector<std::uint8_t>&,

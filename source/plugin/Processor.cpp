@@ -1835,8 +1835,14 @@ juce::var AionProcessor::hostedInstrumentSnapshot(bool includeState){
     root->setProperty("sourceMode",mixerSourceModeName(mixerSettings.input.sourceMode));
     root->setProperty("sourceActive",mixerSettings.input.sourceMode==aion::InputSourceMode::hostedInstrument);
     const bool available=selected&&runtime&&!failed;
+    const int reportedLatency=available&&hostedInstrument
+        ?std::max(0,hostedInstrument->reportedLatencySamples()):0;
     root->setProperty("available",available);
     root->setProperty("status",!selected?"empty":failed?"failed":available?"ready":"unavailable");
+    root->setProperty("latencySamples",reportedLatency);
+    root->setProperty("latencyCompensated",available
+        &&mixerSettings.input.sourceMode==aion::InputSourceMode::hostedInstrument
+        &&reportedLatency<=aion::hostedInputMaxLatencySamples);
     root->setProperty("error",hostedInstrumentError);
     root->setProperty("recaptureStatus",hostedInstrumentRecaptureStateName(hostedInstrumentRecaptureStatus));
     root->setProperty("recaptureError",juce::String(hostedInstrumentRecaptureErrorText.data()));
@@ -1867,6 +1873,15 @@ bool AionProcessor::applyHostedInstrumentState(const aion::HostedInstrumentState
     if(nextMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
         &&next.plugin.identifier.empty()){error="No hosted instrument loaded";return false;}
     if(!hostedInstrument){error="Hosted instrument owner is unavailable";return false;}
+    if(runtime){
+        const int latency=std::max(0,runtime->latencySamples.load(std::memory_order_relaxed));
+        if(!hostedCombinedLatencyWithinBoundLocked(latency)){
+            error=latency>aion::hostedInputMaxLatencySamples
+                ?"Hosted instrument latency exceeds the supported bound"
+                :"Combined hosted input latency exceeds the supported bound";
+            return false;
+        }
+    }
     if(updateMixer&&!engine.configureMixer(nextMixer)){
         error="Mixer queue is full or audio is unavailable";return false;
     }
@@ -2135,8 +2150,10 @@ juce::Array<juce::var> AionProcessor::hostedEffectsArrayLocked(bool includeState
         item->setProperty("uniqueId",static_cast<juce::int64>(record.state.plugin.uniqueId));
         item->setProperty("stateBytes",static_cast<int>(record.state.state.size()));
         item->setProperty("bypass",record.state.bypass);
-        item->setProperty("latencySamples",runtime&&hostedEffect
-            ?hostedEffect->slotReportedLatency(static_cast<std::size_t>(record.slot)):0);
+        const int reportedLatency=runtime&&hostedEffect
+            ?std::max(0,hostedEffect->slotReportedLatency(static_cast<std::size_t>(record.slot))):0;
+        item->setProperty("latencySamples",reportedLatency);
+        item->setProperty("latencyCompensated",available&&reportedLatency<=aion::hostedInputMaxLatencySamples);
         item->setProperty("available",available);
         item->setProperty("status",status);
         item->setProperty("error",record.error);
@@ -2169,7 +2186,22 @@ juce::var AionProcessor::hostedEffectChainSnapshotLocked(bool includeState){
     root->setProperty("count",static_cast<int>(hostedPlacements.size()));
     root->setProperty("nextPlacementId",pluginLibraryKeyString(hostedNextPlacementId));
     root->setProperty("order",inputChainOrderTextLocked());
-    root->setProperty("placements",hostedEffectsArrayLocked(includeState));
+    const auto placementValues=hostedEffectsArrayLocked(includeState);
+    root->setProperty("placements",placementValues);
+    std::int64_t totalLatency=0;
+    bool allCompensated=true;
+    for(const auto& placement:placementValues){
+        const bool compensated=static_cast<bool>(placement.getProperty("latencyCompensated",false));
+        if(!compensated){allCompensated=false;continue;}
+        totalLatency+=std::max(0,static_cast<int>(placement.getProperty("latencySamples",0)));
+        if(totalLatency>aion::hostedInputMaxLatencySamples){
+            totalLatency=aion::hostedInputMaxLatencySamples+1;
+            allCompensated=false;
+            break;
+        }
+    }
+    root->setProperty("latencySamples",static_cast<int>(totalLatency));
+    root->setProperty("latencyCompensated",allCompensated);
     return value;
 }
 juce::var AionProcessor::hostedEffectChainSnapshot(bool includeState){
@@ -2201,8 +2233,10 @@ juce::var AionProcessor::hostedEffectSnapshot(bool includeState){
     root->setProperty("uniqueId",selected?static_cast<juce::int64>(state->plugin.uniqueId):0);
     root->setProperty("stateBytes",selected?static_cast<int>(state->state.size()):0);
     root->setProperty("bypass",selected&&state->bypass);
-    root->setProperty("latencySamples",selected&&runtime&&hostedEffect
-        ?hostedEffect->slotReportedLatency(static_cast<std::size_t>(target->slot)):0);
+    const int reportedLatency=selected&&runtime&&hostedEffect
+        ?std::max(0,hostedEffect->slotReportedLatency(static_cast<std::size_t>(target->slot))):0;
+    root->setProperty("latencySamples",reportedLatency);
+    root->setProperty("latencyCompensated",available&&reportedLatency<=aion::hostedInputMaxLatencySamples);
     root->setProperty("available",available);
     juce::String status="empty",error;
     if(selected){
@@ -7496,6 +7530,18 @@ void AionProcessor::serviceProjectOpen(){
                 abortProjectOpen("Project open failed: hosted effect chain is invalid");
                 return;
             }
+            {
+                const int stageLatency=hostedStageReportedLatencyLocked(prepared);
+                const int instrumentLatency=projectOpenStaged->mixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
+                    &&projectOpenHostedRuntime
+                    ?std::max(0,projectOpenHostedRuntime->latencySamples.load(std::memory_order_relaxed)):0;
+                if(stageLatency>aion::hostedInputMaxLatencySamples
+                    ||instrumentLatency>aion::hostedInputMaxLatencySamples
+                    ||static_cast<std::int64_t>(stageLatency)+instrumentLatency>aion::hostedInputMaxLatencySamples){
+                    abortProjectOpen("Project open failed: hosted input latency exceeds the supported bound");
+                    return;
+                }
+            }
             if(hostedEffect){
                 for(std::size_t slot=0;slot<aion::HostedEffectChainHost::maxSlots;++slot){
                     if(slot<prepared.placements.size()&&slot<prepared.runtimes.size()
@@ -8710,6 +8756,16 @@ void AionProcessor::setStateInformation(const void* data, int size) {
                 preparedHosted=hostedInstrument->createRuntime(restoredHosted.plugin,restoredHosted.state,
                     !restoredHosted.state.empty(),hostedRate,nullptr,hostedError);
                 if(!preparedHosted)return;
+            }
+            {
+                const int stageLatency=hostedStageReportedLatencyLocked(restoredStage);
+                const int instrumentLatency=restoredMixer.input.sourceMode==aion::InputSourceMode::hostedInstrument
+                    &&preparedHosted
+                    ?std::max(0,preparedHosted->latencySamples.load(std::memory_order_relaxed)):0;
+                if(stageLatency>aion::hostedInputMaxLatencySamples
+                    ||instrumentLatency>aion::hostedInputMaxLatencySamples
+                    ||static_cast<std::int64_t>(stageLatency)+instrumentLatency>aion::hostedInputMaxLatencySamples)
+                    return;
             }
             next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);

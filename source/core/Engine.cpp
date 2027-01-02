@@ -1,8 +1,37 @@
 #include "core/Engine.h"
+#include "core/HostedLatency.h"
 #include "core/Wav.h"
 #include <algorithm>
 #include <cmath>
 namespace aion {
+struct Engine::LatencyDelayBank {
+    StereoDelayRing dry;
+    StereoDelayRing loopSum,droneSum,samplerSum,click;
+    std::array<StereoDelayRing,LoopBank::trackCount> loopDry,loopWet;
+    std::array<StereoDelayRing,droneCapacity> droneDry,droneWet;
+    std::array<StereoDelayRing,samplerCapacity> samplerDry,samplerWet;
+    void prepare(int maximumDelayFrames) {
+        dry.prepare(maximumDelayFrames);
+        loopSum.prepare(maximumDelayFrames);droneSum.prepare(maximumDelayFrames);
+        samplerSum.prepare(maximumDelayFrames);click.prepare(maximumDelayFrames);
+        for(auto& ring:loopDry)ring.prepare(maximumDelayFrames);
+        for(auto& ring:loopWet)ring.prepare(maximumDelayFrames);
+        for(auto& ring:droneDry)ring.prepare(maximumDelayFrames);
+        for(auto& ring:droneWet)ring.prepare(maximumDelayFrames);
+        for(auto& ring:samplerDry)ring.prepare(maximumDelayFrames);
+        for(auto& ring:samplerWet)ring.prepare(maximumDelayFrames);
+    }
+    void resetNativeHistory() noexcept {
+        loopSum.resetHistory();droneSum.resetHistory();
+        samplerSum.resetHistory();click.resetHistory();
+        for(auto& ring:loopDry)ring.resetHistory();
+        for(auto& ring:loopWet)ring.resetHistory();
+        for(auto& ring:droneDry)ring.resetHistory();
+        for(auto& ring:droneWet)ring.resetHistory();
+        for(auto& ring:samplerDry)ring.resetHistory();
+        for(auto& ring:samplerWet)ring.resetHistory();
+    }
+};
 float Engine::softLimit(float value) noexcept {
     if(!std::isfinite(value))return 0.0f;
     constexpr float knee=0.95f;
@@ -20,6 +49,7 @@ float Engine::softLimit(float value) noexcept {
     const float limited=knee+width*excess/(excess+width);
     return std::copysign(limited,value);
 }
+Engine::Engine(MeterEventScope scope,QueuedStartMode queuedStart) :loops(scope,queuedStart) {}
 std::uint64_t Engine::masterRecordMaxFramesForRate(double sampleRate) noexcept {
     if(!std::isfinite(sampleRate)||sampleRate<=0)return 0;
     const auto rateFrames=static_cast<std::uint64_t>(sampleRate*1800.0);
@@ -56,7 +86,12 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
     else (void) loops.apply(LoopAction::stopAll, 0);
-    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);trackerPlayback->prepare(rate,generation());countIn.prepare(rate);inputMixer.prepare(rate);drones->prepare(rate);samplers->prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
+    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);trackerPlayback->prepare(rate,generation());countIn.prepare(rate);inputMixer.prepare(rate);drones->prepare(rate);samplers->prepare(rate);
+    if(!latencyDelay)latencyDelay=std::make_unique<LatencyDelayBank>();
+    latencyDelay->prepare(hostedInputMaxLatencySamples);
+    latencyDelaysActive=false;appliedEffectLatencySamples=0;appliedTotalLatencySamples=0;
+    lastInstrumentLatencySamples=0;haveInstrumentLatencySnapshot=false;latencyQuarantined=false;
+    monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
     // Prepared bounded recorder storage: several seconds of unread performed mix
     // plus a hard per-take limit. Allocated only here, never in the callback.
     {
@@ -272,6 +307,42 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     if(hostedEffectSource)hostedEffectSource->beginBlock(inputMixer.chainEpoch());
     consumePriorityPanic();
     const bool hostedInput=inputMixer.usesHostedInstrument();
+    // D6 bounded alignment: only the hosted InputId 0 path reports prepared
+    // plugin latency. The hosted instrument/effects already delay their own
+    // output; DRY gets the hosted-effect-chain delay, and every zero-latency
+    // native bus/stem plus the monitor-only click shifts by the total input
+    // latency so master take, monitor and all stems share one timeline.
+    bool effectLatencyValid=true;
+    int instrumentLatency=0;
+    if(hostedInput&&hostedInstrumentSource){
+        const int reported=std::clamp(hostedInstrumentSource->activeLatencySamples(),
+            0,hostedInputMaxLatencySamples);
+        if(hostedInstrumentSource->latencyHoldForStateCapture()
+            &&haveInstrumentLatencySnapshot&&reported==0){
+            instrumentLatency=lastInstrumentLatencySamples;
+        }else{
+            instrumentLatency=reported;
+            lastInstrumentLatencySamples=reported;
+            haveInstrumentLatencySnapshot=true;
+        }
+    }else{
+        lastInstrumentLatencySamples=0;
+        haveInstrumentLatencySnapshot=false;
+    }
+    const int effectLatency=inputMixer.hostedChainLatencySamples(hostedEffectSource,effectLatencyValid);
+    const int rawTotalLatency=instrumentLatency+effectLatency;
+    latencyQuarantined=!effectLatencyValid||rawTotalLatency<0
+        ||rawTotalLatency>hostedInputMaxLatencySamples;
+    appliedEffectLatencySamples=latencyQuarantined?0:effectLatency;
+    appliedTotalLatencySamples=latencyQuarantined?0:rawTotalLatency;
+    const bool delayNative=appliedTotalLatencySamples>0;
+    if(latencyDelay){
+        if(delayNative){
+            if(!latencyDelaysActive){latencyDelay->resetNativeHistory();latencyDelaysActive=true;}
+        }else if(latencyDelaysActive){
+            latencyDelay->resetNativeHistory();latencyDelaysActive=false;
+        }
+    }
     int hostedChunkStart=0,hostedChunkEnd=0;
     bool hostedValid=false;
     const bool chunkedInput=hostedEffectSource!=nullptr
@@ -501,9 +572,20 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
             right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
         }
         inputPeak = std::max(inputPeak, std::max(std::abs(left), std::abs(right)));
-        const InputTapSample taps = chunkedInput&&effectChunkTaps
+        if(latencyQuarantined){left=0.0f;right=0.0f;}
+        const bool inputSourceAvailable=!hostedInput
+            ||(chunkedInput?effectChunkSourceValid:hostedValid);
+        InputTapSample taps = chunkedInput&&effectChunkTaps
             ? effectChunkTaps[static_cast<std::size_t>(i-effectChunkBase)]
             : inputMixer.process(left,right);
+        if(!inputSourceAvailable)taps=InputTapSample{};
+        if(latencyDelay){
+            if(!inputSourceAvailable)latencyDelay->dry.resetHistory();
+            const auto alignedDry=latencyDelay->dry.tick(taps.dry.left,taps.dry.right,
+                static_cast<std::uint32_t>(appliedEffectLatencySamples));
+            taps.dry=alignedDry;
+        }
+        if(latencyQuarantined)taps=InputTapSample{};
         liveInput->push(left,right);
         // Armed-loop capture uses the strip's explicit DRY/WET tap (default
         // WET): after source/trim/FX, before fader/pan/mute/solo/monitor.
@@ -515,14 +597,37 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if (droneSoloActive) loops.clearSolo();
         loops.setDroneSolo(droneSoloActive);
         const auto loopStemMask=masterRecorder.activeLoopStemMask();
-        const auto loopOutput = loopStemMask
+        const auto loopCaptureMask=delayNative?allLoopTracks:loopStemMask;
+        // Armed-loop capture sees the hosted-latency-shifted tap. Pass the
+        // current total so LoopBank can place the finalized loop PCM on the
+        // transport/grid timeline before Engine delays playback once.
+        const auto captureLatency=static_cast<std::uint32_t>(appliedTotalLatencySamples);
+        Stereo loopOutput = loopCaptureMask
             ? loops.tick(captureInput,nonRealtime,
                 masterLoopStemDryLeft.data(),masterLoopStemDryRight.data(),
-                masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),loopStemMask)
-            : loops.tick(captureInput,nonRealtime);
+                masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),loopCaptureMask,
+                captureLatency)
+            : loops.tick(captureInput,nonRealtime,nullptr,nullptr,nullptr,nullptr,0,captureLatency);
+        if(delayNative&&latencyDelay){
+            const auto delay=static_cast<std::uint32_t>(appliedTotalLatencySamples);
+            loopOutput=latencyDelay->loopSum.tick(loopOutput.left,loopOutput.right,delay);
+            for(std::size_t id=0;id<LoopBank::trackCount;++id){
+                const auto dry=latencyDelay->loopDry[id].tick(
+                    masterLoopStemDryLeft[id],masterLoopStemDryRight[id],delay);
+                masterLoopStemDryLeft[id]=dry.left;masterLoopStemDryRight[id]=dry.right;
+                const auto wet=latencyDelay->loopWet[id].tick(
+                    masterLoopStemWetLeft[id],masterLoopStemWetRight[id],delay);
+                masterLoopStemWetLeft[id]=wet.left;masterLoopStemWetRight[id]=wet.right;
+            }
+        }
         // Monitor-only, like the original direct-to-destination worklet: never
         // feed clicks to capture, and keep its volume independent of MASTER.
-        const float click=metronome.tick(frame)+countIn.tick(frame);
+        float click=metronome.tick(frame)+countIn.tick(frame);
+        if(delayNative&&latencyDelay){
+            const auto delayed=latencyDelay->click.tick(click,click,
+                static_cast<std::uint32_t>(appliedTotalLatencySamples));
+            click=delayed.left;
+        }
         const bool panicMuted=panicMuteRemaining>0;
         if(panicMuted)--panicMuteRemaining;
         if (remaining > 0) { gain += increment; if (--remaining == 0) gain = target; }
@@ -542,17 +647,42 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // input mute/solo/monitoring do not gate it, matching the reference bus.
         const auto droneStemMask=masterRecorder.activeDroneStemMask();
         drones->setLoopSolo(loops.soloActive());
-        const auto droneSample = droneStemMask
-            ? drones->renderWithStems(frame,droneStemMask,
+        const auto droneCaptureMask=delayNative?allDroneStemTracks:droneStemMask;
+        auto droneSample = droneCaptureMask
+            ? drones->renderWithStems(frame,droneCaptureMask,
                 masterDroneStemDryLeft.data(),masterDroneStemDryRight.data(),
                 masterDroneStemWetLeft.data(),masterDroneStemWetRight.data())
             : drones->render(frame);
         const auto samplerStemMask=masterRecorder.activeSamplerStemMask();
-        const auto samplerSample = samplerStemMask
-            ? samplers->renderWithStems(frame,samplerStemMask,
+        const auto samplerCaptureMask=delayNative?allSamplerStemTracks:samplerStemMask;
+        auto samplerSample = samplerCaptureMask
+            ? samplers->renderWithStems(frame,samplerCaptureMask,
                 masterSamplerStemDryLeft.data(),masterSamplerStemDryRight.data(),
                 masterSamplerStemWetLeft.data(),masterSamplerStemWetRight.data())
             : samplers->render(frame);
+        if(delayNative&&latencyDelay){
+            const auto delay=static_cast<std::uint32_t>(appliedTotalLatencySamples);
+            const auto delayedDrone=latencyDelay->droneSum.tick(droneSample.left,droneSample.right,delay);
+            droneSample.left=delayedDrone.left;droneSample.right=delayedDrone.right;
+            const auto delayedSampler=latencyDelay->samplerSum.tick(samplerSample.left,samplerSample.right,delay);
+            samplerSample.left=delayedSampler.left;samplerSample.right=delayedSampler.right;
+            for(std::size_t id=0;id<droneCapacity;++id){
+                const auto dry=latencyDelay->droneDry[id].tick(
+                    masterDroneStemDryLeft[id],masterDroneStemDryRight[id],delay);
+                masterDroneStemDryLeft[id]=dry.left;masterDroneStemDryRight[id]=dry.right;
+                const auto wet=latencyDelay->droneWet[id].tick(
+                    masterDroneStemWetLeft[id],masterDroneStemWetRight[id],delay);
+                masterDroneStemWetLeft[id]=wet.left;masterDroneStemWetRight[id]=wet.right;
+            }
+            for(std::size_t id=0;id<samplerCapacity;++id){
+                const auto dry=latencyDelay->samplerDry[id].tick(
+                    masterSamplerStemDryLeft[id],masterSamplerStemDryRight[id],delay);
+                masterSamplerStemDryLeft[id]=dry.left;masterSamplerStemDryRight[id]=dry.right;
+                const auto wet=latencyDelay->samplerWet[id].tick(
+                    masterSamplerStemWetLeft[id],masterSamplerStemWetRight[id],delay);
+                masterSamplerStemWetLeft[id]=wet.left;masterSamplerStemWetRight[id]=wet.right;
+            }
+        }
         const float droneLeft = droneSample.left + samplerSample.left;
         const float droneRight = droneSample.right + samplerSample.right;
         for (int c = 0; c < count; ++c) {

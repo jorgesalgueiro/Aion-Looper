@@ -404,3 +404,27 @@ Approved: armed loops capture WET, ignoring input mute/solo; input mute affects 
 D1-D5 and D8 are approved; the earlier SIGN-OFF/blocked wording is historical and superseded. Plugin latency compensation D6 is deferred until hosting: do not implement its incomplete delay diagram or require a decision now. First slice has Lmax=0. Any future compensation must align input, loops and monitor-only click/clock behavior coherently. Mastering/tracker details remain deferred to their slices.
 
 Proceed automatically: fix confirmed recorder safety defects (release-abort and rate-aware WAV duration cap), then implement the agreed one-strip routing/meter additions in focused independently audited slices. Do not repeat this owner gate. Preserve the existing master mixer; this approval does not authorize hosting, speculative plugin UI, full mastering, native CLI migration or sweeping rewrites.
+
+## D6 hosted InputId 0 slice reconciliation - 1 January 2027
+
+The D6 recommendation above remains the general contract for a future
+take-metadata schema. For the current hosted InputId 0 D6 slice, the active
+independent-planner task handoff (`9cd3f705edd04ae687110a2925a82531`, 1 January
+2027) reconciles it with the current no-metadata decision: WAV/stem encodings,
+HostedInstrumentState v1 and MixerState v3 are unchanged and no per-file offset
+fields are added. The recorded planner-approved scope for this slice is runtime
+alignment carried by the rendered PCM plus honest snapshot/CLI alignment
+metadata: per-placement and total `latencySamples` and `latencyCompensated`.
+Reported 0 is a known aligned value; missing, failed, unavailable or over-bound
+latency contributes no stale compensation and reports not compensated or is
+rejected/quarantined. Any explicit take/stem metadata schema extension remains
+a separate future decision.
+
+Armed-loop capture uses the same aligned WET/DRY taps, then removes the
+observed total hosted latency once during off-audio finalization so stored loop
+PCM sits on the transport/grid timeline. Playback applies the current hosted
+latency once, aligning with the monitor-only click/count-in and pre-existing
+native loops without double delay. Samples before the capture origin and beyond
+the hard take cut are zero (no tail extension). Native zero-latency capture and
+overdub timing semantics are unchanged. This reconciliation records the decided
+scope and supersedes the D6 per-take offset-field requirement for this slice.

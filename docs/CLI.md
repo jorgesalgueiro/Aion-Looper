@@ -1413,9 +1413,28 @@ one duplicate placement without recreating the plugin or losing its
 internal/opaque state, while keeping the library entry. Loading is atomic: a
 failed create/prepare/state load leaves the previous chain identity, opaque
 state, bypass, instances and PCM untouched. `status` reports `empty`, `ready`,
-`failed`, `missing` or `unavailable` honestly; `latencySamples` is the plugin's
-reported latency, not a compensation claim (aligned dry/wet PDC remains future
-work). Missing plugins on host/project restore retain identity, opaque state and
+`failed`, `missing` or `unavailable` honestly; `latencySamples` is the prepared
+plugin-reported latency and `latencyCompensated` states whether the placement is
+available, ready and included in the bounded InputId 0 D6 alignment (missing,
+failed or unavailable placements report false instead of claiming compensation).
+The prepared InputId 0 hosted instrument/effect-chain latency is applied only
+there: DRY gets the hosted-effect-chain delay, WET keeps the plugins' own
+prepared delay, and zero-latency native buses/stems plus the monitor-only
+click/count-in shift by the total hosted input latency so DRY/WET, performed
+master, monitor and EXP INPUT/ALL stems share one timeline. Armed-loop capture
+removes that total latency once during off-audio finalization so the recorded
+clip sits on the transport/grid timeline and plays back aligned with click and
+native loops without double delay (hard-cut tail, no extension).
+Values above the bounded 4096-sample limit are rejected/quarantined rather than
+adding unbounded latency; bypass preserves the reported latency on its dry path
+and a reported 0 keeps the native path unchanged. Delay storage is allocated at
+prepare/construction only; callbacks perform no allocation/free/I/O/locks. Save
+recapture holds the prior alignment while the instrument is detached and
+fail-closed silence leaks no stale delayed audio. WAV/stem schemas and
+HostedInstrumentState v1/MixerState v3 are unchanged; the current no-metadata
+decision is reconciled in `docs/INPUT_MIXER_ROUTER_DECISIONS.md` (runtime
+alignment and snapshot/CLI latency fields only; no per-file offset metadata;
+unavailable pre-roll/hard-cut tail is zero). Missing plugins on host/project restore retain identity, opaque state and
 bypass with visible `missing` status and transparent WET instead of substituting
 another effect. Legacy states without `HostedEffectState`/`HostedEffectChain`,
 and all existing MixerState versions, load unchanged; legacy `.afx` chains
@@ -1438,7 +1457,9 @@ python tools/aion.py plugins remove --key 1
 Snapshots expose `pluginLibrary.entries` with reference, name, format, type,
 status, error, stable key and active-effect flags; `hostedInstrument` remains
 the active InputId 0 instrument snapshot and `hostedEffect` exposes the insert
-identity, status, bypass, state byte count and reported `latencySamples`.
+identity, status, bypass, state byte count and reported `latencySamples` /
+`latencyCompensated`; `hostedEffectChain` and `hostedInstrument` also report
+their total `latencySamples` and honest `latencyCompensated` flag.
 `hosted-effect` shares the same generation/expiry-fenced insert owner:
 
 ```sh

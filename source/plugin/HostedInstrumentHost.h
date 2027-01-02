@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/HostedInstrument.h"
+#include "core/HostedLatency.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -100,6 +101,9 @@ public:
     };
     explicit HostedInstrumentHost(Mode hostMode=Mode::instrument) : mode(hostMode) {
         testFactory=nullptr;
+        // Bounded, construction-time off-audio storage used only to keep the
+        // bypassed dry path time-aligned with the plugin's reported latency.
+        if(mode==Mode::effect)bypassDryDelay.prepare(hostedInputMaxLatencySamples);
     }
     ~HostedInstrumentHost() override {
         if(mode==Mode::instrument){
@@ -327,6 +331,25 @@ public:
     int reportedLatencySamples() const noexcept {
         const auto* runtime=metadataRuntime();
         return runtime?std::max(0,runtime->latencySamples.load(std::memory_order_relaxed)):0;
+    }
+    // Audio-owner only: adopted active runtime latency, never pending metadata.
+    // Failed/unavailable runtimes contribute zero so stale latency is not used.
+    int adoptedLatencySamples() const noexcept {
+        const auto* runtime=active.load(std::memory_order_acquire);
+        if(!runtime||runtime->failed.load(std::memory_order_relaxed))return 0;
+        return std::clamp(runtime->latencySamples.load(std::memory_order_relaxed),
+            0,hostedInputMaxLatencySamples);
+    }
+    int activeLatencySamples() const noexcept override {
+        return mode==Mode::instrument?adoptedLatencySamples():0;
+    }
+    int effectLatencySamples() const noexcept {
+        return mode==Mode::effect?adoptedLatencySamples():0;
+    }
+    bool latencyHoldForStateCapture() const noexcept override {
+        if(mode!=Mode::instrument)return false;
+        return stateCaptureRequestSerial.load(std::memory_order_seq_cst)!=0
+            ||audioCaptureMailbox.load(std::memory_order_acquire)!=nullptr;
     }
     // Defined in Processor.cpp where the pinned headless JUCE VST3/LV2 format
     // implementations are compiled with the hosting flags enabled.
@@ -777,6 +800,12 @@ public:
             instance->reset();
         }catch(const std::exception& exception){error=exception.what();return {};}
         catch(...){error=effect?"Hosted effect prepare failed":"Hosted instrument prepare failed";return {};}
+        int reportedLatency=0;
+        try{reportedLatency=std::max(0,instance->getLatencySamples());}catch(...){reportedLatency=0;}
+        if(reportedLatency>hostedInputMaxLatencySamples){
+            error=effect?"Hosted effect latency exceeds the supported bound":"Hosted instrument latency exceeds the supported bound";
+            return {};
+        }
         if(capturedState){
             try{
                 juce::MemoryBlock block;
@@ -795,7 +824,7 @@ public:
         runtime->identity=canonical;
         runtime->sampleRate=rate;
         runtime->capacity=HostedRuntime::blockCapacity;
-        try{runtime->latencySamples.store(std::max(0,runtime->instance->getLatencySamples()),std::memory_order_relaxed);}catch(...){runtime->latencySamples.store(0,std::memory_order_relaxed);}
+        runtime->latencySamples.store(reportedLatency,std::memory_order_relaxed);
         return runtime;
     }
     // Called only at the stopped prepare boundary.
@@ -811,6 +840,7 @@ public:
         const bool effect=mode==Mode::effect;
         const double rate=std::isfinite(sampleRate)&&sampleRate>0.0?sampleRate:48000.0;
         preparedRate=rate;
+        bypassDryDelay.resetHistory();
         bypassRampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
         bypassMix=bypassTarget.load(std::memory_order_acquire)?0.0f:1.0f;
         HostedRuntime* pendingRuntime=pending.exchange(nullptr,std::memory_order_acq_rel);
@@ -963,8 +993,21 @@ public:
         if(mode!=Mode::effect||!left||!right||frames<=0||frames>HostedRuntime::blockCapacity)return false;
         HostedRuntime* runtime=active.load(std::memory_order_acquire);
         if(!runtime||runtime->failed.load(std::memory_order_relaxed))return false;
+        const auto latency=static_cast<std::uint32_t>(std::clamp(
+            runtime->latencySamples.load(std::memory_order_relaxed),0,hostedInputMaxLatencySamples));
         const bool bypass=bypassTarget.load(std::memory_order_acquire);
-        if(bypass&&bypassMix<=0.0f)return false;
+        if(bypass&&bypassMix<=0.0f){
+            // Fully bypassed: preserve the placement's reported latency on the
+            // dry path so PDC stays constant and un-bypass crossfades stay
+            // phase-aligned instead of stepping the whole timeline.
+            for(int i=0;i<frames;++i){
+                const auto delayed=bypassDryDelay.tick(left[i],right[i],latency);
+                left[i]=delayed.left;right[i]=delayed.right;
+                if(!std::isfinite(left[i]))left[i]=0.0f;
+                if(!std::isfinite(right[i]))right[i]=0.0f;
+            }
+            return true;
+        }
         for(int i=0;i<frames;++i){
             effectDryLeft[static_cast<std::size_t>(i)]=left[i];
             effectDryRight[static_cast<std::size_t>(i)]=right[i];
@@ -977,8 +1020,12 @@ public:
             runtime->instance->processBlock(buffer,midi);
             if(!bypass&&bypassMix>=1.0f){
                 for(int i=0;i<frames;++i){
-                    if(!std::isfinite(left[i]))left[i]=effectDryLeft[static_cast<std::size_t>(i)];
-                    if(!std::isfinite(right[i]))right[i]=effectDryRight[static_cast<std::size_t>(i)];
+                    const auto dryLeft=effectDryLeft[static_cast<std::size_t>(i)];
+                    const auto dryRight=effectDryRight[static_cast<std::size_t>(i)];
+                    // Keep bypass pre-roll fresh even while fully wet.
+                    (void)bypassDryDelay.tick(dryLeft,dryRight,latency);
+                    if(!std::isfinite(left[i]))left[i]=dryLeft;
+                    if(!std::isfinite(right[i]))right[i]=dryRight;
                 }
                 return true;
             }
@@ -988,10 +1035,11 @@ public:
                 else bypassMix=std::min(1.0f,bypassMix+step);
                 const float dryLeft=effectDryLeft[static_cast<std::size_t>(i)];
                 const float dryRight=effectDryRight[static_cast<std::size_t>(i)];
+                const auto delayed=bypassDryDelay.tick(dryLeft,dryRight,latency);
                 const float wetLeft=std::isfinite(left[i])?left[i]:dryLeft;
                 const float wetRight=std::isfinite(right[i])?right[i]:dryRight;
-                left[i]=dryLeft+(wetLeft-dryLeft)*bypassMix;
-                right[i]=dryRight+(wetRight-dryRight)*bypassMix;
+                left[i]=delayed.left+(wetLeft-delayed.left)*bypassMix;
+                right[i]=delayed.right+(wetRight-delayed.right)*bypassMix;
             }
             return true;
         }catch(...){
@@ -1472,7 +1520,12 @@ private:
             runtime.instance->prepareToPlay(rate,HostedRuntime::blockCapacity);
             runtime.instance->reset();
             runtime.sampleRate=rate;
-            runtime.latencySamples.store(std::max(0,runtime.instance->getLatencySamples()),std::memory_order_relaxed);
+            const auto latency=std::max(0,runtime.instance->getLatencySamples());
+            if(latency>hostedInputMaxLatencySamples){
+                runtime.failed.store(true,std::memory_order_release);
+                return false;
+            }
+            runtime.latencySamples.store(latency,std::memory_order_relaxed);
             return true;
         }catch(...){
             runtime.failed.store(true,std::memory_order_release);
@@ -1546,6 +1599,7 @@ private:
     std::atomic<std::uint64_t> bypassRevision{0};
     std::atomic<std::uint64_t> cancelledEpoch{0};
     float bypassMix=1.0f,bypassRampStep=1.0f/960.0f;
+    StereoDelayRing bypassDryDelay;
     std::array<float,HostedRuntime::blockCapacity> effectDryLeft{},effectDryRight{};
     std::atomic<HostedRuntime*> pending{nullptr};
     std::atomic<HostedRuntime*> staged{nullptr};
@@ -1675,6 +1729,9 @@ public:
     bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept override {
         if(slot>=slots.size())return false;
         return slots[slot]->render(left,right,frames);
+    }
+    int slotLatencySamples(std::uint32_t slot) const noexcept override {
+        return slot<slots.size()?slots[slot]->effectLatencySamples():0;
     }
     bool render(float* left,float* right,int frames) noexcept override {return renderSlot(0,left,right,frames);}
     void endBlock() noexcept override {for(auto& slot:slots)slot->endBlock();}

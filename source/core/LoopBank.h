@@ -275,7 +275,8 @@ public:
     Stereo tick(Stereo input, bool nonRealtime = false,
                 float* stemDryLeft = nullptr, float* stemDryRight = nullptr,
                 float* stemWetLeft = nullptr, float* stemWetRight = nullptr,
-                LoopTrackMask stemMask = 0) noexcept;
+                LoopTrackMask stemMask = 0,
+                std::uint32_t captureLatencyFrames = 0) noexcept;
     // Offline render owner only: never call on a live audio callback.
     void completeOfflineEdits() noexcept;
     static constexpr unsigned waveformWidth=720;
@@ -691,6 +692,12 @@ private:
         // Bumped only when the audible/recorded take is replaced or cleared.
         std::uint64_t afxEpoch = 0;
         std::uint32_t captureLength = 0, captureOffset = 0;
+        // Hosted input/effect latency observed when this capture began. The
+        // worker shifts the captured take left by this many frames so the
+        // stored clip sits on the transport/grid timeline; callbacks never
+        // allocate, and native zero-latency paths keep offset zero.
+        std::uint32_t captureLatencyOffset = 0;
+        bool captureLatencyInitialized = false;
         bool finalPlay = false, playWhileFinalizing = false;
         bool queuedStoredEdit = false; // NORM/MERGE/stopping MULT preserve owned deadlines while the worker runs.
         bool multiplyQueued = false; // Pre-birth doubling preserves the original PLAY receipt/grid until commit.
@@ -745,7 +752,7 @@ private:
         Clip* base = nullptr;
         double feedback = 0.8;
         SyncMode recordMode=SyncMode::off;
-        std::uint32_t outputFrames=0;
+        std::uint32_t outputFrames=0, captureLatency=0;
         bool edit = false, normalize = false, multiply = false, doubling = false;
         SourceMetadata multiplyMetadata{}; // Audio-owned command snapshot, immutable while the worker runs.
         bool merge = false, mergeNotify = false, sourceDynamic = false;

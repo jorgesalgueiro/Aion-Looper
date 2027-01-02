@@ -46,7 +46,7 @@ namespace hosted_fixture {
 struct ToneState { float left=0.25f,right=-0.125f; };
 std::atomic<int> toneCreated{0},toneDestroyed{0},toneLive{0},toneMaxLive{0};
 std::atomic<bool> toneFailProcess{false};
-std::atomic<int> toneNoteOns{0},toneResets{0};
+std::atomic<int> toneNoteOns{0},toneResets{0},toneLatency{0};
 std::atomic<int> toneCaptureMode{0}; // 0 normal, 1 throw, 2 empty, 3 oversized
 std::atomic<bool> toneCaptureBlock{false};
 std::atomic<const void*> toneCaptureBlockInstance{nullptr};
@@ -57,7 +57,7 @@ std::atomic<int> toneCaptureCalls{0};
 std::atomic<int> toneCaptureOverlap{0};
 void resetToneCounters(){
     toneCreated=0;toneDestroyed=0;toneLive=0;toneMaxLive=0;
-    toneFailProcess=false;toneNoteOns=0;toneResets=0;
+    toneFailProcess=false;toneNoteOns=0;toneResets=0;toneLatency=0;
     toneCaptureMode=0;toneCaptureBlock=false;toneCaptureBlockInstance=nullptr;
     toneCaptureActive=false;toneCaptureEntered=false;toneProcessActive=false;
     toneCaptureCalls=0;toneCaptureOverlap=0;
@@ -74,9 +74,21 @@ public:
     }
     ~HostedTonePlugin() override {++toneDestroyed;--toneLive;}
     const juce::String getName() const override {return "Aion Test Tone";}
-    void prepareToPlay(double,int) override {}
+    void prepareToPlay(double,int) override {
+        pluginLatency=std::clamp(toneLatency.load(std::memory_order_relaxed),0,
+            aion::hostedInputMaxLatencySamples);
+        setLatencySamples(pluginLatency);
+        delayLeft.assign(static_cast<std::size_t>(pluginLatency),0.0f);
+        delayRight.assign(static_cast<std::size_t>(pluginLatency),0.0f);
+        delayPosition=0;
+    }
     void releaseResources() override {}
-    void reset() override {++toneResets;}
+    void reset() override {
+        ++toneResets;
+        std::fill(delayLeft.begin(),delayLeft.end(),0.0f);
+        std::fill(delayRight.begin(),delayRight.end(),0.0f);
+        delayPosition=0;
+    }
     void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer& midi) override {
         toneProcessActive.store(true,std::memory_order_release);
         struct ActiveGuard {
@@ -88,10 +100,23 @@ public:
             if(metadata.numBytes>=1&&metadata.data[0]==0x90&&metadata.numBytes>=3&&metadata.data[2]>0)
                 ++toneNoteOns;
         const int channels=buffer.getNumChannels(),frames=buffer.getNumSamples();
-        for(int c=0;c<channels;++c){
-            auto* data=buffer.getWritePointer(c);
-            const float value=c==0?state.left:(c==1?state.right:0.0f);
-            for(int i=0;i<frames;++i)data[i]=value;
+        if(pluginLatency<=0){
+            for(int c=0;c<channels;++c){
+                auto* data=buffer.getWritePointer(c);
+                const float value=c==0?state.left:(c==1?state.right:0.0f);
+                for(int i=0;i<frames;++i)data[i]=value;
+            }
+            return;
+        }
+        for(int i=0;i<frames;++i){
+            const auto position=static_cast<std::size_t>(delayPosition);
+            for(int c=0;c<channels;++c){
+                auto* data=buffer.getWritePointer(c);
+                const float value=c==0?state.left:(c==1?state.right:0.0f);
+                float& slot=(c==0?delayLeft:delayRight)[position];
+                data[i]=slot;slot=value;
+            }
+            if(++delayPosition>=pluginLatency)delayPosition=0;
         }
     }
     bool acceptsMidi() const override {return true;}
@@ -150,6 +175,8 @@ public:
     bool hasEditor() const override {return false;}
     static const aion::HostedPluginIdentity identity;
     ToneState state{};
+    int pluginLatency=0,delayPosition=0;
+    std::vector<float> delayLeft,delayRight;
 };
 const aion::HostedPluginIdentity HostedTonePlugin::identity{
     "VST3","synthetic:aion-tone.vst3","Aion Test Tone","Aion Test","1.0",0x41494f4e};
@@ -163,9 +190,12 @@ struct GainState { float left=0.5f,right=0.5f; };
 std::atomic<int> gainCreated{0},gainDestroyed{0},gainLive{0},gainMaxLive{0};
 std::atomic<bool> gainFailProcess{false};
 std::atomic<int> gainLatency{32},gainResets{0};
+std::atomic<int> delayEffectLatency{17};
+std::atomic<int> delayEffectCreated{0},delayEffectDestroyed{0},delayEffectLive{0};
 void resetGainCounters(){
     gainCreated=0;gainDestroyed=0;gainLive=0;gainMaxLive=0;
     gainFailProcess=false;gainLatency=32;gainResets=0;
+    delayEffectLatency=17;delayEffectCreated=0;delayEffectDestroyed=0;delayEffectLive=0;
 }
 class HostedGainEffectPlugin final : public juce::AudioPluginInstance {
 public:
@@ -231,6 +261,94 @@ public:
 };
 const aion::HostedPluginIdentity HostedGainEffectPlugin::identity{
     "VST3","synthetic:aion-gain-effect.vst3","Aion Test Gain Effect","Aion Test","1.0",0x41494f47};
+// Latency-reporting effect that actually delays its stereo output by the
+// prepared reported latency and applies opaque stereo gain state.
+class HostedDelayEffectPlugin final : public juce::AudioPluginInstance {
+public:
+    HostedDelayEffectPlugin()
+        : juce::AudioPluginInstance(juce::AudioProcessor::BusesProperties()
+              .withInput("Input",juce::AudioChannelSet::stereo(),true)
+              .withOutput("Output",juce::AudioChannelSet::stereo(),true)){
+        ++delayEffectCreated;++delayEffectLive;
+    }
+    ~HostedDelayEffectPlugin() override {++delayEffectDestroyed;--delayEffectLive;}
+    const juce::String getName() const override {return "Aion Test Delay Effect";}
+    void prepareToPlay(double,int) override {
+        pluginLatency=std::max(0,delayEffectLatency.load(std::memory_order_relaxed));
+        setLatencySamples(pluginLatency);
+        ringLeft.assign(static_cast<std::size_t>(pluginLatency),0.0f);
+        ringRight.assign(static_cast<std::size_t>(pluginLatency),0.0f);
+        ringPosition=0;
+    }
+    void releaseResources() override {}
+    void reset() override {
+        std::fill(ringLeft.begin(),ringLeft.end(),0.0f);
+        std::fill(ringRight.begin(),ringRight.end(),0.0f);
+        ringPosition=0;
+    }
+    void processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer&) override {
+        const int channels=buffer.getNumChannels(),frames=buffer.getNumSamples();
+        for(int i=0;i<frames;++i){
+            if(pluginLatency<=0){
+                for(int c=0;c<channels;++c){
+                    const float gain=c==0?state.left:state.right;
+                    buffer.getWritePointer(c)[i]*=gain;
+                }
+                continue;
+            }
+            const auto position=static_cast<std::size_t>(ringPosition);
+            for(int c=0;c<channels;++c){
+                auto* data=buffer.getWritePointer(c);
+                const float gain=c==0?state.left:state.right;
+                const float input=data[i]*gain;
+                float& slot=(c==0?ringLeft:ringRight)[position];
+                const float output=slot;
+                slot=input;
+                data[i]=output;
+            }
+            if(++ringPosition>=pluginLatency)ringPosition=0;
+        }
+    }
+    bool acceptsMidi() const override {return false;}
+    bool producesMidi() const override {return false;}
+    double getTailLengthSeconds() const override {return 0.0;}
+    int getNumPrograms() override {return 1;}
+    int getCurrentProgram() override {return 0;}
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override {return {};}
+    void changeProgramName(int,const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock& dest) override {
+        dest.replaceAll(&state,sizeof(state));
+    }
+    void setStateInformation(const void* data,int size) override {
+        if(size==0){state=GainState{1.0f,1.0f};return;}
+        if(size!=static_cast<int>(sizeof(GainState)))
+            throw std::runtime_error("invalid hosted delay gain state size");
+        GainState next{};
+        std::memcpy(&next,data,sizeof(next));
+        if(!std::isfinite(next.left)||!std::isfinite(next.right)
+            ||std::abs(next.left)>4.0f||std::abs(next.right)>4.0f)
+            throw std::runtime_error("invalid hosted delay gain state value");
+        state=next;
+    }
+    void fillInPluginDescription(juce::PluginDescription& description) const override {
+        description.name="Aion Test Delay Effect";
+        description.pluginFormatName="VST3";
+        description.fileOrIdentifier=identity.identifier.c_str();
+        description.manufacturerName="Aion Test";
+        description.version="1.0";
+        description.uniqueId=identity.uniqueId;
+        description.isInstrument=false;
+    }
+    juce::AudioProcessorEditor* createEditor() override {return nullptr;}
+    bool hasEditor() const override {return false;}
+    static const aion::HostedPluginIdentity identity;
+    GainState state{1.0f,1.0f};
+    int pluginLatency=0,ringPosition=0;
+    std::vector<float> ringLeft,ringRight;
+};
+const aion::HostedPluginIdentity HostedDelayEffectPlugin::identity{
+    "VST3","synthetic:aion-delay-effect.vst3","Aion Test Delay Effect","Aion Test","1.0",0x41494c44};
 const aion::HostedPluginIdentity HostedBadEffectIdentity{
     "VST3","synthetic:aion-bad-effect.vst3","Aion Test Bad Effect","Aion Test","1.0",0x42414446};
 std::string gainBytes(float left,float right){
@@ -249,11 +367,13 @@ void installGainFactory(AionProcessor& processor){
             ->std::unique_ptr<juce::AudioPluginInstance>{
             if(aion::sameHostedPluginIdentity(identity,HostedGainEffectPlugin::identity))
                 return std::make_unique<HostedGainEffectPlugin>();
+            if(aion::sameHostedPluginIdentity(identity,HostedDelayEffectPlugin::identity))
+                return std::make_unique<HostedDelayEffectPlugin>();
             if(aion::sameHostedPluginIdentity(identity,HostedBadEffectIdentity)){
                 error="simulated hosted effect load failure";return {};
             }
             error="Hosted effect unavailable";return {};
-        },{HostedGainEffectPlugin::identity,HostedBadEffectIdentity});
+        },{HostedGainEffectPlugin::identity,HostedDelayEffectPlugin::identity,HostedBadEffectIdentity});
 }
 juce::String toneBase64(float left,float right){
     const auto text=toneBytes(left,right);
@@ -1803,6 +1923,403 @@ int hostedEffectChainProcessorTests(int block){
     std::cout<<"PASS: InputId 0 ordered multi-placement hosted chain, durable IDs, presets, missing retention and project restore at "<<block<<'\n';
     return 0;
 }
+namespace hosted_fixture {
+struct HostedImpulseTake {
+    std::vector<float> monitorLeft,monitorRight,takeLeft,takeRight,dryLeft,dryRight,wetLeft,wetRight;
+};
+HostedImpulseTake runHostedImpulseMaster(MixerFixture& f,int frames,const std::vector<float>& stimulusLeft,
+        const std::vector<float>& stimulusRight,const juce::File& path,double sampleRate=48000.0){
+    hostedCheck(stimulusLeft.size()==static_cast<std::size_t>(frames)
+        &&stimulusRight.size()==static_cast<std::size_t>(frames),"hosted impulse stimulus sized");
+    auto stateOf=[&](const juce::var& value){return value.getProperty("masterRecordState",{}).toString();};
+    auto waitState=[&](const char* wanted,const char* why){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            f.p->processBlock(f.flush,f.midi);f.midi.clear();
+            observed=f.snapshot();
+            if(stateOf(observed)==wanted)return observed;
+            if(stateOf(observed)=="failed"&&juce::String(wanted)!="failed")
+                hostedCheck(false,(juce::String(why)+": ").toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        hostedCheck(false,why);return observed;
+    };
+    auto reply=f.call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",path.getFullPathName());
+        object.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),
+        reply.getProperty("error",{}).toString().toRawUTF8());
+    waitState("recording","hosted impulse take recording");
+    HostedImpulseTake out;
+    out.monitorLeft.reserve(static_cast<std::size_t>(frames));
+    out.monitorRight.reserve(static_cast<std::size_t>(frames));
+    for(int offset=0;offset<frames;offset+=f.block){
+        for(int i=0;i<f.block;++i){
+            f.audio.setSample(0,i,stimulusLeft[static_cast<std::size_t>(offset+i)]);
+            f.audio.setSample(1,i,stimulusRight[static_cast<std::size_t>(offset+i)]);
+        }
+        f.p->processBlock(f.audio,f.midi);f.midi.clear();
+        for(int i=0;i<f.block;++i){
+            out.monitorLeft.push_back(f.audio.getSample(0,i));
+            out.monitorRight.push_back(f.audio.getSample(1,i));
+        }
+    }
+    reply=f.call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","stop");
+    });
+    hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),"hosted impulse take stop");
+    f.p->processBlock(f.flush,f.midi);f.midi.clear();
+    waitState("saved","hosted impulse take saved");
+    aion::WavData master,dry,wet;
+    auto decode=[&](const juce::File& file,aion::WavData& data){
+        const auto bytes=readMasterFile(file);
+        hostedCheck(aion::decodeWavProjectFloat32(
+            std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            sampleRate,static_cast<std::uint32_t>(frames),data)==aion::WavDecodeStatus::ok,
+            "hosted impulse WAV decode");
+    };
+    decode(path,master);
+    const auto base=path.getParentDirectory();
+    decode(base.getChildFile(path.getFileNameWithoutExtension()+".input0-dry.wav"),dry);
+    decode(base.getChildFile(path.getFileNameWithoutExtension()+".input0-wet.wav"),wet);
+    hostedCheck(master.left.size()==static_cast<std::size_t>(frames)
+        &&static_cast<int>(master.right.size())==frames
+        &&static_cast<int>(dry.left.size())==frames
+        &&static_cast<int>(wet.left.size())==frames,"hosted impulse take exact frames");
+    out.takeLeft=std::move(master.left);out.takeRight=std::move(master.right);
+    out.dryLeft=std::move(dry.left);out.dryRight=std::move(dry.right);
+    out.wetLeft=std::move(wet.left);out.wetRight=std::move(wet.right);
+    return out;
+}
+void hostedCheckImpulseTake(const HostedImpulseTake& run,int frames,int impulseLeft,int impulseRight,
+        float dryL,float dryR,float wetL,float wetR,float masterL,float masterR,const char* why){
+    hostedCheck(static_cast<int>(run.takeLeft.size())==frames
+        &&static_cast<int>(run.monitorLeft.size())==frames,why);
+    for(int i=0;i<frames;++i){
+        const auto index=static_cast<std::size_t>(i);
+        const float expectedDryL=i==impulseLeft?dryL:0.0f;
+        const float expectedDryR=i==impulseRight?dryR:0.0f;
+        const float expectedWetL=i==impulseLeft?wetL:0.0f;
+        const float expectedWetR=i==impulseRight?wetR:0.0f;
+        const float expectedMasterL=i==impulseLeft?masterL:0.0f;
+        const float expectedMasterR=i==impulseRight?masterR:0.0f;
+        hostedCheck(std::abs(run.dryLeft[index]-expectedDryL)<1e-6f
+            &&std::abs(run.dryRight[index]-expectedDryR)<1e-6f
+            &&std::abs(run.wetLeft[index]-expectedWetL)<1e-6f
+            &&std::abs(run.wetRight[index]-expectedWetR)<1e-6f
+            &&std::abs(run.takeLeft[index]-expectedMasterL)<1e-6f
+            &&std::abs(run.takeRight[index]-expectedMasterR)<1e-6f
+            &&std::abs(run.monitorLeft[index]-expectedMasterL)<1e-6f
+            &&std::abs(run.monitorRight[index]-expectedMasterR)<1e-6f,
+            why);
+    }
+}
+} // namespace hosted_fixture
+
+int hostedD6LatencyProcessorTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted D6 latency block 64/128");
+    resetGainCounters();resetToneCounters();
+    auto setStrip=[&](MixerFixture& target){
+        target.setParameter("masterGain",1.0);
+        target.setParameter("inputMonitor",1.0);
+        target.setParameter("syncMode",0.0);
+        target.setParameter("autoPlayAfterRecord",0.0);
+        const auto reply=target.mixerSet([](juce::DynamicObject& o){
+            o.setProperty("trim",0.5);o.setProperty("fader",0.5);o.setProperty("pan",5.0);
+            o.setProperty("mute",false);o.setProperty("solo",false);
+        });
+        hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),"hosted D6 strip settings");
+    };
+    auto hostedEffectAction=[&](MixerFixture& target,const char* action,
+            const std::function<void(juce::DynamicObject&)>& build)->juce::var{
+        return target.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","hostedEffect");o.setProperty("action",action);
+            o.setProperty("generation",static_cast<int>(target.snapshot().getProperty("generation",{})));
+            o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            if(build)build(o);
+        });
+    };
+    auto loadDelay=[&](MixerFixture& target){
+        return hostedEffectAction(target,"load",[](juce::DynamicObject& o){
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedDelayEffectPlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedDelayEffectPlugin::identity.uniqueId));
+        });
+    };
+    auto setDelayState=[&](MixerFixture& target,float left,float right){
+        return hostedEffectAction(target,"setState",[&](juce::DynamicObject& o){
+            o.setProperty("state",gainBase64(left,right));
+        });
+    };
+    const int frames=256,impulse=37;
+    std::vector<float> stimulusLeft(static_cast<std::size_t>(frames),0.0f);
+    std::vector<float> stimulusRight(static_cast<std::size_t>(frames),0.0f);
+    stimulusLeft[static_cast<std::size_t>(impulse)]=0.8f;
+    stimulusRight[static_cast<std::size_t>(impulse)]=-0.4f;
+    const int latency=17;
+    // Unchanged zero-latency native path: no compensation delay anywhere.
+    {
+        MixerFixture f(block);
+        installGainFactory(*f.p);
+        setStrip(f);
+        f.pump(2048,0.0f,0.0f);
+        const auto path=f.historyRoot.getChildFile("d6-native.wav");
+        const auto run=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,path);
+        hostedCheckImpulseTake(run,frames,impulse,impulse,0.8f,-0.4f,0.4f,-0.2f,0.2f,-0.1f,
+            "unchanged zero-latency native master/monitor/DRY/WET alignment");
+    }
+    // Nonzero prepared plugin latency: DRY, WET, performed master, monitor and
+    // both EXP INPUT stems share the same L-shifted timeline.
+    {
+        MixerFixture f(block);
+        installGainFactory(*f.p);
+        setStrip(f);
+        const auto loaded=loadDelay(f);
+        hostedCheck(static_cast<bool>(loaded.getProperty("ok",{})),
+            loaded.getProperty("error",{}).toString().toRawUTF8());
+        const auto stateReply=setDelayState(f,0.5f,0.5f);
+        hostedCheck(static_cast<bool>(stateReply.getProperty("ok",{})),
+            stateReply.getProperty("error",{}).toString().toRawUTF8());
+        const auto snapshot=f.snapshot();
+        const auto effectState=snapshot.getProperty("hostedEffect",{});
+        const auto chainState=snapshot.getProperty("hostedEffectChain",{});
+        hostedCheck(static_cast<int>(effectState.getProperty("latencySamples",{}))==latency
+            &&static_cast<bool>(effectState.getProperty("latencyCompensated",{}))
+            &&static_cast<int>(chainState.getProperty("latencySamples",{}))==latency
+            &&static_cast<bool>(chainState.getProperty("latencyCompensated",{})),
+            "hosted effect snapshot exposes honest compensated latency");
+        const auto* chainPlacements=chainState.getProperty("placements",{}).getArray();
+        hostedCheck(chainPlacements&&chainPlacements->size()==1
+            &&static_cast<int>((*chainPlacements)[0].getProperty("latencySamples",{}))==latency
+            &&static_cast<bool>((*chainPlacements)[0].getProperty("latencyCompensated",{})),
+            "per-placement reported/compensated latency");
+        f.pump(2048,0.0f,0.0f);
+        const auto path=f.historyRoot.getChildFile("d6-hosted-effect.wav");
+        const auto run=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,path);
+        const int alignedImpulse=impulse+latency;
+        hostedCheckImpulseTake(run,frames,alignedImpulse,alignedImpulse,
+            0.8f,-0.4f,0.2f,-0.1f,0.1f,-0.05f,
+            "nonzero hosted effect latency aligns DRY/WET/master/monitor/stems");
+        // Armed-loop WET capture uses the same aligned tap timeline. Use a
+        // zero-mean pair away from the loop seam crossfade so the loop
+        // finalizer's DC removal/crossfade do not alter the stored impulses.
+        constexpr int loopFrames=512,loopImpulse=300,loopSecond=400;
+        std::vector<float> loopStimulusLeft(static_cast<std::size_t>(loopFrames),0.0f);
+        std::vector<float> loopStimulusRight(static_cast<std::size_t>(loopFrames),0.0f);
+        loopStimulusLeft[static_cast<std::size_t>(loopImpulse)]=0.8f;
+        loopStimulusRight[static_cast<std::size_t>(loopImpulse)]=-0.4f;
+        loopStimulusLeft[static_cast<std::size_t>(loopSecond)]=-0.8f;
+        loopStimulusRight[static_cast<std::size_t>(loopSecond)]=0.4f;
+        auto loopCommand=[&](const char* action){
+            const auto reply=f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","loop");o.setProperty("action",action);
+                o.setProperty("track",0);o.setProperty("value",0);
+                o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            });
+            hostedCheck(static_cast<bool>(reply.getProperty("ok",{})),
+                reply.getProperty("error",{}).toString().toRawUTF8());
+        };
+        auto recordImpulseLoop=[&](int track){
+            loopCommand("record");
+            for(int offset=0;offset<loopFrames;offset+=block){
+                for(int i=0;i<block;++i){
+                    f.audio.setSample(0,i,loopStimulusLeft[static_cast<std::size_t>(offset+i)]);
+                    f.audio.setSample(1,i,loopStimulusRight[static_cast<std::size_t>(offset+i)]);
+                }
+                f.p->processBlock(f.audio,f.midi);f.midi.clear();
+            }
+            loopCommand("finish");
+            juce::String loopState;
+            for(unsigned n=0;n<20000;++n){
+                f.pump(1,0.0f,0.0f);
+                const auto snap=f.snapshot();
+                auto* list=snap.getProperty("tracks",{}).getArray();
+                loopState=list&&list->size()
+                    ?list->getUnchecked(static_cast<int>(track)).getProperty("state",{}).toString():juce::String{};
+                if(loopState=="stopped"||loopState=="playing")break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            hostedCheck(loopState=="stopped"||loopState=="playing","hosted D6 loop capture commits");
+            hostedCheck(f.p->exportClipFloatForTest(static_cast<unsigned>(track)),"hosted D6 loop export admitted");
+            aion::WavExport exported;bool ready=false;
+            for(unsigned n=0;n<20000&&!ready;++n){
+                f.pump(1,0.0f,0.0f);
+                if(f.p->takeClipFloatForTest(static_cast<unsigned>(track),exported))ready=true;
+                else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            hostedCheck(ready&&exported.floatLeft.size()==static_cast<std::size_t>(loopFrames)
+                &&exported.floatRight.size()==static_cast<std::size_t>(loopFrames),
+                "hosted D6 loop export exact frames");
+            return exported;
+        };
+        const auto wetLoop=recordImpulseLoop(0);
+        // Capture removes the hosted chain latency once and stores the take on
+        // the transport/grid timeline; Engine's single playback delay then
+        // aligns it with the click and native loops (no double delay).
+        for(int i=0;i<loopFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const bool first=i==loopImpulse;
+            const bool second=i==loopSecond;
+            const float expectedL=first?0.2f:(second?-0.2f:0.0f);
+            const float expectedR=first?-0.1f:(second?0.1f:0.0f);
+            hostedCheck(std::abs(wetLoop.floatLeft[index]-expectedL)<1e-6f
+                &&std::abs(wetLoop.floatRight[index]-expectedR)<1e-6f,
+                "hosted D6 armed-loop WET capture placed on grid timeline");
+        }
+        // Bypass preserves the prepared latency on the dry path instead of
+        // stepping the timeline; unbypass and replacement latency stay aligned.
+        const auto bypassed=hostedEffectAction(f,"bypass",[](juce::DynamicObject& o){
+            o.setProperty("bypass",true);
+        });
+        hostedCheck(static_cast<bool>(bypassed.getProperty("ok",{})),
+            bypassed.getProperty("error",{}).toString().toRawUTF8());
+        f.pump(2048,0.0f,0.0f);
+        const auto bypassPath=f.historyRoot.getChildFile("d6-hosted-bypass.wav");
+        const auto bypassRun=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,bypassPath);
+        hostedCheckImpulseTake(bypassRun,frames,alignedImpulse,alignedImpulse,
+            0.8f,-0.4f,0.4f,-0.2f,0.2f,-0.1f,
+            "bypassed hosted placement keeps latency/DRY/WET/master aligned");
+        const auto unbypassed=hostedEffectAction(f,"bypass",[](juce::DynamicObject& o){
+            o.setProperty("bypass",false);
+        });
+        hostedCheck(static_cast<bool>(unbypassed.getProperty("ok",{})),
+            unbypassed.getProperty("error",{}).toString().toRawUTF8());
+        delayEffectLatency=11;
+        const auto replaced=setDelayState(f,0.5f,0.5f);
+        hostedCheck(static_cast<bool>(replaced.getProperty("ok",{}))
+            &&static_cast<int>(replaced.getProperty("hostedEffect",{})
+                .getProperty("latencySamples",{}))==11,
+            "immediate latency change reports new pending prepared latency");
+        f.pump(2048,0.0f,0.0f);
+        const auto changedPath=f.historyRoot.getChildFile("d6-hosted-changed.wav");
+        const auto changedRun=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,changedPath);
+        const int changedImpulse=impulse+11;
+        hostedCheckImpulseTake(changedRun,frames,changedImpulse,changedImpulse,
+            0.8f,-0.4f,0.2f,-0.1f,0.1f,-0.05f,
+            "rapid setState latency change reapplies alignment without stale delay");
+        const auto unloaded=hostedEffectAction(f,"unload",{});
+        hostedCheck(static_cast<bool>(unloaded.getProperty("ok",{}))
+            &&!static_cast<bool>(unloaded.getProperty("hostedEffect",{}).getProperty("selected",true))
+            &&static_cast<int>(unloaded.getProperty("hostedEffect",{}).getProperty("latencySamples",-1))==0,
+            "unload clears reported latency immediately");
+        f.pump(2048,0.0f,0.0f);
+        const auto unloadedPath=f.historyRoot.getChildFile("d6-hosted-unloaded.wav");
+        const auto unloadedRun=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,unloadedPath);
+        hostedCheckImpulseTake(unloadedRun,frames,impulse,impulse,0.8f,-0.4f,0.4f,-0.2f,0.2f,-0.1f,
+            "unloaded hosted effect restores unchanged native timing");
+        // Over-bound plugin latency is rejected atomically without leaking.
+        delayEffectLatency=aion::hostedInputMaxLatencySamples+1;
+        const int liveBefore=delayEffectLive.load();
+        const auto rejected=loadDelay(f);
+        hostedCheck(!static_cast<bool>(rejected.getProperty("ok",true))
+            &&rejected.getProperty("error",{}).toString().containsIgnoreCase("bound")
+            &&delayEffectLive.load()==liveBefore,
+            "over-bound hosted latency rejected atomically");
+        delayEffectLatency=17;
+    }
+    // Prepare/rate change re-prepares the runtime and its bounded delay storage.
+    {
+        MixerFixture f(block);
+        installGainFactory(*f.p);
+        setStrip(f);
+        delayEffectLatency=17;
+        const auto loaded=loadDelay(f);
+        hostedCheck(static_cast<bool>(loaded.getProperty("ok",{})),"rate-change hosted effect load");
+        hostedCheck(static_cast<bool>(setDelayState(f,0.5f,0.5f).getProperty("ok",{})),
+            "rate-change hosted effect state");
+        f.pump(2048,0.0f,0.0f);
+        delayEffectLatency=23;
+        f.p->setPlayConfigDetails(2,2,44100,block);
+        f.p->prepareToPlay(44100,block);
+        f.pump(2048,0.0f,0.0f);
+        const auto state=f.snapshot().getProperty("hostedEffect",{});
+        hostedCheck(static_cast<int>(state.getProperty("latencySamples",{}))==23
+            &&static_cast<bool>(state.getProperty("latencyCompensated",{})),
+            "prepare rate change reports re-prepared hosted latency");
+        const auto path=f.historyRoot.getChildFile("d6-hosted-rate.wav");
+        const auto run=runHostedImpulseMaster(f,frames,stimulusLeft,stimulusRight,path,44100.0);
+        hostedCheckImpulseTake(run,frames,impulse+23,impulse+23,
+            0.8f,-0.4f,0.2f,-0.1f,0.1f,-0.05f,
+            "prepare rate change reapplies bounded latency alignment");
+        delayEffectLatency=17;
+    }
+    // Hosted instrument prepared latency, state recapture and host restore.
+    {
+        MixerFixture f(block);
+        installFactory(*f.p);
+        setStrip(f);
+        toneLatency=17;
+        auto hostedAction=[&](MixerFixture& target,const char* action,
+                const std::function<void(juce::DynamicObject&)>& build)->juce::var{
+            return target.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","hostedInstrument");o.setProperty("action",action);
+                o.setProperty("generation",static_cast<int>(target.snapshot().getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                if(build)build(o);
+            });
+        };
+        const auto loaded=hostedAction(f,"load",[](juce::DynamicObject& o){
+            o.setProperty("format","VST3");
+            o.setProperty("identifier",juce::String(HostedTonePlugin::identity.identifier));
+            o.setProperty("uniqueId",static_cast<juce::int64>(HostedTonePlugin::identity.uniqueId));
+        });
+        hostedCheck(static_cast<bool>(loaded.getProperty("ok",{})),
+            loaded.getProperty("error",{}).toString().toRawUTF8());
+        const auto initial=f.snapshot().getProperty("hostedInstrument",{});
+        hostedCheck(static_cast<int>(initial.getProperty("latencySamples",{}))==17
+            &&static_cast<bool>(initial.getProperty("latencyCompensated",{})),
+            "hosted instrument snapshot exposes honest prepared latency");
+        f.pump(2048,0.0f,0.0f);
+        juce::MemoryBlock saved;
+        f.p->getStateInformation(saved);
+        const auto afterSave=f.snapshot().getProperty("hostedInstrument",{});
+        hostedCheck(static_cast<int>(afterSave.getProperty("latencySamples",{}))==17
+            &&static_cast<bool>(afterSave.getProperty("latencyCompensated",{}))
+            &&afterSave.getProperty("recaptureStatus",{}).toString()=="captured",
+            "save recapture retains honest prepared latency");
+        f.pump(2048,0.0f,0.0f);
+        hostedCheck(std::abs(f.audio.getSample(0,block-1)-rawLeft*0.25f)<1e-5f
+            &&std::abs(f.audio.getSample(1,block-1)-rawRight*0.25f)<1e-5f,
+            "hosted instrument latency path resumes identical PCM after recapture");
+        {
+            MixerFixture restored(block);
+            installFactory(*restored.p);
+            restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+            restored.pump(2048,0.0f,0.0f);
+            const auto state=restored.snapshot().getProperty("hostedInstrument",{});
+            hostedCheck(static_cast<int>(state.getProperty("latencySamples",{}))==17
+                &&static_cast<bool>(state.getProperty("latencyCompensated",{}))
+                &&std::abs(restored.audio.getSample(0,block-1)-rawLeft*0.25f)<1e-5f
+                &&std::abs(restored.audio.getSample(1,block-1)-rawRight*0.25f)<1e-5f,
+                "host restore preserves prepared instrument latency alignment");
+        }
+        toneLatency=5;
+        const auto changed=hostedAction(f,"setState",[&](juce::DynamicObject& o){
+            o.setProperty("state",toneBase64(0.4f,-0.2f));
+        });
+        hostedCheck(static_cast<bool>(changed.getProperty("ok",{}))
+            &&static_cast<int>(changed.getProperty("hostedInstrument",{})
+                .getProperty("latencySamples",{}))==5,
+            "hosted instrument rapid setState reports new prepared latency");
+        f.pump(2048,0.0f,0.0f);
+        const auto unloaded=hostedAction(f,"unload",{});
+        hostedCheck(static_cast<bool>(unloaded.getProperty("ok",{}))
+            &&static_cast<int>(unloaded.getProperty("hostedInstrument",{})
+                .getProperty("latencySamples",-1))==0
+            &&!static_cast<bool>(unloaded.getProperty("hostedInstrument",{})
+                .getProperty("latencyCompensated",true)),
+            "hosted instrument unload clears latency/compensation claim");
+        resetToneCounters();
+    }
+    std::cout<<"PASS: hosted InputId 0 D6 bounded latency compensation, stems, bypass, rapid latency changes and recapture at "<<block<<'\n';
+    return 0;
+}
 int hostedInstrumentProcessorTests(int block){
     using namespace hosted_fixture;
     hostedCheck(block==64||block==128,"hosted block size 64/128");
@@ -2769,11 +3286,553 @@ int hostedInstrumentProcessorTests(int block){
     }
     std::cout<<"PASS: hosted InputId 0 VST3/LV2 owner plumbing, stereo routing, stems, state, failure and project open at "<<block<<'\n';
     if(const auto result=hostedEffectProcessorTests(block))return result;
-    return hostedEffectChainProcessorTests(block);
+    if(const auto result=hostedEffectChainProcessorTests(block))return result;
+    return hostedD6LatencyProcessorTests(block);
 }
+namespace hosted_fixture {
+struct D6DelayEffectSource final : aion::HostedEffectSource {
+    int latency=0;
+    bool available=true;
+    std::vector<float> ringLeft,ringRight;
+    int ringPosition=0;
+    explicit D6DelayEffectSource(int frames):latency(frames),
+        ringLeft(static_cast<std::size_t>(std::max(0,frames)),0.0f),
+        ringRight(static_cast<std::size_t>(std::max(0,frames)),0.0f) {}
+    void beginBlock(std::uint64_t) noexcept override {}
+    bool hasActiveEffect() const noexcept override {return available;}
+    int slotLatencySamples(std::uint32_t slot) const noexcept override {
+        return available&&slot==0?latency:0;
+    }
+    bool renderSlot(std::uint32_t slot,float* left,float* right,int frames) noexcept override {
+        if(slot!=0||!available||!left||!right||frames<0)return false;
+        if(latency<=0)return true;
+        if(static_cast<int>(ringLeft.size())!=latency){
+            ringLeft.assign(static_cast<std::size_t>(latency),0.0f);
+            ringRight.assign(static_cast<std::size_t>(latency),0.0f);
+            ringPosition=0;
+        }
+        for(int i=0;i<frames;++i){
+            const auto position=static_cast<std::size_t>(ringPosition);
+            const float inLeft=left[i],inRight=right[i];
+            left[i]=ringLeft[position];right[i]=ringRight[position];
+            ringLeft[position]=inLeft;ringRight[position]=inRight;
+            if(++ringPosition>=latency)ringPosition=0;
+        }
+        return true;
+    }
+    bool render(float* left,float* right,int frames) noexcept override {
+        return renderSlot(0,left,right,frames);
+    }
+    void endBlock() noexcept override {}
+};
+struct D6ReportingInstrumentSource final : aion::HostedInstrumentSource {
+    int latency=0;
+    bool available=true;
+    float signal=0.0f;
+    explicit D6ReportingInstrumentSource(int frames):latency(frames){}
+    void beginBlock() noexcept override {}
+    int activeLatencySamples() const noexcept override {return available?latency:0;}
+    bool render(float* left,float* right,int frames,const aion::MidiEvent*,
+                std::size_t,std::uint32_t) noexcept override {
+        if(!available||!left||!right||frames<0)return false;
+        for(int i=0;i<frames;++i){left[i]=signal;right[i]=-signal;}
+        return true;
+    }
+    void endBlock() noexcept override {}
+};
+// Reports and causally applies an instrument latency, emitting a zero-mean
+// stereo impulse pair at performance frames first/second (plugin output is
+// latency frames later).
+struct D6ImpulseInstrumentSource final : aion::HostedInstrumentSource {
+    int latency=0;
+    int first=-1,second=-1;
+    float left=0.0f,right=0.0f;
+    std::uint64_t frame=0;
+    explicit D6ImpulseInstrumentSource(int frames):latency(frames){}
+    void beginBlock() noexcept override {}
+    int activeLatencySamples() const noexcept override {return latency;}
+    bool render(float* outLeft,float* outRight,int frames,const aion::MidiEvent*,
+                std::size_t,std::uint32_t) noexcept override {
+        if(!outLeft||!outRight||frames<0)return false;
+        const auto firstAt=static_cast<std::uint64_t>(std::max(0,first+latency));
+        const auto secondAt=static_cast<std::uint64_t>(std::max(0,second+latency));
+        for(int i=0;i<frames;++i,++frame){
+            outLeft[i]=0.0f;outRight[i]=0.0f;
+            if(first>=0&&frame==firstAt){outLeft[i]=left;outRight[i]=right;}
+            else if(second>=0&&frame==secondAt){outLeft[i]=-left;outRight[i]=-right;}
+        }
+        return true;
+    }
+    void endBlock() noexcept override {}
+};
+std::pair<std::vector<float>,std::vector<float>> runHostedD6Monitor(aion::Engine& engine,int block,int frames){
+    std::vector<float> left(static_cast<std::size_t>(block),0.0f),right(static_cast<std::size_t>(block),0.0f);
+    float* channels[2]{left.data(),right.data()};
+    std::vector<float> outLeft,outRight;
+    outLeft.reserve(static_cast<std::size_t>(frames));outRight.reserve(static_cast<std::size_t>(frames));
+    for(int offset=0;offset<frames;offset+=block){
+        std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);
+        engine.process(channels,2,block);
+        outLeft.insert(outLeft.end(),left.begin(),left.end());
+        outRight.insert(outRight.end(),right.begin(),right.end());
+    }
+    return {std::move(outLeft),std::move(outRight)};
+}
+void hostedD6CoreLatencyTests(int block){
+    using namespace hosted_fixture;
+    hostedCheck(block==64||block==128,"hosted D6 core latency block");
+    const int frames=384;
+    auto configureClock=[&](aion::Engine& engine){
+        engine.setTarget(1.0f);engine.setMonitoring(true);
+        engine.configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+        engine.setMetronome(true,0.5f);
+    };
+    auto referenceStorage=std::make_unique<aion::Engine>();
+    auto& reference=*referenceStorage;
+    reference.prepare(48000.0,8192);
+    configureClock(reference);
+    reference.configureMixer(aion::MixerSettings{});
+    const auto refMonitor=runHostedD6Monitor(reference,block,frames);
+    double referenceEnergy=0;
+    for(int i=0;i<frames;++i)
+        referenceEnergy+=std::abs(refMonitor.first[static_cast<std::size_t>(i)])
+            +std::abs(refMonitor.second[static_cast<std::size_t>(i)]);
+    hostedCheck(referenceEnergy>1e-4,"hosted D6 native click reference is audible");
+    auto compareShifted=[&](const aion::Engine& engine,const std::vector<float>& outLeft,
+            const std::vector<float>& outRight,int latency,const char* why){
+        hostedCheck(engine.appliedHostedInputLatencySamples()==latency
+            &&engine.appliedHostedEffectLatencySamples()==0&&!engine.appliedHostedLatencyQuarantined(),why);
+        for(int i=0;i<frames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const float expectedLeft=i>=latency?refMonitor.first[static_cast<std::size_t>(i-latency)]:0.0f;
+            const float expectedRight=i>=latency?refMonitor.second[static_cast<std::size_t>(i-latency)]:0.0f;
+            hostedCheck(std::abs(outLeft[index]-expectedLeft)<1e-6f
+                &&std::abs(outRight[index]-expectedRight)<1e-6f,why);
+        }
+    };
+    {
+        D6DelayEffectSource effect(17);
+        auto engineStorage=std::make_unique<aion::Engine>();
+        auto& engine=*engineStorage;
+        engine.setHostedEffectSource(&effect);
+        engine.prepare(48000.0,8192);
+        configureClock(engine);
+        aion::MixerSettings settings{};
+        settings.input.order.steps[0].hosted=true;settings.input.order.steps[0].hostSlot=0;
+        settings.input.order.size=1;
+        engine.configureMixer(settings);
+        const auto out=runHostedD6Monitor(engine,block,frames);
+        hostedCheck(engine.appliedHostedEffectLatencySamples()==17,
+            "hosted D6 effect chain latency applied");
+        hostedCheck(engine.appliedHostedInputLatencySamples()==17,
+            "hosted D6 total latency includes effect chain");
+        for(int i=0;i<frames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const float expectedLeft=i>=17?refMonitor.first[static_cast<std::size_t>(i-17)]:0.0f;
+            const float expectedRight=i>=17?refMonitor.second[static_cast<std::size_t>(i-17)]:0.0f;
+            hostedCheck(std::abs(out.first[index]-expectedLeft)<1e-6f
+                &&std::abs(out.second[index]-expectedRight)<1e-6f,
+                "hosted D6 native click is delayed with hosted effect chain latency");
+        }
+    }
+    {
+        D6ReportingInstrumentSource instrument(17);
+        auto engineStorage=std::make_unique<aion::Engine>();
+        auto& engine=*engineStorage;
+        engine.setHostedInstrumentSource(&instrument);
+        engine.prepare(48000.0,8192);
+        configureClock(engine);
+        aion::MixerSettings settings{};
+        settings.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        engine.configureMixer(settings);
+        const auto out=runHostedD6Monitor(engine,block,frames);
+        compareShifted(engine,out.first,out.second,17,
+            "hosted D6 native click aligns with hosted instrument prepared latency");
+    }
+    {
+        D6ReportingInstrumentSource instrument(0);
+        auto engineStorage=std::make_unique<aion::Engine>();
+        auto& engine=*engineStorage;
+        engine.setHostedInstrumentSource(&instrument);
+        engine.prepare(48000.0,8192);
+        configureClock(engine);
+        aion::MixerSettings settings{};
+        settings.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        engine.configureMixer(settings);
+        const auto out=runHostedD6Monitor(engine,block,frames);
+        compareShifted(engine,out.first,out.second,0,
+            "hosted D6 zero reported latency keeps native path unchanged");
+    }
+    // A failed hosted instrument fails closed to silence even with an active
+    // hosted effect chain: no stale DRY delay pre-roll or effect tail leaks.
+    {
+        D6ReportingInstrumentSource instrument(0);
+        instrument.signal=0.25f;
+        D6DelayEffectSource effect(17);
+        auto engineStorage=std::make_unique<aion::Engine>();
+        auto& engine=*engineStorage;
+        engine.setHostedInstrumentSource(&instrument);
+        engine.setHostedEffectSource(&effect);
+        engine.prepare(48000.0,4096);
+        engine.setTarget(1.0f);engine.setMonitoring(true);
+        engine.configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+        engine.setMetronome(false,0.0f);
+        aion::MixerSettings settings{};
+        settings.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        settings.input.order.steps[0].hosted=true;settings.input.order.steps[0].hostSlot=0;
+        settings.input.order.size=1;
+        engine.configureMixer(settings);
+        const auto healthy=runHostedD6Monitor(engine,block,block);
+        bool healthyEnergy=false;
+        for(float value:healthy.first)healthyEnergy|=std::abs(value)>1e-4f;
+        hostedCheck(healthyEnergy,"D6 hosted source/effect healthy signal reaches monitor");
+        instrument.available=false;
+        const auto failed=runHostedD6Monitor(engine,block,block);
+        for(int i=0;i<block;++i)
+            hostedCheck(std::abs(failed.first[static_cast<std::size_t>(i)])<1e-6f
+                &&std::abs(failed.second[static_cast<std::size_t>(i)])<1e-6f,
+                "failed hosted instrument fails closed without stale delayed history");
+        instrument.available=true;instrument.signal=0.0f;
+    }
+    {
+        D6DelayEffectSource effect(aion::hostedInputMaxLatencySamples+1);
+        auto engineStorage=std::make_unique<aion::Engine>();
+        auto& engine=*engineStorage;
+        engine.setHostedEffectSource(&effect);
+        engine.prepare(48000.0,4096);
+        configureClock(engine);
+        engine.setMetronome(false,0.0f);
+        aion::MixerSettings settings{};
+        settings.input.order.steps[0].hosted=true;settings.input.order.steps[0].hostSlot=0;
+        settings.input.order.size=1;
+        engine.configureMixer(settings);
+        const auto out=runHostedD6Monitor(engine,block,block);
+        hostedCheck(engine.appliedHostedLatencyQuarantined()
+            &&engine.appliedHostedInputLatencySamples()==0
+            &&engine.appliedHostedEffectLatencySamples()==0,
+            "over-bound hosted chain latency quarantines instead of unbounded delay");
+        for(int i=0;i<block;++i)
+            hostedCheck(std::abs(out.first[static_cast<std::size_t>(i)])<1e-6f,
+                "quarantined hosted input fails closed");
+    }
+    // Native loop playback/master and EXP ALL loop stems shift by the same
+    // total hosted latency while ordinary native-only runs stay unchanged.
+    {
+        struct LoopTake {
+            std::vector<float> masterL,masterR,dryL,dryR,wetL,wetR;
+        };
+        auto makeLoopEngine=[&](D6DelayEffectSource* effect){
+            auto engine=std::make_unique<aion::Engine>();
+            if(effect)engine->setHostedEffectSource(effect);
+            engine->prepare(48000.0,4096);
+            engine->setMonitoring(false);
+            engine->setTarget(1.0f);
+            engine->configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+            engine->setAutoPlay(false);
+            if(effect){
+                aion::MixerSettings settings{};
+                settings.input.order.steps[0].hosted=true;settings.input.order.steps[0].hostSlot=0;
+                settings.input.order.size=1;
+                hostedCheck(engine->configureMixer(settings),"D6 loop engine hosted chain config");
+            }
+            return engine;
+        };
+        constexpr int clipFrames=512,loopImpulse=300,takeFrames=512;
+        std::vector<float> clipLeft(static_cast<std::size_t>(clipFrames),0.0f);
+        std::vector<float> clipRight(static_cast<std::size_t>(clipFrames),0.0f);
+        clipLeft[static_cast<std::size_t>(loopImpulse)]=0.8f;
+        clipRight[static_cast<std::size_t>(loopImpulse)]=-0.4f;
+        auto runLoopTake=[&](aion::Engine& engine){
+            std::vector<float> oneLeft(1,0.0f),oneRight(1,0.0f);
+            float* oneChannels[2]{oneLeft.data(),oneRight.data()};
+            std::vector<float> warmLeft(static_cast<std::size_t>(block),0.0f);
+            std::vector<float> warmRight(static_cast<std::size_t>(block),0.0f);
+            float* warmChannels[2]{warmLeft.data(),warmRight.data()};
+            for(int n=0;n<2048;n+=block)engine.process(warmChannels,2,block);
+            aion::EngineView view{};
+            engine.process(oneChannels,2,1);
+            while(engine.popView(view)){}
+            hostedCheck(engine.enqueueLoad(0,view.tracks[0].clearEpoch,engine.generation(),
+                48000.0,2,std::vector<float>(clipLeft),std::vector<float>(clipRight),91),
+                "D6 native loop load admitted");
+            aion::LoopBank::LoadResult loadResult{};
+            for(unsigned n=0;n<20000&&loadResult.requestId!=91;++n){
+                engine.process(oneChannels,2,1);
+                if(engine.popLoadResult(loadResult)&&loadResult.requestId==91)break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            hostedCheck(loadResult.requestId==91&&loadResult.status==aion::LoopBank::LoadStatus::accepted,
+                "D6 native loop load accepted");
+            hostedCheck(engine.prepareMasterRecordLoopStems(aion::LoopTrackMask{1}),
+                "D6 native loop stem prepare");
+            const auto token=engine.generation()+1000u;
+            hostedCheck(engine.startMasterRecord(token,aion::LoopTrackMask{1}),
+                "D6 native loop master start");
+            hostedCheck(engine.enqueueLoop({aion::LoopAction::play,0,2,engine.generation(),0,0}),
+                "D6 native loop play admitted");
+            std::vector<float> l(static_cast<std::size_t>(block),0.0f),r(static_cast<std::size_t>(block),0.0f);
+            float* channels[2]{l.data(),r.data()};
+            for(int offset=0;offset<takeFrames;offset+=block){
+                std::fill(l.begin(),l.end(),0.0f);std::fill(r.begin(),r.end(),0.0f);
+                engine.process(channels,2,block);
+            }
+            hostedCheck(engine.stopMasterRecord(token),"D6 native loop master stop");
+            engine.process(nullptr,0,0);
+            LoopTake out;
+            for(auto* field:{&out.masterL,&out.masterR,&out.dryL,&out.dryR,&out.wetL,&out.wetR})
+                field->assign(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> dryL(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> dryR(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> wetL(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> wetR(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> loopDryL(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> loopDryR(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> loopWetL(static_cast<std::size_t>(takeFrames),0.0f);
+            std::vector<float> loopWetR(static_cast<std::size_t>(takeFrames),0.0f);
+            unsigned total=0;
+            while(engine.availableMasterRecord()!=0){
+                float* loopDryLeft[1]{loopDryL.data()+total};
+                float* loopDryRight[1]{loopDryR.data()+total};
+                float* loopWetLeft[1]{loopWetL.data()+total};
+                float* loopWetRight[1]{loopWetR.data()+total};
+                unsigned got=0;
+                hostedCheck(engine.drainMasterRecordWithAllStems(
+                    out.masterL.data()+total,out.masterR.data()+total,
+                    dryL.data()+total,dryR.data()+total,wetL.data()+total,wetR.data()+total,
+                    loopDryLeft,loopDryRight,loopWetLeft,loopWetRight,1,takeFrames-total,got),
+                    "D6 native loop master drain");
+                if(!got)break;
+                total+=got;
+            }
+            hostedCheck(total==static_cast<unsigned>(takeFrames),"D6 native loop take exact frames");
+            out.dryL=loopDryL;out.dryR=loopDryR;out.wetL=loopWetL;out.wetR=loopWetR;
+            return out;
+        };
+        auto nativeEngine=makeLoopEngine(nullptr);
+        const auto native=runLoopTake(*nativeEngine);
+        double energy=0;
+        for(int i=0;i<takeFrames;++i)
+            energy+=std::abs(native.masterL[static_cast<std::size_t>(i)])
+                +std::abs(native.wetL[static_cast<std::size_t>(i)]);
+        hostedCheck(energy>1e-3,"D6 native loop take carries signal");
+        D6DelayEffectSource effect(17);
+        auto hostedEngine=makeLoopEngine(&effect);
+        const auto shifted=runLoopTake(*hostedEngine);
+        hostedCheck(hostedEngine->appliedHostedInputLatencySamples()==17,
+            "D6 native loop take applies hosted total latency");
+        for(int i=0;i<takeFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto prev=static_cast<std::size_t>(i>=17?i-17:0);
+            const bool source= i>=17;
+            const bool ok=std::abs(shifted.masterL[index]-(source?native.masterL[prev]:0.0f))<1e-6f
+                &&std::abs(shifted.masterR[index]-(source?native.masterR[prev]:0.0f))<1e-6f
+                &&std::abs(shifted.dryL[index]-(source?native.dryL[prev]:0.0f))<1e-6f
+                &&std::abs(shifted.dryR[index]-(source?native.dryR[prev]:0.0f))<1e-6f
+                &&std::abs(shifted.wetL[index]-(source?native.wetL[prev]:0.0f))<1e-6f
+                &&std::abs(shifted.wetR[index]-(source?native.wetR[prev]:0.0f))<1e-6f;
+            hostedCheck(ok,"D6 native loop master and EXP ALL stems share hosted latency timeline");
+        }
+    }
+    // Reproduces the hosted-loop double-delay defect: record an impulse pair
+    // through the hosted instrument + effect chain, finalize the loop, then
+    // play it with the monitor click and an identical pre-existing native loop.
+    // The recorded clip must store the impulse on the grid timeline and play
+    // once delayed in exact alignment with click and native loop (at 64/128).
+    {
+        const int instrumentLatency=11,effectLatency=17,totalLatency=instrumentLatency+effectLatency;
+        constexpr int recordingFrames=512,impulseFrame=300,secondImpulseFrame=400;
+        hostedCheck(impulseFrame>240&&secondImpulseFrame<recordingFrames&&secondImpulseFrame+totalLatency<recordingFrames,
+            "D6 recorded impulse fixture bounds");
+        const float impulseLeft=0.8f,impulseRight=-0.4f;
+        D6ImpulseInstrumentSource recordInstrument(instrumentLatency);
+        recordInstrument.first=impulseFrame;recordInstrument.second=secondImpulseFrame;
+        recordInstrument.left=impulseLeft;recordInstrument.right=impulseRight;
+        D6DelayEffectSource recordEffect(effectLatency);
+        auto recorded=std::make_unique<aion::Engine>();
+        recorded->setHostedInstrumentSource(&recordInstrument);
+        recorded->setHostedEffectSource(&recordEffect);
+        recorded->prepare(48000.0,4096);
+        recorded->configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+        recorded->setMonitoring(false);recorded->setTarget(1.0f);recorded->setAutoPlay(false);
+        aion::MixerSettings hostedSettings{};
+        hostedSettings.input.sourceMode=aion::InputSourceMode::hostedInstrument;
+        hostedSettings.input.order.steps[0].hosted=true;hostedSettings.input.order.steps[0].hostSlot=0;
+        hostedSettings.input.order.size=1;
+        hostedCheck(recorded->configureMixer(hostedSettings),"D6 recorded hosted chain config");
+        const auto recordGeneration=recorded->generation();
+        hostedCheck(recorded->enqueueLoop({aion::LoopAction::record,0,1,recordGeneration,0,0}),
+            "D6 recorded hosted loop record admitted");
+        std::vector<float> zeroLeft(static_cast<std::size_t>(block),0.0f);
+        std::vector<float> zeroRight(static_cast<std::size_t>(block),0.0f);
+        float* zeroChannels[2]{zeroLeft.data(),zeroRight.data()};
+        for(int offset=0;offset<recordingFrames;offset+=block)
+            recorded->process(zeroChannels,2,block);
+        hostedCheck(recorded->enqueueLoop({aion::LoopAction::finish,0,2,recordGeneration,0,0}),
+            "D6 recorded hosted loop finish admitted");
+        recorded->process(zeroChannels,2,1);
+        aion::EngineView view{};
+        for(unsigned n=0;n<20000;++n){
+            while(recorded->popView(view)){}
+            const auto track=recorded->inspectAudioThread(0).track;
+            if(track.waveformId&&track.state!=aion::LoopState::finalizing
+                &&track.state!=aion::LoopState::recording)break;
+            recorded->process(nullptr,0,0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto recordedTrack=recorded->inspectAudioThread(0).track;
+        hostedCheck(recordedTrack.waveformId!=0&&recordedTrack.length==recordingFrames
+            &&recordedTrack.state!=aion::LoopState::finalizing,
+            "D6 recorded hosted loop finalized on grid timeline");
+        hostedCheck(recorded->enqueueExport({0,recordGeneration,recordedTrack.waveformId,true}),
+            "D6 recorded hosted loop export admitted");
+        recorded->process(nullptr,0,0);
+        aion::WavExport recordedExport;
+        for(unsigned n=0;n<20000;++n){
+            while(recorded->popView(view)){}
+            if(recorded->popExport(recordedExport))break;
+            recorded->process(nullptr,0,0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        hostedCheck(recordedExport.floatLeft.size()==recordingFrames
+            &&recordedExport.floatRight.size()==recordingFrames,
+            "D6 recorded hosted loop exact frame count");
+        std::vector<float> nativeLeft(static_cast<std::size_t>(recordingFrames),0.0f);
+        std::vector<float> nativeRight(static_cast<std::size_t>(recordingFrames),0.0f);
+        nativeLeft[impulseFrame]=impulseLeft;nativeRight[impulseFrame]=impulseRight;
+        nativeLeft[secondImpulseFrame]=-impulseLeft;nativeRight[secondImpulseFrame]=-impulseRight;
+        for(int i=0;i<recordingFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const bool first=i==impulseFrame;
+            const bool second=i==secondImpulseFrame;
+            const float expectedL=first?impulseLeft:(second?-impulseLeft:0.0f);
+            const float expectedR=first?impulseRight:(second?-impulseRight:0.0f);
+            hostedCheck(std::abs(recordedExport.floatLeft[index]-expectedL)<1e-6f
+                &&std::abs(recordedExport.floatRight[index]-expectedR)<1e-6f,
+                "D6 recorded hosted loop stored on transport/grid timeline without latency offset");
+        }
+        struct PlaybackResult {
+            std::vector<float> left,right;
+        };
+        // The same zero-mean stereo impulse pair is the pre-existing native
+        // loop; track 0 loads the actual recorded clip PCM for playback.
+        std::vector<float> nativeLeftClip(static_cast<std::size_t>(recordingFrames),0.0f);
+        std::vector<float> nativeRightClip(static_cast<std::size_t>(recordingFrames),0.0f);
+        nativeLeftClip[impulseFrame]=impulseLeft;nativeRightClip[impulseFrame]=impulseRight;
+        nativeLeftClip[secondImpulseFrame]=-impulseLeft;nativeRightClip[secondImpulseFrame]=-impulseRight;
+        auto loadPlayback=[&](int frames,bool withRecorded,bool withNative){
+            D6ImpulseInstrumentSource silentInstrument(instrumentLatency);
+            D6DelayEffectSource effect(effectLatency);
+            auto engine=std::make_unique<aion::Engine>();
+            engine->setHostedInstrumentSource(&silentInstrument);
+            engine->setHostedEffectSource(&effect);
+            engine->prepare(48000.0,4096);
+            engine->configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+            engine->setMonitoring(false);engine->setTarget(1.0f);engine->setAutoPlay(false);
+            engine->setMetronome(true,0.5f);
+            hostedCheck(engine->configureMixer(hostedSettings),"D6 playback hosted chain config");
+            const auto generation=engine->generation();
+            auto loadChannelPair=[&](std::uint32_t track,const std::vector<float>& leftClip,
+                    const std::vector<float>& rightClip){
+                aion::EngineView current{};
+                engine->process(nullptr,0,0);
+                aion::EngineView view{};
+                while(engine->popView(view))current=view;
+                hostedCheck(engine->enqueueLoad(track,current.tracks[track].clearEpoch,generation,
+                    48000.0,2,std::vector<float>(leftClip),std::vector<float>(rightClip),300u+track),
+                    "D6 playback stereo clip load admitted");
+                bool loaded=false;
+                for(unsigned n=0;n<20000&&!loaded;++n){
+                    while(engine->popView(current)){}
+                    engine->process(nullptr,0,0);
+                    aion::LoopBank::LoadResult result{};
+                    while(engine->popLoadResult(result))
+                        if(result.requestId==300u+track
+                            &&result.status==aion::LoopBank::LoadStatus::accepted)loaded=true;
+                    if(!loaded)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                hostedCheck(loaded,"D6 playback stereo clip load accepted");
+            };
+            if(withRecorded)loadChannelPair(0,recordedExport.floatLeft,recordedExport.floatRight);
+            if(withNative)loadChannelPair(1,nativeLeftClip,nativeRightClip);
+            for(std::uint32_t track=0;track<2;++track)
+                if((track==0&&withRecorded)||(track==1&&withNative))
+                    hostedCheck(engine->enqueueLoop({aion::LoopAction::play,track,400u+track,generation,0,0}),
+                        "D6 playback loop play admitted");
+            PlaybackResult result;
+            std::vector<float> left(static_cast<std::size_t>(block),0.0f);
+            std::vector<float> right(static_cast<std::size_t>(block),0.0f);
+            float* channels[2]{left.data(),right.data()};
+            result.left.reserve(static_cast<std::size_t>(frames));
+            result.right.reserve(static_cast<std::size_t>(frames));
+            for(int offset=0;offset<frames;offset+=block){
+                std::fill(left.begin(),left.end(),0.0f);
+                std::fill(right.begin(),right.end(),0.0f);
+                engine->process(channels,2,block);
+                result.left.insert(result.left.end(),left.begin(),left.end());
+                result.right.insert(result.right.end(),right.begin(),right.end());
+            }
+            return result;
+        };
+        const auto clickOnly=loadPlayback(recordingFrames,false,false);
+        const auto recordedPlusNative=loadPlayback(recordingFrames,true,true);
+        const auto nativeOnly=loadPlayback(recordingFrames,false,true);
+        // Native click reference (no hosted chain) shifted once by totalLatency.
+        std::vector<float> refLeft,refRight;
+        {
+            auto reference=std::make_unique<aion::Engine>();
+            reference->prepare(48000.0,4096);
+            reference->configureSync({aion::SyncMode::off,120,1,4,4,false,false});
+            reference->setMonitoring(false);reference->setTarget(1.0f);
+            reference->setMetronome(true,0.5f);
+            reference->configureMixer(aion::MixerSettings{});
+            std::vector<float> left(static_cast<std::size_t>(block),0.0f);
+            std::vector<float> right(static_cast<std::size_t>(block),0.0f);
+            float* channels[2]{left.data(),right.data()};
+            refLeft.reserve(static_cast<std::size_t>(recordingFrames));
+            refRight.reserve(static_cast<std::size_t>(recordingFrames));
+            for(int offset=0;offset<recordingFrames;offset+=block){
+                std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);
+                reference->process(channels,2,block);
+                refLeft.insert(refLeft.end(),left.begin(),left.end());
+                refRight.insert(refRight.end(),right.begin(),right.end());
+            }
+        }
+        for(int i=0;i<recordingFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const float expectedClickL=i>=totalLatency?refLeft[static_cast<std::size_t>(i-totalLatency)]:0.0f;
+            const float expectedClickR=i>=totalLatency?refRight[static_cast<std::size_t>(i-totalLatency)]:0.0f;
+            hostedCheck(std::abs(clickOnly.left[index]-expectedClickL)<1e-6f
+                &&std::abs(clickOnly.right[index]-expectedClickR)<1e-6f,
+                "D6 hosted playback monitor click matches native click delayed once");
+            const auto nativeL=nativeOnly.left[index]-clickOnly.left[index];
+            const auto nativeR=nativeOnly.right[index]-clickOnly.right[index];
+            const auto bothL=recordedPlusNative.left[index]-clickOnly.left[index];
+            const auto bothR=recordedPlusNative.right[index]-clickOnly.right[index];
+            const bool impulse=i==impulseFrame+totalLatency||i==secondImpulseFrame+totalLatency;
+            if(impulse){
+                hostedCheck(std::abs(nativeL)>1e-4f&&std::abs(bothL-2.0f*nativeL)<1e-5f
+                    &&std::abs(nativeR)>1e-4f&&std::abs(bothR-2.0f*nativeR)<1e-5f,
+                    "D6 recorded hosted loop plays aligned with pre-existing native loop once");
+            }else{
+                hostedCheck(std::abs(nativeL)<1e-6f&&std::abs(nativeR)<1e-6f
+                    &&std::abs(bothL)<1e-6f&&std::abs(bothR)<1e-6f,
+                    "D6 recorded hosted loop adds no double-delayed impulse");
+            }
+        }
+        // Explicitly reject the prior double-delay landing positions.
+        for(int frame:{impulseFrame+2*totalLatency,secondImpulseFrame+2*totalLatency}){
+            const auto index=static_cast<std::size_t>(frame);
+            hostedCheck(std::abs(recordedPlusNative.left[index]-clickOnly.left[index])<1e-6f
+                &&std::abs(recordedPlusNative.right[index]-clickOnly.right[index])<1e-6f,
+                "D6 recorded hosted loop not delayed twice into late frame");
+        }
+    }
+}
+} // namespace hosted_fixture
 int hostedInstrumentCoreTests(int block){
     using namespace hosted_fixture;
     hostedCheck(block==64||block==128,"hosted core block size");
+    hostedD6CoreLatencyTests(block);
     // Core validation/base64 helpers.
     {
         aion::HostedInstrumentState state{};

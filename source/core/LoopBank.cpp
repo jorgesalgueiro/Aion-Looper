@@ -187,6 +187,11 @@ void LoopBank::workerLoop() noexcept {
         if(jobState.compare_exchange_strong(expected,2,std::memory_order_acquire)){
             result=nullptr;resultChanged=true;
             try {
+                auto captured=[&](std::uint32_t index,unsigned channel)->float {
+                    const auto raw=static_cast<std::uint64_t>(index)+job.captureLatency;
+                    if(raw>=job.length)return 0.0f;
+                    return audio[(static_cast<std::size_t>(job.blocks[raw/blockFrames])*blockFrames+raw%blockFrames)*2+channel];
+                };
                 auto output=std::make_unique<Clip>();
                 output->length=job.multiply?job.base->length+(job.doubling?job.base->length:job.length):(job.edit?job.base->length:job.outputFrames);
                 if(job.merge){
@@ -199,7 +204,7 @@ void LoopBank::workerLoop() noexcept {
                         if(job.doubling)data.insert(data.end(),job.base->channels[c].begin(),job.base->channels[c].end());
                         else {
                             std::vector<float> take(job.length);
-                            for(std::uint32_t i=0;i<job.length;++i)take[i]=audio[(static_cast<std::size_t>(job.blocks[i/blockFrames])*blockFrames+i%blockFrames)*2+c];
+                            for(std::uint32_t i=0;i<job.length;++i)take[i]=captured(i,c);
                             reference::removeDc(take);(void)reference::crossfade(take,rate,0.008);
                             data.insert(data.end(),take.begin(),take.end());
                         }
@@ -209,8 +214,7 @@ void LoopBank::workerLoop() noexcept {
                     resultChanged=reference::normalize(output->channels[0],output->channels[1]);
                 } else for(unsigned c=0;c<2;++c){
                     std::vector<float> take(job.length);
-                    for(std::uint32_t i=0;i<job.length;++i)
-                        take[i]=audio[(static_cast<std::size_t>(job.blocks[i/blockFrames])*blockFrames+i%blockFrames)*2+c];
+                    for(std::uint32_t i=0;i<job.length;++i)take[i]=captured(i,c);
                     if(job.edit){
                         reference::removeDc(take);
                         (void)reference::crossfade(take,rate,0.008);
@@ -984,6 +988,7 @@ bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
             track.stoppedOutputLength=0;track.handoffDriveMask=0;track.handoffDriveOrderCount=0;
             track.handoffDriveRemaining=0;
             track.captureLength=track.captureOffset=track.blockCount=0;
+            track.captureLatencyOffset=0;track.captureLatencyInitialized=false;
             track.startAt=track.endAt=0;track.plannedFrames=track.recordPrefix=0;
             track.recordMode=SyncMode::off;track.recordBarFrames=track.recordOrigin=track.recordStartSeconds=0;
             track.queuedGainAt=0;track.sourceStartFrame=track.sourceOffset=0;
@@ -1357,6 +1362,7 @@ bool LoopBank::finish(Track& track) noexcept {
     }
     if(finalizationPending())return false;
     job.blocks=track.blocks;job.blockCount=track.blockCount;job.length=track.captureLength;
+    job.captureLatency=track.captureLatencyInitialized?track.captureLatencyOffset:0;
     job.track=static_cast<std::uint32_t>(&track-tracks.data());job.revision=track.revision;
     job.normalize=false;job.multiply=track.info.state==LoopState::multiplying;job.doubling=false;
     job.merge=false;
@@ -1377,7 +1383,8 @@ bool LoopBank::finish(Track& track) noexcept {
     }
     if(job.edit)job.base->leases.fetch_add(1,std::memory_order_relaxed);
     job.feedback=track.info.state==LoopState::substituting?0.0:track.info.feedback;job.offset=track.captureOffset;
-    track.blockCount=0;track.captureLength=0;track.finalPlay=true;track.playWhileFinalizing=job.edit&&!waitingCapture;
+    track.blockCount=0;track.captureLength=0;track.captureLatencyOffset=0;track.captureLatencyInitialized=false;
+    track.finalPlay=true;track.playWhileFinalizing=job.edit&&!waitingCapture;
     track.info.state=LoopState::finalizing;
     jobState.store(1,std::memory_order_release);return true;
 }
@@ -1595,7 +1602,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     retire(track.reverseHold);track.reverseHold=nullptr;retire(track.forwardHold);track.forwardHold=nullptr;track.activeReverse=false;
     track.tail=track.last;track.tailRemaining=fadeLength;
     for(std::uint32_t i=0;i<track.blockCount;++i)freeBlocks[freeCount++]=track.blocks[i];
-    track.blockCount=track.captureLength=0;
+    track.blockCount=track.captureLength=0;track.captureLatencyOffset=0;track.captureLatencyInitialized=false;
     if(track.clip){residentBlocks-=(track.clip->length+blockFrames-1)/blockFrames;retire(track.clip);track.clip=nullptr;}
     const auto id=static_cast<std::uint32_t>(&track-tracks.data());
     if(preserveArp)cancelArpStorage(id);
@@ -1660,7 +1667,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
             // only the clip; do not reset the source receipt, phase or grid.
             if(!source.clip||(source.info.state!=LoopState::playing&&source.info.state!=LoopState::stopped&&source.info.state!=LoopState::queued&&source.info.state!=LoopState::stopping))return false;
             if(!t.clip&&source.clip->length>available())return false;
-            job.blockCount=0;job.length=0;job.offset=0;job.track=id;job.revision=t.revision;
+            job.blockCount=0;job.length=0;job.offset=0;job.captureLatency=0;job.track=id;job.revision=t.revision;
             job.base=t.clip;job.baseLength=t.info.length;job.edit=t.clip!=nullptr;
             job.normalize=job.multiply=job.doubling=false;job.merge=job.mergeNotify=true;
             job.outputFrames=source.clip->length;job.mergeSource=source.clip;
@@ -1688,10 +1695,11 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
                 if(!freeCount||growthRoom(t)<128)return false;
                 if(!queuedCapture)invalidatePhase(t);
                 t.multiplyCaptureSource=queuedCapture;
-                t.captureLength=t.captureOffset=0;t.info.finalizationFailed=false;s=LoopState::multiplying;poolFull=false;return true;
+                t.captureLength=t.captureOffset=0;t.captureLatencyOffset=0;t.captureLatencyInitialized=false;
+                t.info.finalizationFailed=false;s=LoopState::multiplying;poolFull=false;return true;
             }
             if(t.clip->length>growthRoom(t))return false;
-            job.blockCount=0;job.length=0;job.offset=0;job.track=id;job.revision=t.revision;
+            job.blockCount=0;job.length=0;job.offset=0;job.captureLatency=0;job.track=id;job.revision=t.revision;
             job.base=t.clip;job.baseLength=t.info.length;job.edit=true;job.normalize=false;job.multiply=job.doubling=true;
             job.merge=false;job.multiplyMetadata={t.info.startDelay,t.info.reverse,
                 effectiveRateFor(t,t.clip->length*2),sync.origin,
@@ -1714,6 +1722,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
                 t.plannedFrames=static_cast<std::uint32_t>(length);
             }
             t.phaseRate=1;t.info.playbackRate=t.rate=t.targetRate=1;t.rateRemaining=0;t.captureLength=t.captureOffset=0;
+            t.captureLatencyOffset=0;t.captureLatencyInitialized=false;
             t.info.length=t.info.position=0;t.phase=0;t.info.finalizationFailed=false;
             t.info.captureStartFrame=frame;
             t.info.originalBpm=sync.settings.bpm;t.info.dynamicRecorded=t.recordMode==SyncMode::dynamic;
@@ -1797,7 +1806,8 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         case LoopAction::overdub:
         case LoopAction::substitute:
             if(s!=LoopState::playing||!t.clip||hasCapture()||t.info.playbackRate!=1||t.rateRemaining)return false;
-            invalidatePhase(t);t.captureLength=0;t.captureOffset=t.info.position;t.info.finalizationFailed=false;
+            invalidatePhase(t);t.captureLength=0;t.captureOffset=t.info.position;
+            t.captureLatencyOffset=0;t.captureLatencyInitialized=false;t.info.finalizationFailed=false;
             s=action==LoopAction::overdub?LoopState::overdubbing:LoopState::substituting;return true;
         case LoopAction::volume:
             if(!std::isfinite(value)||value<0||value>2)return false;
@@ -1814,7 +1824,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         case LoopAction::solo:soloTrack=soloTrack==static_cast<int>(id)?-1:static_cast<int>(id);return true;
         case LoopAction::normalize:
             if(!t.clip||(s!=LoopState::playing&&s!=LoopState::stopped&&s!=LoopState::queued&&s!=LoopState::stopping)||hasCapture())return false;
-            job.blockCount=0;job.length=t.clip->length;job.offset=0;job.track=id;job.revision=t.revision;
+            job.blockCount=0;job.length=t.clip->length;job.offset=0;job.captureLatency=0;job.track=id;job.revision=t.revision;
             job.base=t.clip;job.baseVersion=t.storageVersion;job.baseLength=t.info.length;job.edit=true;job.normalize=true;job.multiply=job.doubling=false;
             job.merge=false;
             job.base->leases.fetch_add(1,std::memory_order_relaxed);
@@ -2629,13 +2639,16 @@ Stereo LoopBank::tickEqualizer(unsigned id,Stereo input,bool sourceActive) noexc
 Stereo LoopBank::tick(Stereo input, bool nonRealtime,
                       float* stemDryLeft, float* stemDryRight,
                       float* stemWetLeft, float* stemWetRight,
-                      LoopTrackMask stemMask) noexcept {
+                      LoopTrackMask stemMask, std::uint32_t captureLatencyFrames) noexcept {
     applyPhaseEvents();
     input={safe(input.left),safe(input.right)};Stereo mix{};
     for(auto& t:tracks){
         const auto id=static_cast<unsigned>(&t-tracks.data());
         const bool captureStem=stemMask&&includesLoopTrack(stemMask,id);
         auto& v=t.info;schedules(t);
+        if(capturing(v.state)&&!t.captureLatencyInitialized){
+            t.captureLatencyOffset=captureLatencyFrames;t.captureLatencyInitialized=true;
+        }
         if(capturing(v.state)){
             if(v.state==LoopState::multiplying&&t.captureLength>=growthRoom(t)){poolFull=true;(void)finish(t);}
             if(capturing(v.state)&&t.captureLength%blockFrames==0){

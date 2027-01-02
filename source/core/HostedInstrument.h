@@ -164,6 +164,13 @@ public:
     virtual void endBlock() noexcept=0;
     // Optional non-destructive live panic for stuck notes/internal tails.
     virtual void panic() noexcept {}
+    // Audio-owner view of the adopted runtime's prepared reported latency.
+    // Zero when no ready runtime is active; never read from the message owner.
+    virtual int activeLatencySamples() const noexcept {return 0;}
+    // True only while save recapture has temporarily detached the live runtime
+    // (input is fail-closed silence); audio may retain the previous alignment
+    // until the same runtime returns instead of jumping the native timeline.
+    virtual bool latencyHoldForStateCapture() const noexcept {return false;}
 };
 inline constexpr std::uint32_t hostedEffectStateVersion=1;
 struct HostedEffectState {
@@ -271,5 +278,8 @@ public:
     virtual void endBlock() noexcept=0;
     // Optional non-destructive live panic for effect feedback tails.
     virtual void panic() noexcept {}
+    // Audio-owner view of one adopted placement's prepared reported latency.
+    // Zero for missing, failed or not-yet-active slots; never message metadata.
+    virtual int slotLatencySamples(std::uint32_t /*slot*/) const noexcept {return 0;}
 };
 } // namespace aion

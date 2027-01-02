@@ -294,7 +294,7 @@ inline bool sameLoopMeterCallback(const MeterWindowEvent& event,const EngineView
 // the sole producer of commands; the message thread alone consumes meters.
 class Engine {
 public:
-    explicit Engine(MeterEventScope scope=MeterEventScope::rawWindows,QueuedStartMode queuedStart=QueuedStartMode::sampleGrid) :loops(scope,queuedStart){}
+    explicit Engine(MeterEventScope scope=MeterEventScope::rawWindows,QueuedStartMode queuedStart=QueuedStartMode::sampleGrid);
     ~Engine();
     void prepare(double sampleRate, std::uint32_t poolFrames = LoopBank::defaultFrames,DeviceOutputLatency outputLatency = {});
     void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);inputMixer.setTempo(settings.bpm);}
@@ -309,6 +309,10 @@ public:
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     void setHostedInstrumentSource(HostedInstrumentSource* source) noexcept { hostedInstrumentSource=source; }
     void setHostedEffectSource(HostedEffectSource* source) noexcept { hostedEffectSource=source; }
+    // Audio-owner diagnostics for the D6 alignment applied in the last callback.
+    int appliedHostedInputLatencySamples() const noexcept {return appliedTotalLatencySamples;}
+    int appliedHostedEffectLatencySamples() const noexcept {return appliedEffectLatencySamples;}
+    bool appliedHostedLatencyQuarantined() const noexcept {return latencyQuarantined;}
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     bool canConfigureMixer() const noexcept {return inputMixer.canConfigure();}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
@@ -938,6 +942,16 @@ private:
     InputMixer inputMixer;
     HostedInstrumentSource* hostedInstrumentSource=nullptr;
     HostedEffectSource* hostedEffectSource=nullptr;
+    // Construction/prepare-time heap storage for the bounded D6 alignment
+    // delays (dry tap plus every native bus/stem/click). Never audio-allocated.
+    struct LatencyDelayBank;
+    std::unique_ptr<LatencyDelayBank> latencyDelay;
+    int appliedEffectLatencySamples=0;
+    int appliedTotalLatencySamples=0;
+    int lastInstrumentLatencySamples=0;
+    bool haveInstrumentLatencySnapshot=false;
+    bool latencyDelaysActive=false;
+    bool latencyQuarantined=false;
     static constexpr int hostedBlockFrames=4096;
     std::array<float,hostedBlockFrames> hostedLeft{},hostedRight{};
     float monitorLoopGate=1.0f;

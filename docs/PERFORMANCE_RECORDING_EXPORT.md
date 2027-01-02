@@ -815,6 +815,52 @@ and physical-device checks are not established by software regressions.
   exchange (no stale revision gate), so an interleaved publish cannot retire the
   newest runtime or silence hosted input.
 
+## Hosted InputId 0 D6 latency compensation - candidate 1 January 2027
+
+- The InputId 0 hosted instrument and ordered hosted-effect chain use their
+  adopted prepared runtime reported latency for bounded D6 alignment. The total
+  hosted input latency is the active hosted instrument latency (when source mode
+  is `hosted-instrument`) plus the sum of active ready hosted effects in the
+  current chain order; native effects remain zero latency. DRY gets the
+  hosted-effect-chain delay, WET keeps the plugins' own delay, and every native
+  bus, EXP ALL stem and the monitor-only click/count-in gets the total hosted
+  input latency. This keeps DRY/WET, performed master, monitor and aligned
+  input/loop/drone/sampler stems on one sample timeline; native-only paths with
+  zero reported latency are bit-identical. Armed-loop capture uses the same
+  aligned taps, then removes the observed total hosted latency once during
+  off-audio finalization: the captured take is shifted left by that latency so
+  its stored PCM sits on the transport/grid timeline (dropped pre-roll and the
+  hard-cut end are zero, no tail extension). Playback then applies the current
+  hosted latency once, so a recorded loop aligns exactly with the monitor-only
+  click/count-in and pre-existing native loops without double delay. Native
+  zero-latency capture/overdub timing is unchanged.
+- Delay storage is fixed bounded preparation/construction-time heap memory
+  (4096 samples maximum total hosted input latency). Over-bound plugin latency
+  is rejected at load/commit (or quarantined fail-closed if a runtime later
+  exceeds the bound); preparation-time delay storage is reused on latency
+  changes and callbacks perform zero allocation/free/I/O/locks. Bypass
+  preserves the reported latency on its dry path so bypass/unbypass stays
+  aligned; missing, failed or unavailable placements contribute zero and report
+  `latencyCompensated:false` instead of claiming stale latency. Save recapture
+  holds the prior alignment while the instrument is detached and inputs fail
+  closed to silence rather than leaking delayed history.
+- Snapshot/CLI exposes per-placement and total `latencySamples` with honest
+  `latencyCompensated`; HostedInstrumentState v1, MixerState v3, effect/preset
+  schemas and WAV/stem encodings are unchanged. The current no-metadata take/
+  stem decision is reconciled in `docs/INPUT_MIXER_ROUTER_DECISIONS.md` under
+  the planner-assigned hosted D6 slice scope: runtime alignment plus snapshot/
+  CLI latency fields carry alignment; no per-file offset fields are added and
+  a future take-metadata schema change remains separate. Fresh 64/128
+  deterministic fixtures cover exact stereo impulse PCM for DRY/WET/master/
+  monitor/EXP INPUT and loop EXP ALL stems, unchanged native zero-latency paths,
+  bypass latency preservation, rapid setState/unload/prepare-rate changes,
+  over-bound rejection, save recapture, host state restore, and recording an
+  impulse loop through the hosted instrument/effect chain then playing the
+  finalized loop with the monitor click and a pre-existing native loop at exact
+  single-latency alignment. Listening, physical devices, real external plugin
+  binaries/editors and OS dialogs remain separate validation work; deterministic
+  tests use in-process JUCE instances.
+
 ## Immediate master recording and deferred local-take save/export - candidate 27 December 2026
 
 - The existing `[M]ASTER REC` control and `M` key now start capture immediately

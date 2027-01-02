@@ -23272,3 +23272,51 @@ OUTCOME: Hosted recapture status is now a plain enum and recapture error is a fi
 LOCAL REPORTED EVIDENCE: incremental aion_dusk_processor_tests build succeeded (warnings only). Direct invocations: --project-save 64 exit 0 failLines=0; --project-save 128 exit 0 failLines=0; --hosted-instrument 64 exit 0 no FAIL lines; --hosted-instrument 128 exit 0 no FAIL lines (expected lilv fixture warnings only). These were direct session invocations, not saved run_logged logs.
 INDEPENDENTLY VERIFIED: none yet; requires fresh top-level audio/state/concurrency review.
 REMAINING FOR DETERMINISTIC VALIDATION: run configured preflight/blocked stages (source whitespace, Windows build, processor-project 64/128, Linux isolated project contracts, core-sampler, processor-sampler 64/128, full-preset build/UI/standalone 64/128, mouse-sampler 64/128, master-record 64/128), confirm protected-path/test untouched, then guarded commit/push only after acceptance.
+TASK TYPE: implementation
+FEATURE IDENTITY: Hosted InputId 0 plugin-reported latency compensation for performed input, loop capture, monitoring and stem/master export
+ACTIVE ASSIGNMENT: Implement D6 latency compensation now that hosted VST3/LV2 InputId 0 hosting is established: use the runtime's prepared plugin latency to delay-compensate only the hosted input path so DRY/WET, armed-loop capture, monitor, master take and EXP INPUT/ALL stems remain sample-aligned with native zero-latency sources, keeping MIDI timing, bypass/failure behavior, saved schemas and callback allocation/I/O contracts intact.
+AUTHOR/DATE: independent audit, 2027-01-01. Starting point c13802c4b571456b7b7d5b7ea1101ae4c9c9168e plus the accepted hosted state-recapture candidate.
+OUTCOME: Accepted candidate provides safe off-audio live state recapture on host/project save and allocation-free post-commit project-open adoption.
+ACCEPTANCE CHECKLIST:
+- Verify nonzero plugin latency alignment at 64/128 with exact stereo PCM for DRY/WET, loop capture, performed master, monitor and aligned stems, including unchanged zero-latency native paths.
+- Preserve bounded preparation-time delay storage and zero audio-callback allocation/free/I/O/locks, fail-closed silence for missing or failed plugins, and HostedInstrumentState v1/MixerState compatibility.
+- Cover rapid load/unload/setState/prepare latency changes, save recapture interaction and project/host state restore, with retained failure evidence for stale or mismatched latency.
+- Obtain fresh independent audio/state/concurrency review and focused Windows 64/128 plus applicable deterministic checks before guarded commit/push.TASK TYPE: implementation
+FEATURE IDENTITY: Hosted InputId 0 D6 latency compensation validation blocked by untracked new task header
+ACTIVE ASSIGNMENT: Make source/core/HostedLatency.h part of the reviewed/staged task diff without changing product behavior: stage only that new file (git add source/core/HostedLatency.h) so build/agent-automation/linux_gate.py no longer aborts on an unknown untracked file, then hand off for deterministic rerun of linux-isolated-project-contracts and the checks it blocked. Do not edit product/tests/docs/build scripts, touch or stage any protected path, commit or push.
+AUTHOR/DATE: independent audit, 2027-01-01. Source checkpoint 61bf50ec70b159f3a5fcc3de2ca1e56d5295cedb plus the accepted D6 candidate worktree; failed validation report build/agent-automation/runs/1dde358c49bf432e97aafb4fa316c103/validation-ed1c7e56733549fba8042c454df1dcaa.json (sha256 c733dbce11c3a9834228fa2a0dd54cb64815e4458ae4aee5db2ac4577b350357).
+ACCEPTANCE CHECKLIST:
+- git status shows source/core/HostedLatency.h staged (not untracked) and no protected path staged or modified further.
+- git diff --name-only HEAD -- source tests resources tools/aion.py includes source/core/HostedLatency.h and the task patch contains its complete LF content with no whitespace errors.
+- linux-isolated-project-contracts (build/agent-automation/linux_gate.py) passes on the same head with sourceDrift=false, inputDrift=false and runnerDrift=false.
+- Previously blocked checks run on the unchanged Windows candidate and pass, including processor 64/128 hosted D6 coverage.
+- No product, test, docs, policy or protected changes beyond staging, and no commit or publish before fresh independent acceptance.
+TASK TYPE: implementation (candidate handoff, awaiting deterministic validation)
+FEATURE IDENTITY: Hosted InputId 0 D6 latency compensation validation blocked by untracked new task header
+STATUS: staged only; no product, test, docs, build-script or protected-path edits; no commit/push.
+OUTCOME: git add -- source/core/HostedLatency.h run in D:\Jorge\Documents\Codex\Aion-Looper on head 61bf50ec70b159f3a5fcc3de2ca1e56d5295cedb + accepted D6 candidate worktree.
+EVIDENCE (reported by worker, not independently audited):
+- source/core/HostedLatency.h now "A " in git status; only staged path (git diff --cached --name-only = source/core/HostedLatency.h; numstat 61/0).
+- File is 2395 bytes, 0 CR bytes (LF); git diff HEAD --check -- source/core/HostedLatency.h exit 0; git diff --check 61bf50e -- source tests resources tools/aion.py exit 0.
+- git diff --name-only HEAD -- source tests resources tools/aion.py includes source/core/HostedLatency.h.
+- git ls-files --others --exclude-standard -- source tests resources no longer lists HostedLatency.h.
+- linux_gate.py not run by worker; its untracked-file precondition (linux_gate.py:57-62) is satisfied for HostedLatency.h.
+REMAINING FOR DETERMINISTIC VALIDATION:
+- Rerun linux-isolated-project-contracts (build/agent-automation/linux_gate.py); expect sourceDrift=false, inputDrift=false, runnerDrift=false.
+- Run previously blocked checks on unchanged Windows candidate: core-sampler, processor-sampler-64/128, incremental-full-preset-build, mouse-sampler-64/128, master-record-64/128, full-preset-ui-64/128, full-preset-standalone; processor 64/128 hosted D6 coverage already passed in preflight-2e9e38247da44af48bfb42d46187c7ad.
+- Fresh independent acceptance before guarded commit/push; no publish from worker.
+TASK TYPE: implementation
+FEATURE IDENTITY: Hosted InputId 0 D6 latency compensation double-delays armed loops recorded through the hosted input/effect chain
+ACTIVE ASSIGNMENT: Repair D6 alignment so audio captured by an armed loop through the hosted InputId 0 instrument/effect chain is placed on the transport/grid timeline and plays back aligned with the monitor-only click/count-in and pre-existing native loops without applying the hosted total latency twice. Preserve existing DRY/WET/master/monitor/stem alignment, bypass latency preservation, over-bound quarantine, save-recapture hold, rate-change re-prepare, stable IDs, saved-state compatibility and zero callback allocation. Reconcile the D6 take/stem latency metadata requirement in docs/INPUT_MIXER_ROUTER_DECISIONS.md with the current no-metadata decision and record explicit owner/planner approval or implement the documented metadata.
+ACCEPTANCE CHECKLIST:
+- Reproduce the current defect and add a 64/128 deterministic test that records an impulse through the hosted instrument/effect chain, finalizes the loop, plays it with the click and a pre-existing native loop, and asserts exact frame alignment with no double latency.
+- Keep existing D6 tests for DRY/WET, performed master, monitor, EXP INPUT/ALL stems, bypass, over-bound quarantine, rapid latency changes, save recapture and prepare-rate changes passing.
+- Preserve capture/overdub and loop timing semantics for native-only zero-latency paths unchanged and preserve zero callback allocation/free/locks.
+- Reconcile or explicitly document owner/planner approval for the D6 take/stem metadata requirement and schema compatibility.
+- Run focused Windows/Linux 64/128 deterministic checks and obtain fresh independent audio/state/concurrency review before guarded commit and push of only the task files.
+CANDIDATE HANDOFF — DeepSeek HIGH, 1 January 2027 UTC
+Source checkpoint: 61bf50ec70b159f3a5fcc3de2ca1e56d5295cedb + working tree.
+Outcome: Repaired D6 double-delay for armed-loop capture through hosted InputId 0 instrument/effect chain. LoopBank snapshots the observed total hosted latency at capture start and its worker shifts the finalized take left by that latency, placing clip PCM on the transport/grid timeline; playback applies the current latency delay once, aligning with click/count-in and pre-existing native loops. Native zero-latency capture/overdub path is unchanged (offset 0). Added deterministic 64/128 core record/finalize/playback test (hosted instrument+effect impulse with click and native loop) and updated processor armed-loop capture assertion. Reconciled D6 no-metadata decision for this slice in docs/INPUT_MIXER_ROUTER_DECISIONS.md; documented capture compensation in CLI/export/signal-chain docs.
+Changed files: source/core/Engine.cpp, source/core/LoopBank.h, source/core/LoopBank.cpp, tests/HostedInstrumentTests.cpp, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/SIGNAL_CHAIN_MIGRATION.md, docs/INPUT_MIXER_ROUTER_DECISIONS.md. Protected files untouched.
+Local evidence: build/agent-automation/dev-logs/d6-dd-build3-20270101T234240621176Z-becc9f5b.log (exit 0); d6-dd-run64b-20270101T234402237862Z-bc3c4108.log and d6-dd-run128b-20270101T234426235064Z-a1a7fac8.log (exit 0, --hosted-instrument 64/128). Retained prior failure d6-dd-run64a-20270101T234133332050Z-f38d3fe2.log (old short-loop expectation inside crossfade) and d6-dd-build2-...log.
+Remaining: deterministic coordinator full configured Windows/Linux 64/128 validation, fresh independent audio/state/concurrency audit, guarded commit/push. Listening/device/OS-dialog and external plugin binaries unrun/not claimed.

@@ -15,6 +15,7 @@
 #include "core/Reverb.h"
 #include "core/ReverbImpulse.h"
 #include "core/HostedInstrument.h"
+#include "core/HostedLatency.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -904,6 +905,31 @@ public:
     float monitorLevel() const noexcept {return monitorLevelCurrent;}
     std::uint64_t chainEpoch() const noexcept {return settings.input.chainEpoch;}
     bool hasOrderedChain() const noexcept {return settings.input.order.size>0;}
+    // Audio-owner sum of the adopted ready hosted placement latencies in the
+    // current InputId 0 processing order (or legacy slot 0). Missing, failed
+    // and inactive placements contribute zero; an over-bound sum is reported
+    // invalid so Engine can quarantine fail-closed instead of overflowing.
+    int hostedChainLatencySamples(const HostedEffectSource* hosted,bool& withinBound) const noexcept {
+        withinBound=true;
+        if(!hosted)return 0;
+        std::int64_t total=0;
+        if(settings.input.order.size>0){
+            for(std::size_t i=0;i<settings.input.order.size;++i){
+                const auto& step=settings.input.order.steps[i];
+                if(!step.hosted)continue;
+                const int slotLatency=hosted->slotLatencySamples(step.hostSlot);
+                if(slotLatency<0){withinBound=false;continue;}
+                total+=slotLatency;
+                if(total>hostedInputMaxLatencySamples){withinBound=false;return hostedInputMaxLatencySamples;}
+            }
+        }else if(hosted->hasActiveEffect()){
+            const int slotLatency=hosted->slotLatencySamples(0);
+            if(slotLatency<0)withinBound=false;
+            else total=slotLatency;
+        }
+        if(total>hostedInputMaxLatencySamples){withinBound=false;return hostedInputMaxLatencySamples;}
+        return static_cast<int>(std::max<std::int64_t>(0,total));
+    }
 private:
     struct EffectRuntime {
         SmoothedEqualizer eq{};

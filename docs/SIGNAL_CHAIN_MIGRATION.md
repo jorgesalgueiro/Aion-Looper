@@ -67,8 +67,15 @@ direct path is unchanged for empty hosted chains. Input chain/full presets,
 projects and host state persist order, placement bindings and opaque state with
 v1/v2/v3 input-library and legacy HostedEffectState compatibility. Missing
 plugins retain identity/opaque state and the WET path passes through transparently.
-No PDC/D6 latency compensation is claimed; external VST3/LV2 binaries and
-physical audio remain honest separate validation work (in-process fixtures cover
+Bounded owner-approved D6 latency compensation now uses the prepared hosted
+runtime latency for the InputId 0 hosted instrument/effect path: DRY and native
+buses/stems/click shift onto the hosted timeline, bypass keeps the reported
+latency on its dry path, and missing/failed/over-bound latency is quarantined
+with honest snapshot reporting. Armed-loop capture is placed on the transport/
+grid timeline during off-audio finalization and plays back single-delayed with
+click/native loops; the no-metadata decision is reconciled in
+`docs/INPUT_MIXER_ROUTER_DECISIONS.md`. External VST3/LV2 binaries and physical
+audio remain honest separate validation work (in-process fixtures cover
 deterministic 64/128 checks).
 
 Software-preview acceptance complete for ported Q/C, 10 November 2026.
